@@ -93,15 +93,13 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The current artifact publication is [review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
-on docs-only commit `bc4378c`; the product source remains commit `c3538dc`.
-Run 3 was built from that product-code commit. Run 4 uploaded installer
-artifact `ec-lyrics-windows-review-4` (expires 2026-12-22 at 09:57:49 UTC) and
-helper artifact `ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC).
-The installer `EC Lyrics_0.1.0_x64-setup.exe` is 12,951,240 bytes (about 12.35
-MiB); the helper archive is 777,589 bytes and the helper executable is
-1,896,960 bytes. Both artifacts were downloaded and inspected, but neither was
-run on Windows or installed. The helper executable build path is
+sharing helper. The latest artifact publication is [review run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225)
+on commit `d561eb5`, which includes the centered main window setting. It
+uploaded installer artifact `ec-lyrics-windows-review-5` and helper artifact
+`ec-lyrics-windows-lan-helper-5`. The installer `EC Lyrics_0.1.0_x64-setup.exe`
+is 12,950,660 bytes (about 12.35 MiB); the helper executable is 1,896,960
+bytes. Both artifacts were downloaded and inspected, but neither was run on
+Windows or installed. The helper executable build path is
 `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
 Installing the app from this artifact does not validate Google sign-in. The
 desktop OAuth client ID is absent from the local build environment and the
@@ -192,7 +190,7 @@ The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 2026-12-08; that confirms asset availability, not playback in a Tauri window.
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
 directory. The macOS `.app` bundle measures 18.09 MiB, down from 82.67 MiB.
-The current Windows installer is from review run 4 and measures 12,951,240
+The current Windows installer is from review run 5 and measures 12,950,660
 bytes (about 12.35 MiB); it was inspected without being run on Windows.
 
 #### Built-in video URL retention and versioning
@@ -230,11 +228,13 @@ A fresh arm64 macOS `.app` rebuilt successfully at 18.09 MiB after adding
 observed the new main window at `(95, 67)`, sized `1280×800` on the primary
 display. CUA still reports `cgWindowNotFound`, so the rendered app content was
 not inspected and sign-in or video playback was not validated. Windows review
-run 4 successfully uploaded the installer and helper. Its docs-only commit
-`bc4378c` contains no product-source changes; the installer product source is
-`c3538dc`. Both artifacts were downloaded and inspected but not run on Windows.
-Windows installation and runtime remain unverified. The desktop OAuth client ID is
-absent from the local build environment and GitHub. Updater signing is now
+[run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225) succeeded
+on commit `d561eb5`, which includes the centered-window setting. Its installer
+`EC Lyrics_0.1.0_x64-setup.exe` is 12,950,660 bytes; the helper
+`eclyrics-lan-share-host.exe` is 1,896,960 bytes. Both artifacts were
+downloaded and inspected but not run on Windows. Windows installation and
+runtime remain unverified. The desktop OAuth client ID is absent from the local
+build environment and GitHub. Updater signing is now
 configured locally and in GitHub, but no signed release or update has been
 built or published. Live Google/Firebase sign-in, Firebase admin permissions
 in Tauri, and automatic updates have not been validated. Image/Video output
@@ -323,11 +323,10 @@ helper check remains historical evidence and does not validate these latest
 flows. Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth and
 admin permissions, and updater release/update remain open gates. Production Hosting remains
 on the 2026-11-22 release at `https://eclyrics.web.app`; this workflow made no
-production Hosting or Firestore rules deployment. The Windows installer and helper were uploaded in
-[review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254).
-Its docs-only commit is `bc4378c`; the product source remains `c3538dc`. Both
-artifacts were inspected but not run on Windows; Windows installation and
-runtime remain unverified.
+production Hosting or Firestore rules deployment. The current Windows installer
+and helper are from [review run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225)
+on commit `d561eb5`. Both artifacts were inspected but not run on Windows;
+Windows installation and runtime remain unverified.
 
 `.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
 Hosting-only preview to `desktop-app-review` when relevant frontend files
