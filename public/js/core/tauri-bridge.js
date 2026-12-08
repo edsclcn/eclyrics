@@ -304,6 +304,7 @@
                 title,
                 width,
                 height,
+                backgroundThrottling: 'disabled',
                 center: true,
                 resizable: true,
             });
@@ -357,6 +358,7 @@
                     title,
                     width,
                     height,
+                    backgroundThrottling: 'disabled',
                     center: true,
                     resizable: true,
                 });
@@ -417,6 +419,7 @@
                     title,
                     width,
                     height,
+                    backgroundThrottling: 'disabled',
                     center: true,
                     resizable: true,
                 });

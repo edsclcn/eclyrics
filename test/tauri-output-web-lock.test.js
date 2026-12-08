@@ -7,9 +7,24 @@ const test = require('node:test');
 const repoRoot = path.resolve(__dirname, '..');
 const bridgeSource = fs.readFileSync(path.join(repoRoot, 'public/js/core/tauri-bridge.js'), 'utf8');
 
-function loadBridge({ tauri = true, label = 'main', locks } = {}) {
+function loadBridge({ tauri = true, label = 'main', locks, webviewWindows = [], broadcastChannel = false } = {}) {
     const warnings = [];
     const window = {};
+
+    class TestWebviewWindow {
+        constructor(windowLabel, options) {
+            webviewWindows.push({ label: windowLabel, options });
+        }
+
+        once() {}
+
+        setFocus() {}
+    }
+
+    class TestBroadcastChannel {
+        addEventListener() {}
+        postMessage() {}
+    }
 
     if (tauri) {
         window.__TAURI_INTERNALS__ = {};
@@ -19,6 +34,7 @@ function loadBridge({ tauri = true, label = 'main', locks } = {}) {
             },
             webviewWindow: {
                 getCurrentWebviewWindow: () => ({ label }),
+                WebviewWindow: TestWebviewWindow,
             },
         };
     }
@@ -33,8 +49,10 @@ function loadBridge({ tauri = true, label = 'main', locks } = {}) {
     vm.runInNewContext(bridgeSource, {
         window,
         navigator,
+        document: { baseURI: 'https://eclyrics.test/index.html' },
+        URL,
         console,
-        BroadcastChannel: undefined,
+        BroadcastChannel: broadcastChannel ? TestBroadcastChannel : undefined,
     });
 
     return { window, warnings };
@@ -58,6 +76,17 @@ test('each native output requests one distinct exclusive lock without blocking b
     const labels = ['text-prompter', 'image-prompter', 'video-prompter'];
     const requests = [];
     const pendingAcquisitions = [];
+    const openedWindows = [];
+    const controller = loadBridge({ webviewWindows: openedWindows, broadcastChannel: true });
+
+    controller.window.eclyricsTauriBridge.openTextOutput('/text-prompter.html');
+    controller.window.eclyricsTauriBridge.openImageOutput('/image-prompter.html');
+    controller.window.eclyricsTauriBridge.openVideoOutput('/video-prompter.html');
+
+    assert.deepEqual(openedWindows.map(({ label, options }) => ({
+        label,
+        backgroundThrottling: options.backgroundThrottling,
+    })), labels.map((label) => ({ label, backgroundThrottling: 'disabled' })));
 
     for (const label of labels) {
         const locks = {

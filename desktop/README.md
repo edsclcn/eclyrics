@@ -159,12 +159,14 @@ is not yet configured locally or in GitHub.
   `Blob` data through an in-memory `BroadcastChannel`.
 - Video Lyrics opens a native `video-prompter` window and transfers video state
   and `Blob` media through an in-memory `BroadcastChannel`.
-- Native Text, Image, and Video output windows request a pending exclusive Web
-  Lock whose name includes the output label and a per-window UUID. If UUID
-  generation is unavailable, the code uses a timestamp/random suffix. Browser
-  pages and the native controller do not request locks. If Web Locks are
-  unavailable or the request rejects, the app logs a warning and continues
-  output initialization.
+- Native Text, Image, and Video output windows pass
+  `backgroundThrottling: 'disabled'` to Tauri. Tauri supports this policy on
+  macOS 14+; its Windows runtime documents the policy as unsupported. Each
+  output also requests a pending exclusive Web Lock whose name includes the
+  output label and a per-window UUID. If UUID generation is unavailable, the
+  code uses a timestamp/random suffix. Browser pages and the native controller
+  do not request locks. If Web Locks are unavailable or the request rejects,
+  the app logs a warning and continues output initialization.
 - Desktop Google sign-in uses the system browser, PKCE, random state, an ID token
   nonce check, and Firebase `signInWithCredential`. Firebase remains the
   account and lyrics backend; no offline lyrics database or persistent desktop
@@ -223,11 +225,15 @@ The focused prompt-sharing controller validation passed 13/13 checks. The new
 behavior-driven `test/prompt-sharing-controllers.test.js` coverage exercises
 Image/Video asset upload and reuse, prompt and playback updates, revoke and
 recreate, and a stale-video-upload race.
+A focused `node --test test/tauri-output-web-lock.test.js` run passed 5/5 checks.
+It verifies Web Lock requests and that `backgroundThrottling: 'disabled'` is
+passed to all three native output window options; it does not test painting.
 A fresh arm64 macOS `.app` rebuilt successfully at 18.09 MiB after adding
-`center: true`. A stale app instance was stopped; CoreGraphics/AppKit then
-observed the new main window at `(95, 67)`, sized `1280×800` on the primary
-display. CUA still reports `cgWindowNotFound`, so the rendered app content was
-not inspected and sign-in or video playback was not validated. Windows review
+`center: true` and the background-throttling option. A stale app instance was
+stopped; CoreGraphics/AppKit then observed the new main window at `(95, 67)`,
+sized `1280×800` on the primary display. CUA still reports `cgWindowNotFound`,
+so the rendered app content was not inspected and sign-in or video playback
+was not validated. Windows review
 [run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225) succeeded
 on commit `d561eb5`, which includes the centered-window setting. Its installer
 `EC Lyrics_0.1.0_x64-setup.exe` is 12,950,660 bytes; the helper
@@ -242,12 +248,14 @@ readiness and close/reopen behavior have not
 been validated in the application. A published signed update and its
 install/restart flow have not been exercised.
 
-Covered-window painting remains unverified. On the desktop platforms in scope,
-Tauri's `backgroundThrottling` policy applies on macOS; Tauri documents Windows
-and Linux as unsupported. Windows WebView2 has separate controller visibility
-behavior through `IsVisible`, which is not a documented switch that guarantees
-background timer execution or continued painting for this app. The pending Web
-Lock is a best-effort workaround, not proof. The user-linked [kstack issue
+Covered-window painting remains unverified. All three native output windows
+pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS
+14+ and documents Windows and Linux as unsupported. Windows 10/11 painting
+therefore remains unsupported by this API and unverified. Windows WebView2 has
+separate controller visibility behavior through `IsVisible`, which is not a
+documented switch that guarantees background timer execution or continued
+painting for this app. The pending Web Lock is a best-effort signal, not proof.
+The focused test verifies option forwarding only. The user-linked [kstack issue
 #513](https://github.com/kstackhq/kstack/issues/513) is open research: its lone
 comment reports source inspection and explicitly provides no platform
 measurements. Neither that issue nor API descriptions establish that this app

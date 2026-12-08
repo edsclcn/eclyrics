@@ -79,15 +79,20 @@ shares may still reference them. Publish the asset before code that selects it.
 
 ### Covered-window behavior
 
-Native Text, Image, and Video output windows request a pending exclusive Web
-Lock with a per-window name. If Web Locks are unavailable or the request fails,
-initialization continues with a warning. This is only a best-effort signal.
+Native Text, Image, and Video output windows pass
+`backgroundThrottling: 'disabled'` to Tauri on supported platforms (macOS 14+).
+Each also requests a pending exclusive Web Lock with a per-window name. If Web
+Locks are unavailable or the request fails, initialization continues with a
+warning. The lock is a best-effort signal.
 
-On the desktop platforms in scope, Tauri's `backgroundThrottling` policy applies
-on macOS; Tauri documents Windows and Linux as unsupported. Windows WebView2 has
-its own controller visibility behavior through `IsVisible`. Neither this API
-nor a pending Web Lock proves that background timers keep running or that an
-occluded output will repaint. The user-linked [kstack issue
+Tauri documents this policy as unsupported on Windows and Linux. Windows 10/11
+painting therefore remains unsupported by this API and unverified. Windows
+WebView2 has its own controller visibility behavior through `IsVisible`.
+Neither this API nor a pending Web Lock proves that background timers keep
+running or that an occluded output will repaint. The focused
+`node --test test/tauri-output-web-lock.test.js` run passed 5/5 checks for the
+Web Lock requests and option forwarding; it does not measure painting. The
+user-linked [kstack issue
 #513](https://github.com/kstackhq/kstack/issues/513) is open research; its lone
 comment reports source inspection and explicitly contains no platform
 measurements. Verify the actual app on Windows 10/11 with a covered-but-visible
@@ -145,8 +150,8 @@ profile and do not configure router port forwarding.
 | Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Current Windows artifacts are review run 5 on commit `d561eb5`; the installer is 12,950,660 bytes (~12.35 MiB) and the helper executable is 1,896,960 bytes. | Rendered UI/content, sign-in, video playback, output parity/behavior, and Windows installation/runtime remain unverified; both Windows artifacts were inspected but not run. |
 | Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
-| Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
-| Text browser sharing | A previous manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state; Local Network Access was granted once and no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values; anonymous viewers load and reject empty/invalid share links. | Live create/update/hash-switch/revoke/two-viewer flows and Windows 10/11, Firewall, and cross-device QA. The latest browser pass had no active Firebase session in Brave/Edge, so no helper or Local Network Access session started. |
+| Covered output | Text/Image/Video windows pass `backgroundThrottling: 'disabled'` on supported Tauri platforms (macOS 14+); per-window Web Locks remain best-effort. Windows 10/11 does not support this Tauri policy. | Windows 10/11 covered, minimized, and 1080p60 measurements; this API setting and the focused test do not verify painting. |
+| Text browser sharing | An earlier manual Text smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state; Local Network Access was granted once and no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values; anonymous viewers load and reject empty/invalid share links. | Google sign-in succeeded in Brave during the latest preview pass, and a raw helper WebSocket upgrade/auth succeeded from the same host and origin. The browser controller UI still showed a generic connection error without an LNA prompt, so no share was created. Live Text/Image/Video updates, viewer limit, revocation, and Firestore traffic were not verified in that run. Windows 10/11, Firewall, and cross-device QA remain open. |
 | Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
 | Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
 | Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
@@ -160,9 +165,13 @@ passed); this run includes the asset-staging, empty-fragment transition, and
 behavior-driven prompt-sharing controller test cases. The focused
 `test/prompt-sharing-controllers.test.js` validation passed 13/13 checks and
 covers Image/Video asset upload and reuse, prompt/playback updates,
-revoke/recreate, and a stale-video-upload race. A fresh arm64 macOS `.app`
-rebuilt successfully at 18.09 MiB after adding `center: true`. After a stale
-instance was stopped, CoreGraphics/AppKit observed the new main window at
+revoke/recreate, and a stale-video-upload race. The focused
+`node --test test/tauri-output-web-lock.test.js` validation passed 5/5 checks
+for Web Lock requests and `backgroundThrottling: 'disabled'` option forwarding
+to all three output windows; it does not verify repaint. A fresh arm64 macOS
+`.app` rebuilt successfully at 18.09 MiB after adding `center: true` and the
+background-throttling option. After a stale instance was stopped,
+CoreGraphics/AppKit observed the new main window at
 `(95, 67)`, sized `1280×800` on the primary display. CUA still reports
 `cgWindowNotFound`, so rendered app content was not inspected and sign-in or
 video playback was not validated. Windows review [run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225)
@@ -220,12 +229,14 @@ Firebase CLI deployment attempt failed after credentials expired; the current
 preview was subsequently deployed successfully by the GitHub workflow. The
 earlier manual fresh-link Text share and live state update passed through the
 LAN helper after one-time Local Network Access approval; no Firestore traffic
-was observed. On the latest preview, the controller route shows the sign-in
-gate. Anonymous Text/Image/Video viewer routes load and reject empty or invalid
-share links. Brave and Edge had no active Firebase session, so live
-create/update/hash-switch/revoke/two-viewer and Image/Video sharing could not
-be tested; no helper or Local Network Access session was started. The earlier
-helper check is historical and does not validate these latest flows. Windows
+was observed. Anonymous Text/Image/Video viewer routes load and reject empty
+or invalid share links. During the latest preview pass, Google sign-in
+succeeded in Brave, and a raw helper WebSocket upgrade/auth succeeded from the
+same host and origin. The browser controller UI still showed a generic
+connection error without an LNA prompt, so no share was created. Live
+Text/Image/Video updates, viewer limit, revocation, and Firestore traffic were
+not verified in that run. The earlier helper check is historical and does not
+validate these latest flows. Windows
 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin, and updater
 release/update remain open gates. Run 3 includes the desktop asset-staging
 change; Windows installation and runtime remain unverified. The checked-in
