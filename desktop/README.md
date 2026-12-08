@@ -143,15 +143,28 @@ To prepare a Windows draft release:
    enter a matching tag such as `v0.1.0`.
 3. The workflow checks the tag against the desktop version and requires the
    OAuth and signing settings above. It builds the Windows x64 NSIS installer
-   and asks Tauri Action to upload the updater JSON. The workflow creates a
-   draft release; it does not publish it.
-4. Test the installer and update flow on Windows 10/11. Publish the draft
-   release manually only after that check. The `latest.json` endpoint becomes
-   available to the updater after the release is published.
+   and asks Tauri Action to upload the updater JSON. It also attaches a copy
+   named `EC-Lyrics-Windows-Setup.exe` for the public download page. The
+   workflow creates a draft release; it does not publish it.
+4. Test the draft installer on Windows 10/11, including Google sign-in,
+   administrator access, Text/Image/Video outputs, and covered-window painting.
+   The painting check is still required; Tauri's background-throttling policy
+   is unsupported on Windows and build success does not demonstrate repaint.
+5. Deploy the updated signaling Worker from `signaling-worker/` with
+   `npm ci` and `npm run deploy`. Its `/downloads/windows` route streams the
+   latest published `EC-Lyrics-Windows-Setup.exe` as an attachment. The route
+   must be deployed before the website's download button is enabled.
+6. Publish the draft release after Windows checks pass. The published release
+   triggers `.github/workflows/firebase-hosting-merge.yml`, which downloads
+   the stable installer asset, configures the Windows 10/11 button to use the
+   Worker URL, and deploys the Downloads page to Firebase Hosting. Visitors
+   download from the EC Lyrics site; the page does not expose a GitHub release
+   URL. Apple silicon Mac remains marked as coming soon.
 
-This workflow builds the desktop app; it does not deploy Firebase Hosting or
-Firestore rules. Updater signing is configured, but no signed release or
-update has been built or published, so live update checks remain unverified.
+The desktop release workflow does not deploy Firebase Hosting or Firestore
+rules. The separate Hosting workflow runs on release publication and skips
+Firestore rules for that event. Updater signing is configured, but no signed
+release or update has been published, so live update checks remain unverified.
 The Google Desktop OAuth client ID is configured in GitHub, but desktop
 sign-in and admin permissions have not been validated at runtime.
 

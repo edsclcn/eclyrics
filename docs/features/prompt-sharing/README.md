@@ -12,7 +12,13 @@ description: Share Text, Image, or synced Video prompts between browsers through
 3. Send that link to up to two viewers. They can open it in a browser without signing in, downloading anything, or starting a helper. Each prompt type has its own link, so Text, Image, and Video can be shared at the same time. The Video link carries its lyrics and video together so they stay in sync. Video may require a click to start playback.
 4. Keep the controller tab open while sharing. Select **Revoke link** in that prompt's dialog to end only that share. Closing the controller tab or signing out ends all of its active shares.
 
-Sharing links are available in the browser version. The [desktop app downloads page](/downloads) is still marked as work in progress; Windows and Mac installers are not published yet.
+Sharing links are available in the browser version. The [desktop app downloads
+page](/downloads) exposes the Windows 10/11 installer after a signed release
+is tested and published; Apple silicon Mac remains in progress. The page links
+through the signaling Worker, so visitors do not need a GitHub account or see
+a repository URL. See [Windows release and download
+steps](../../../desktop/README.md#windows-installer-and-app-updates) for the
+release order.
 
 ## What travels between devices
 

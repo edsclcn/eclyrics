@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { isGoogleController } from './auth.js';
 import { isAllowedOrigin } from './origin.mjs';
+import { serveWindowsInstaller } from './windows-download.js';
 
 const ROOM_PATH = /^\/rooms\/([a-f0-9]{64})\/socket$/;
 const KEY = /^[a-f0-9]{64}$/;
@@ -50,8 +51,10 @@ function validSignal(data, role) {
 
 export default {
     async fetch(request, env) {
-        const origin = request.headers.get('Origin');
         const url = new URL(request.url);
+        if (!url.search && url.pathname === '/downloads/windows') return serveWindowsInstaller(request);
+
+        const origin = request.headers.get('Origin');
         if (!origin || !isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) return new Response(null, { status: 403 });
         const headers = corsHeaders(origin);
 

@@ -96,3 +96,18 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           gh release upload $env:RELEASE_TAG 'desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe' --clobber
+
+      - name: Attach stable Windows installer download to draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $installers = @(Get-ChildItem 'desktop/target/release/bundle/nsis/*_x64-setup.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one x64 NSIS installer; found $($installers.Count)."
+          }
+
+          $stableInstaller = Join-Path $env:RUNNER_TEMP 'EC-Lyrics-Windows-Setup.exe'
+          Copy-Item $installers[0].FullName $stableInstaller
+          gh release upload $env:RELEASE_TAG $stableInstaller --clobber

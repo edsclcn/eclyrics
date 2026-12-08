@@ -105,6 +105,21 @@
             font-size: 0.9rem;
         }
 
+        .downloads-platform__download {
+            display: inline-flex;
+            margin-top: 0.75rem;
+            padding: 0.6rem 0.85rem;
+            border-radius: var(--radius-md);
+            background: var(--accent);
+            color: var(--on-accent, #fff);
+            font-weight: 700;
+            text-decoration: none;
+        }
+
+        .downloads-platform__download:hover {
+            filter: brightness(1.08);
+        }
+
         .downloads-back {
             display: inline-flex;
             margin-top: 1.75rem;
@@ -126,15 +141,16 @@
     <main class="downloads-page">
         <a class="downloads-brand" href="/">EC Lyrics</a>
         <h1>Downloads</h1>
-        <p class="downloads-intro">The EC Lyrics apps are being prepared. Downloads will appear here when they are ready.</p>
+        <p class="downloads-intro">Check the status of the EC Lyrics desktop app for your computer.</p>
 
         <section class="downloads-card" aria-labelledby="desktop-app-title">
             <span class="downloads-status">Work in progress</span>
             <h2 id="desktop-app-title">EC Lyrics Desktop</h2>
-            <p>The desktop app is being prepared for Windows and Mac.</p>
+            <p id="desktop-app-download-status">Windows 10/11 is being prepared. Apple silicon Mac is also in progress.</p>
             <div class="downloads-platforms" aria-label="Planned desktop versions">
                 <div class="downloads-platform">
                     <strong>Windows 10/11</strong>
+                    <!-- WINDOWS_DOWNLOAD_SLOT -->
                     <span>Coming soon</span>
                 </div>
                 <div class="downloads-platform">

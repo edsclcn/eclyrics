@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check src/auth.js && node --check src/origin.mjs && node --check src/worker.js",
+    "check": "node --check src/auth.js && node --check src/origin.mjs && node --check src/windows-download.js && node --check src/worker.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },
