@@ -142,11 +142,11 @@ profile and do not configure router port forwarding.
 
 | Area | Branch implementation | Verification still required |
 | --- | --- | --- |
-| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Current artifact publication is review run 4 on docs-only commit `bc4378c`, carrying product source `c3538dc`; installer is 12,951,240 bytes (~12.35 MiB), helper archive 777,589 bytes, helper executable 1,896,960 bytes. Artifacts expire 2026-12-22 09:57:49/09:57:50 UTC. | GUI/runtime, parity, output open/close/reopen, and Windows installation/runtime. Both artifacts were inspected but not run on Windows. |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Current artifact publication is review run 4 on docs-only commit `bc4378c`, carrying product source `c3538dc`; installer is 12,951,240 bytes (~12.35 MiB), helper archive 777,589 bytes, helper executable 1,896,960 bytes. Artifacts expire 2026-12-22 09:57:49/09:57:50 UTC. | Rendered UI/content, sign-in, video playback, output parity/behavior, and Windows installation/runtime remain unverified; both Windows artifacts were inspected but not run. |
 | Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
-| Text browser sharing | A manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state. Local Network Access was granted once; no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values. | Retest manual hash switching against the current preview; Windows 10/11 runtime, Windows Firewall, cross-device use, reconnect/revoke, and viewer limits. |
+| Text browser sharing | A previous manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state; Local Network Access was granted once and no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values; anonymous viewers load and reject empty/invalid share links. | Live create/update/hash-switch/revoke/two-viewer flows and Windows 10/11, Firewall, and cross-device QA. The latest browser pass had no active Firebase session in Brave/Edge, so no helper or Local Network Access session started. |
 | Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
 | Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
 | Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
@@ -160,9 +160,12 @@ passed); this run includes the asset-staging, empty-fragment transition, and
 behavior-driven prompt-sharing controller test cases. The focused
 `test/prompt-sharing-controllers.test.js` validation passed 13/13 checks and
 covers Image/Video asset upload and reuse, prompt/playback updates,
-revoke/recreate, and a stale-video-upload race. The macOS `.app` rebuild
-succeeded at 18.09 MiB, but GUI and video playback behavior have not been
-validated. Windows review run 4 on docs-only
+revoke/recreate, and a stale-video-upload race. A fresh arm64 macOS `.app`
+rebuilt successfully at 18.09 MiB after adding `center: true`. After a stale
+instance was stopped, CoreGraphics/AppKit observed the new main window at
+`(95, 67)`, sized `1280×800` on the primary display. CUA still reports
+`cgWindowNotFound`, so rendered app content was not inspected and sign-in or
+video playback was not validated. Windows review run 4 on docs-only
 commit `bc4378c` published artifacts carrying product source `c3538dc` (the
 same product-code commit used by run 3). The installer and helper were
 downloaded and inspected but not run on Windows. Windows 10/11 installation,
@@ -221,10 +224,15 @@ Firebase CLI deployment attempt failed after credentials expired; the current
 preview was subsequently deployed successfully by the GitHub workflow. The
 earlier manual fresh-link Text share and live state update passed through the
 LAN helper after one-time Local Network Access approval; no Firestore traffic
-was observed. Manual hash-switch retesting against the current preview remains
-pending, as do cross-device and Image/Video browser QA. This does not validate
-Windows runtime. Run 3 includes the desktop asset-staging change; Windows
-installation and runtime remain unverified. The checked-in
+was observed. On the latest preview, the controller route shows the sign-in
+gate. Anonymous Text/Image/Video viewer routes load and reject empty or invalid
+share links. Brave and Edge had no active Firebase session, so live
+create/update/hash-switch/revoke/two-viewer and Image/Video sharing could not
+be tested; no helper or Local Network Access session was started. The earlier
+helper check is historical and does not validate these latest flows. Windows
+10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin, and updater
+release/update remain open gates. Run 3 includes the desktop asset-staging
+change; Windows installation and runtime remain unverified. The checked-in
 `firestore.rules` has no `promptShares` match and was deployed successfully to
 `eclyrics-e8d68` on 2026-12-08 using
 `firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.

@@ -225,9 +225,12 @@ The focused prompt-sharing controller validation passed 13/13 checks. The new
 behavior-driven `test/prompt-sharing-controllers.test.js` coverage exercises
 Image/Video asset upload and reuse, prompt and playback updates, revoke and
 recreate, and a stale-video-upload race.
-A macOS `.app` build succeeded at 18.09 MiB after the video asset staging
-change, but GUI/runtime behavior has not been validated. Windows review run 4
-successfully uploaded the installer and helper. Its docs-only commit
+A fresh arm64 macOS `.app` rebuilt successfully at 18.09 MiB after adding
+`center: true`. A stale app instance was stopped; CoreGraphics/AppKit then
+observed the new main window at `(95, 67)`, sized `1280×800` on the primary
+display. CUA still reports `cgWindowNotFound`, so the rendered app content was
+not inspected and sign-in or video playback was not validated. Windows review
+run 4 successfully uploaded the installer and helper. Its docs-only commit
 `bc4378c` contains no product-source changes; the installer product source is
 `c3538dc`. Both artifacts were downloaded and inspected but not run on Windows.
 Windows installation and runtime remain unverified. The desktop OAuth client ID is
@@ -311,8 +314,14 @@ this preview is available through the successful workflow deployment. The
 earlier manual browser check using the LAN helper opened a fresh anonymous Text
 share link and received the current prompt and a subsequent live state update
 after granting Local Network Access once. No Firestore traffic was observed.
-Manual hash-switch retesting on this latest preview, cross-device Windows use,
-and Image/Video browser sharing remain unverified. Production Hosting remains
+On the latest preview, the controller route shows the sign-in gate. Anonymous
+Text, Image, and Video viewer routes load and reject empty or invalid share
+links. Brave and Edge had no active Firebase session, so live create/update,
+hash-switch, revoke, two-viewer, and Image/Video share flows could not be tested;
+no helper or Local Network Access session was started. The earlier manual Text
+helper check remains historical evidence and does not validate these latest
+flows. Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth and
+admin permissions, and updater release/update remain open gates. Production Hosting remains
 on the 2026-11-22 release at `https://eclyrics.web.app`; this workflow made no
 production Hosting or Firestore rules deployment. The Windows installer and helper were uploaded in
 [review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254).
