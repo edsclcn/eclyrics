@@ -272,6 +272,7 @@ a:hover {
     background: var(--card);
     color: var(--foreground);
     cursor: pointer;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2175,6 +2176,12 @@ a:hover {
     min-height: 2.5rem;
     gap: 0.5rem;
     padding-inline: 0.8rem;
+}
+
+#share-text-prompt-dialog [hidden],
+#image-prompt-share-dialog [hidden],
+#video-prompt-share-dialog [hidden] {
+    display: none !important;
 }
 
 .lineup-dialog__table-wrap {
@@ -5323,6 +5330,16 @@ body.auth-gate-open {
     text-align: center;
     line-height: 1.45;
     min-height: 1.2em;
+}
+
+.auth-gate-download {
+    margin: 0.8rem 0 0;
+    text-align: center;
+    font-size: 0.9rem;
+}
+
+.auth-gate-download a {
+    color: var(--accent);
 }
 
 .auth-gate-footnote {

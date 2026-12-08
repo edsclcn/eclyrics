@@ -141,7 +141,7 @@ test('sign-in fragment mounts into the auth gate before auth scripts load', () =
 
     assert.match(shell, /<div id="auth-gate-mount"><\/div>/);
     assert.match(shell, /<script defer src="js\/core\/app-bootstrap\.js(?:\?[^\"]*)?"><\/script>/);
-    assert.match(bootstrap, /\{ file: 'sign-in\.html', mountId: 'auth-gate-mount', rootId: 'auth-gate' \}/);
+    assert.match(bootstrap, /\{ file: 'sign-in\.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261209-multi-share' \}/);
     assert.match(signIn, /<div id="auth-gate" class="auth-gate"/);
     assert.match(signIn, /id="auth-sign-in-google"/);
     assert.match(signIn, /id="auth-gate-status"/);
@@ -152,7 +152,7 @@ test('sign-in fragment mounts into the auth gate before auth scripts load', () =
     const scriptsLoaded = bootstrap.indexOf('for (const src of appScripts) await loadScript(src)', signInMounted);
     assert.ok(fragmentsFetched >= 0 && fragmentsMounted > fragmentsFetched);
     assert.ok(signInMounted > fragmentsMounted && scriptsLoaded > signInMounted);
-    assert.match(bootstrap, /'js\/auth\/auth\.js',[\s\S]*?'js\/auth\/login\.js'/);
+    assert.match(bootstrap, /'js\/auth\/auth\.js(?:\?[^']*)?',[\s\S]*?'js\/auth\/login\.js'/);
 });
 
 test('admin and sign-in use the shared SPA shell without standalone hosting routes', () => {

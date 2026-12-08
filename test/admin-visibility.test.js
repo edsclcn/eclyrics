@@ -47,16 +47,15 @@ async function setupAuth({ adminEmails = [], adminUidExists = false } = {}) {
         addEventListener() {},
         dispatchEvent() {},
     };
+    const authMock = {
+        setPersistence: async () => {},
+        getRedirectResult: async () => {},
+        onAuthStateChanged(callback) { authStateChanged = callback; },
+        signOut: async () => {},
+    };
     const firebase = {
-        apps: [{}],
-        auth: Object.assign(function auth() {
-            return {
-                setPersistence: async () => {},
-                getRedirectResult: async () => {},
-                onAuthStateChanged(callback) { authStateChanged = callback; },
-                signOut: async () => {},
-            };
-        }, { Auth: { Persistence: { LOCAL: 'local' } } }),
+        apps: [{ auth: () => authMock }],
+        auth: Object.assign(() => authMock, { Auth: { Persistence: { LOCAL: 'local' } } }),
         firestore() {
             return {
                 doc: () => ({

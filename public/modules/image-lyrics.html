@@ -18,6 +18,9 @@
                                 <div class="image-lyrics-toolbar-meta">
                                     <span class="image-lyrics-toolbar-label"><strong id="image-lyrics-selected-title">Block 1</strong></span>
                                     <p class="image-lyrics-hint">Add one image to each block. Drag an image onto a block or choose a file.</p>
+                                    <button type="button" class="btn-toolbar" id="image-lyrics-share" disabled>
+                                        <i class="fa-solid fa-share-nodes" aria-hidden="true"></i><span>Share current image</span>
+                                    </button>
                                 </div>
                             </header>
                         </div>
@@ -83,4 +86,34 @@
                             </article>
                         </section>
                     </div>
-                </section>\n
+                    <div class="lineup-dialog" id="image-prompt-share-dialog" hidden role="dialog" aria-modal="true"
+                        aria-labelledby="image-prompt-share-title">
+                        <div class="lineup-dialog__backdrop" id="image-prompt-share-backdrop" tabindex="-1"></div>
+                        <div class="lineup-dialog__card">
+                            <header class="lineup-dialog__head">
+                                <div>
+                                    <p class="lineup-dialog__eyebrow">Image prompt sharing</p>
+                                    <h3 id="image-prompt-share-title">Share the current image</h3>
+                                </div>
+                                <button type="button" class="lineup-dialog__close" id="image-prompt-share-close" aria-label="Close">
+                                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                                </button>
+                            </header>
+                            <p class="lineup-dialog__lede">Share the current Image prompt with up to two people. They can open the link in a browser without signing in.</p>
+                            <p class="lineup-dialog__lede">Both devices need internet access. Some networks may block sharing. Keep this tab open while sharing.</p>
+                            <div class="lineup-dialog__actions">
+                                <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-prompt-share-create" disabled>
+                                    <i class="fa-solid fa-link" aria-hidden="true"></i><span>Create link</span>
+                                </button>
+                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-copy" hidden>
+                                    <i class="fa-solid fa-copy" aria-hidden="true"></i><span>Copy link</span>
+                                </button>
+                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-revoke" hidden>
+                                    <i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>Revoke link</span>
+                                </button>
+                            </div>
+                            <input type="text" id="image-prompt-share-link" class="block-source-search" readonly hidden aria-label="Image share link">
+                            <p class="lineup-dialog__count" id="image-prompt-share-status" role="status" aria-live="polite"></p>
+                        </div>
+                    </div>
+                </section>

@@ -27,6 +27,10 @@
     ],
     "rewrites": [
       {
+        "source": "/downloads",
+        "destination": "/downloads.html"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

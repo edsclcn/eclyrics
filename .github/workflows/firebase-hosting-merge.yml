@@ -6,6 +6,12 @@ on:
   push:
     branches:
       - main
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
 
 concurrency:
   group: firebase-hosting-merge-main
@@ -17,6 +23,56 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci && npm run build
+
+      - name: Configure browser prompt sharing
+        env:
+          EC_LYRICS_SHARE_ENDPOINT: ${{ vars.EC_LYRICS_SHARE_ENDPOINT }}
+        run: node scripts/configure-prompt-sharing.js
+
+      - name: Find a published Windows installer
+        id: windows-installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          INSTALLER_DIR="${RUNNER_TEMP}/eclyrics-windows-installer"
+          mkdir -p "$INSTALLER_DIR"
+
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            if ! gh release download "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "EC-Lyrics-Windows-Setup.exe" \
+              --dir "$INSTALLER_DIR"; then
+              echo "::error::Published release $RELEASE_TAG is missing EC-Lyrics-Windows-Setup.exe."
+              exit 1
+            fi
+          elif ! gh release download \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "EC-Lyrics-Windows-Setup.exe" \
+            --dir "$INSTALLER_DIR"; then
+            echo "::notice::No published Windows installer found; keeping the download page in work-in-progress state."
+          fi
+
+          INSTALLER_PATH="${INSTALLER_DIR}/EC-Lyrics-Windows-Setup.exe"
+          if [[ -s "$INSTALLER_PATH" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "installer_path=$INSTALLER_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT_NAME" == "release" ]]; then
+              echo "::error::Published release is missing EC-Lyrics-Windows-Setup.exe."
+              exit 1
+            fi
+          fi
+
+      - name: Configure Windows download link
+        if: steps.windows-installer.outputs.available == 'true'
+        env:
+          EC_LYRICS_SHARE_ENDPOINT: ${{ vars.EC_LYRICS_SHARE_ENDPOINT }}
+          WINDOWS_INSTALLER_PATH: ${{ steps.windows-installer.outputs.installer_path }}
+        run: node scripts/configure-desktop-downloads.js
 
       - name: Configure Firebase credentials
         env:
@@ -62,6 +118,7 @@ jobs:
           echo "Production deploy succeeded."
 
       - name: Deploy Firestore rules
+        if: github.event_name == 'push'
         run: |
           npx --yes firebase-tools@latest deploy \
             --only firestore:rules \

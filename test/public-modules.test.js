@@ -25,6 +25,21 @@ function loadBrowserScript(relativePath, setup = {}) {
     return window;
 }
 
+function divById(source, id) {
+    const opening = new RegExp(`<div\\b(?=[^>]*\\bid="${id}"(?:\\s|>))[^>]*>`, 'i').exec(source);
+    if (!opening) return null;
+
+    const tag = /<\/?div\b[^>]*>/gi;
+    tag.lastIndex = opening.index;
+    let depth = 0;
+    let match;
+    while ((match = tag.exec(source))) {
+        depth += match[0].startsWith('</') ? -1 : 1;
+        if (depth === 0) return source.slice(opening.index, tag.lastIndex);
+    }
+    return null;
+}
+
 test('song model omits original versions and formats named versions in uppercase', () => {
     const window = loadBrowserScript('public/js/library/song-model.js');
     const model = window.eclyricsSongModel;
@@ -32,6 +47,63 @@ test('song model omits original versions and formats named versions in uppercase
     assert.equal(model.formatSongVersionDisplay('Original'), '');
     assert.equal(model.formatSongVersionDisplay('Congregational'), 'CONGREGATIONAL');
     assert.equal(model.formatSongVersionDisplay('K&T, Original'), 'K&T, ORIGINAL');
+});
+
+test('Text, Image, and Video share dialogs use the same plain-language cross-platform flow', () => {
+    const dialogs = [
+        {
+            kind: 'Text',
+            path: 'public/modules/text-lyrics.html',
+            dialogId: 'share-text-prompt-dialog',
+            idPrefix: 'share-text-prompt',
+        },
+        {
+            kind: 'Image',
+            path: 'public/modules/image-lyrics.html',
+            dialogId: 'image-prompt-share-dialog',
+            idPrefix: 'image-prompt-share',
+        },
+        {
+            kind: 'Video',
+            path: 'public/modules/video-lyrics.html',
+            dialogId: 'video-prompt-share-dialog',
+            idPrefix: 'video-prompt-share',
+        },
+    ];
+
+    for (const { kind, path: modulePath, dialogId, idPrefix } of dialogs) {
+        const source = fs.readFileSync(path.join(repoRoot, modulePath), 'utf8');
+        const dialog = divById(source, dialogId);
+        assert.ok(dialog, `${kind} share dialog is present`);
+
+        const visibleText = dialog.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        assert.match(visibleText, new RegExp(`Share the current ${kind} prompt with up to two people`, 'i'));
+        assert.match(visibleText, /They can open the link in a browser without signing in/i);
+        assert.match(visibleText, /Both devices need internet access/i);
+        assert.match(visibleText, /Some networks may block sharing/i);
+        assert.match(visibleText, /Keep this tab open/i);
+        assert.doesNotMatch(visibleText, /download|helper|credential/i);
+        for (const suffix of ['create', 'copy', 'revoke', 'link', 'status']) {
+            assert.ok(dialog.includes(`id="${idPrefix}-${suffix}"`), `${kind} retains ${idPrefix}-${suffix}`);
+        }
+    }
+});
+
+test('Downloads page clearly lists planned platforms without exposing repository links or fake installers', () => {
+    const downloads = fs.readFileSync(path.join(repoRoot, 'public/downloads.html'), 'utf8');
+    const app = fs.readFileSync(path.join(repoRoot, 'public/index.html'), 'utf8');
+    const signIn = fs.readFileSync(path.join(repoRoot, 'public/modules/sign-in.html'), 'utf8');
+    const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
+
+    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i);
+    assert.match(signIn, /<a href="\/downloads">Looking for the desktop app\? See downloads<\/a>/i);
+    assert.match(downloads, /<h1>Downloads<\/h1>/i);
+    assert.match(downloads, /Windows 10\/11[\s\S]*?Coming soon/i);
+    assert.match(downloads, /Apple silicon Mac[\s\S]*?Coming soon/i);
+    assert.doesNotMatch(downloads, /EC Lyrics Share/i);
+    assert.doesNotMatch(downloads, /https?:\/\/[^\s"']*github\.com/i);
+    assert.doesNotMatch(downloads, /\.exe|\.dmg|download="/i, 'the WIP page does not advertise unavailable binaries');
+    assert.ok(config.hosting.rewrites.some(rewrite => rewrite.source === '/downloads' && rewrite.destination === '/downloads.html'));
 });
 
 test('smart quote normalization converts apostrophe and double-quote variants by context', () => {
@@ -778,6 +850,8 @@ test('Video song selection uses the shared dialog once and leaves Text Lyrics in
         },
         eclyricsSongModel: { categoryToSlug: value => value.toLowerCase() },
         addEventListener(type, handler) { windowListeners[type] = handler; },
+        setInterval: () => 1,
+        clearInterval() {},
     };
     const setup = { window, document, BroadcastChannel: FakeBroadcastChannel, CustomEvent: class {}, requestAnimationFrame: callback => callback(), setTimeout, clearTimeout, ResizeObserver: class { observe() {} disconnect() {} }, innerWidth: 1024 };
     loadBrowserScript('public/js/features/editor/block-source.js', setup);
@@ -1246,13 +1320,13 @@ test('Video Lyrics background picker places seven presets and upload card in one
     const css = fs.readFileSync(path.join(repoRoot, 'public/assets/css/video-lyrics.css'), 'utf8');
 
     const expectedEntries = [
-        ["id: 'white-stars'", "name: 'Background 1'", "description: 'White Stars'", "url: 'assets/videos/white-stars.mp4?v=2'"],
-        ["id: 'blue-weightless'", "name: 'Background 2'", "description: 'Blue Weightless'", "url: 'assets/videos/blue-weightless.mp4'"],
-        ["id: 'green-lense-glare'", "name: 'Background 3'", "description: 'Green Lens'", "url: 'assets/videos/green-lense-glare.mp4'"],
-        ["id: 'orange-hexagons'", "name: 'Background 4'", "description: 'Orange Hexagons'", "url: 'assets/videos/orange-hexagons.mp4'"],
-        ["id: 'pink-hearts'", "name: 'Background 5'", "description: 'Pink Hearts'", "url: 'assets/videos/pink-hearts.mp4'"],
-        ["id: 'purple-fiber'", "name: 'Background 6'", "description: 'Purple Fiber'", "url: 'assets/videos/purple-fiber.mp4'"],
-        ["id: 'purple-lense-glare'", "name: 'Background 7'", "description: 'Purple Lens Glare'", "url: 'assets/videos/purple-lense-glare.mp4'"],
+        ["id: 'white-stars'", "name: 'Background 1'", "description: 'White Stars'"],
+        ["id: 'blue-weightless'", "name: 'Background 2'", "description: 'Blue Weightless'"],
+        ["id: 'green-lense-glare'", "name: 'Background 3'", "description: 'Green Lens'"],
+        ["id: 'orange-hexagons'", "name: 'Background 4'", "description: 'Orange Hexagons'"],
+        ["id: 'pink-hearts'", "name: 'Background 5'", "description: 'Pink Hearts'"],
+        ["id: 'purple-fiber'", "name: 'Background 6'", "description: 'Purple Fiber'"],
+        ["id: 'purple-lense-glare'", "name: 'Background 7'", "description: 'Purple Lens Glare'"],
     ];
     let previousIndex = -1;
     for (const fields of expectedEntries) {

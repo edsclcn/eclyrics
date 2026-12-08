@@ -1,0 +1,113 @@
+name: Build Windows desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Version tag to build, for example v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows_release:
+    runs-on: windows-latest
+    env:
+      EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
+      EC_LYRICS_TAURI_UPDATER_PUBKEY: ${{ vars.EC_LYRICS_TAURI_UPDATER_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate release configuration
+        shell: pwsh
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ($env:DISPATCH_REF -ne 'refs/heads/main') {
+            throw 'Run this workflow from the main branch to create a desktop draft release.'
+          }
+
+          $required = @(
+            @{ Name = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID'; Value = $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID },
+            @{ Name = 'EC_LYRICS_TAURI_UPDATER_PUBKEY'; Value = $env:EC_LYRICS_TAURI_UPDATER_PUBKEY },
+            @{ Name = 'TAURI_SIGNING_PRIVATE_KEY'; Value = $env:TAURI_SIGNING_PRIVATE_KEY }
+          )
+
+          foreach ($setting in $required) {
+            if ([string]::IsNullOrWhiteSpace($setting.Value)) {
+              throw "Missing required GitHub variable/secret: $($setting.Name)"
+            }
+          }
+
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw 'Release tag must use SemVer, for example v0.1.0.'
+          }
+
+          $config = Get-Content 'desktop/tauri.conf.json' -Raw | ConvertFrom-Json
+          $tagVersion = $env:RELEASE_TAG.Substring(1)
+          if ($tagVersion -ne $config.version) {
+            throw "Release tag $env:RELEASE_TAG does not match desktop/tauri.conf.json version $($config.version)."
+          }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Windows x64 LAN sharing helper
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop/lan-host/Cargo.toml
+
+      - name: Build Windows installer and draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          tagName: ${{ inputs.release_tag }}
+          releaseName: EC Lyrics ${{ inputs.release_tag }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+          args: --bundles nsis
+
+      - name: Attach LAN sharing helper to draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release upload $env:RELEASE_TAG 'desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe' --clobber
+
+      - name: Attach stable Windows installer download to draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $installers = @(Get-ChildItem 'desktop/target/release/bundle/nsis/*_x64-setup.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one x64 NSIS installer; found $($installers.Count)."
+          }
+
+          $stableInstaller = Join-Path $env:RUNNER_TEMP 'EC-Lyrics-Windows-Setup.exe'
+          Copy-Item $installers[0].FullName $stableInstaller
+          gh release upload $env:RELEASE_TAG $stableInstaller --clobber

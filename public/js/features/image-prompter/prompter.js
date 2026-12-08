@@ -13,6 +13,9 @@
         control: 'eclyrics-image-prompter-control',
         state: 'eclyrics-image-prompter-state',
     };
+    const tauriBridge = window.eclyricsTauriBridge;
+    const runningInTauri = Boolean(tauriBridge?.isTauri);
+    const nativeImageOutput = runningInTauri && tauriBridge.isImageOutput;
 
     const stage = document.getElementById('image-prompter-stage');
     const content = document.getElementById('image-prompter-content');
@@ -49,6 +52,10 @@
     }
 
     function sendToOpener(message) {
+        if (runningInTauri) {
+            if (nativeImageOutput) tauriBridge.sendImageMessage(message);
+            return;
+        }
         if (window.opener && !window.opener.closed) {
             const targetOrigin = window.location.origin === 'null' ? '*' : window.location.origin;
             window.opener.postMessage(message, targetOrigin);
@@ -56,6 +63,7 @@
     }
 
     function isOpenerMessage(event) {
+        if (runningInTauri) return false;
         if (!window.opener || event.source !== window.opener) return false;
         return event.origin === window.location.origin
             || (window.location.protocol === 'file:' && (event.origin === 'file://' || event.origin === 'null'));
@@ -264,13 +272,19 @@
         notifyState();
     }
 
-    window.addEventListener('message', (event) => {
-        if (!isOpenerMessage(event)) return;
-        const message = event.data;
+    function handleControllerMessage(message) {
         if (!message || typeof message !== 'object') return;
         if (message.type === MESSAGE.init) initialize(message);
         else if (message.type === MESSAGE.control) applyControl(message);
-    });
+    }
+
+    if (nativeImageOutput) {
+        tauriBridge.listenForImageCommands(handleControllerMessage);
+    } else if (!runningInTauri) {
+        window.addEventListener('message', (event) => {
+            if (isOpenerMessage(event)) handleControllerMessage(event.data);
+        });
+    }
 
     window.addEventListener('resize', fitStage);
     stage.addEventListener('wheel', (event) => {

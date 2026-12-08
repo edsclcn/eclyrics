@@ -87,6 +87,11 @@
                                             <i class="fa-solid fa-display" aria-hidden="true"></i>
                                             <span class="preview-send-btn-label">Send to prompter</span>
                                         </button>
+                                        <button type="button" class="btn-toolbar" id="share-text-prompt-btn"
+                                            title="Create a view-only link for this Text prompt">
+                                            <i class="fa-solid fa-link" aria-hidden="true"></i>
+                                            <span>Share prompt</span>
+                                        </button>
                                         <span class="lyrics-sync-feedback" id="lyrics-sync-feedback" role="status" aria-live="polite" hidden></span>
                                         <div class="preview-toolbar-group" role="group" aria-label="Playback">
                                             <button type="button" class="preview-icon-btn" id="preview-btn-play"
@@ -209,6 +214,38 @@
                                     </table>
                                 </div>
                                 <p class="lineup-dialog__count" id="lineup-dialog-count" aria-live="polite"></p>
+                            </div>
+                        </div>
+                        <div class="lineup-dialog" id="share-text-prompt-dialog" hidden role="dialog" aria-modal="true"
+                            aria-labelledby="share-text-prompt-title">
+                            <div class="lineup-dialog__backdrop" id="share-text-prompt-backdrop" tabindex="-1"></div>
+                            <div class="lineup-dialog__card">
+                                <header class="lineup-dialog__head">
+                                    <div>
+                                        <p class="lineup-dialog__eyebrow">Text prompt sharing</p>
+                                        <h3 id="share-text-prompt-title">Share the current prompt</h3>
+                                    </div>
+                                    <button type="button" class="lineup-dialog__close" id="share-text-prompt-close"
+                                        aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                                </header>
+                                <p class="lineup-dialog__lede">Share the current Text prompt with up to two people. They can open the link in a browser without signing in.</p>
+                                <p class="lineup-dialog__lede">Both devices need internet access. Some networks may block sharing. Keep this tab open while sharing.</p>
+                                <div class="lineup-dialog__actions">
+                                    <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="share-text-prompt-create" disabled>
+                                        <i class="fa-solid fa-link" aria-hidden="true"></i>
+                                        <span>Create link</span>
+                                    </button>
+                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-copy" hidden>
+                                        <i class="fa-solid fa-copy" aria-hidden="true"></i>
+                                        <span>Copy link</span>
+                                    </button>
+                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-revoke" hidden>
+                                        <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
+                                        <span>Revoke link</span>
+                                    </button>
+                                </div>
+                                <input type="text" id="share-text-prompt-link" class="block-source-search" readonly hidden aria-label="Share link">
+                                <p class="lineup-dialog__count" id="share-text-prompt-status" role="status" aria-live="polite"></p>
                             </div>
                         </div>
                     </div>

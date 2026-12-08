@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" href="assets/images/logo.png">
+    <link rel="stylesheet" href="assets/css/prompter.css">
+    <title>Shared Text Prompt</title>
+    <style>
+        body { background: #000; }
+        .share-prompt-status {
+            position: fixed;
+            z-index: 2;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 1rem;
+            padding: 2rem;
+            background: #000;
+            color: #fff;
+            font: 600 1rem/1.5 system-ui, sans-serif;
+            text-align: center;
+        }
+        .share-prompt-status[hidden] { display: none; }
+        .share-prompt-connect {
+            padding: 0.75rem 1.25rem;
+            border: 1px solid #7ab8ff;
+            border-radius: 0.5rem;
+            background: #3989dc;
+            color: #fff;
+            font: 600 1rem/1.25 system-ui, sans-serif;
+            cursor: pointer;
+        }
+        .share-prompt-connect[hidden] { display: none; }
+        .share-prompt-connect:disabled { opacity: 0.6; cursor: wait; }
+    </style>
+</head>
+<body>
+    <div id="share-prompt-status" class="share-prompt-status" role="status" aria-live="polite">
+        <span id="share-prompt-status-message">Open this link on the same Wi-Fi as the controller, then connect to the prompt.</span>
+        <button id="share-prompt-connect" class="share-prompt-connect" type="button">Connect to prompt</button>
+    </div>
+    <div class="prompterCon" id="bgPrompter">
+        <div id="prompter-content"></div>
+    </div>
+    <script defer src="js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog"></script>
+    <script defer src="js/features/prompt-sharing/rtc-config.js?v=20261209-browser-sharing"></script>
+    <script defer src="js/features/prompt-sharing/rtc-transport.js?v=20261209-browser-sharing"></script>
+    <script defer src="js/features/prompt-sharing/viewer.js?v=20261209-browser-sharing"></script>
+</body>
+</html>

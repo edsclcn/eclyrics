@@ -46,6 +46,13 @@ bower_components
 # Compiled binary addons (http://nodejs.org/api/addons.html)
 build/Release
 
+# Rust desktop build output
+desktop/target/
+desktop/lan-host/target/
+desktop/icons/
+desktop/desktop-frontend/
+public/js/core/desktop-updater.bundle.js
+
 # Dependency directories
 node_modules/
 

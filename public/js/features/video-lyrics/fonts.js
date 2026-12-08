@@ -10,7 +10,7 @@
         font.weights = ['Birthstone', 'Great Vibes', 'Parisienne', 'Rouge Script', 'Story Script', 'Zen Antique'].includes(font.family) ? [400] : ['Lobster Two', 'Times New Roman'].includes(font.family) ? [400, 700] : ['Garamond', 'Lora', 'IBM Plex Serif', 'Atma', 'DynaPuff'].includes(font.family) ? [400, 500, 600, 700] : [400, 500, 600, 700, 800, 900];
         font.defaultWeight = font.category === 'Cursive' || font.weights.length === 1 ? 400 : 700;
     });
-    const imported = new Map(), pending = new Map();
+    const imported = new Map(), importedFaces = new Map(), pending = new Map();
     function validDescriptor(value) {
         return !!value && /^ECVideoFont_[a-f0-9]{32}$/.test(value.family) && typeof value.name === 'string' && value.name.length > 0 && value.name.length <= 100 && Object.hasOwn(categories, value.category) && value.blob instanceof Blob && value.blob.size > 0 && value.blob.size <= MAX_BYTES;
     }
@@ -26,7 +26,7 @@
             const face = new FontFace(descriptor.family, bytes, { weight: '400', style: 'normal' });
             await face.load(); document.fonts.add(face);
             const value = { family: descriptor.family, name: descriptor.name, category: descriptor.category, blob: descriptor.blob, imported: true, weights: [400], defaultWeight: 400 };
-            imported.set(value.family, value); return value;
+            imported.set(value.family, value); importedFaces.set(value.family, face); return value;
         })();
         pending.set(descriptor.family, task);
         try { return await task; } finally { pending.delete(descriptor.family); }
@@ -36,6 +36,14 @@
         const family = `ECVideoFont_${crypto.randomUUID().replaceAll('-', '')}`;
         return register({ family, name: file.name.replace(/\.(ttf|otf|woff2?)$/i, '').slice(0, 100) || 'Custom font', category, blob: file });
     }
+    function release(family) {
+        const face = importedFaces.get(family);
+        if (!face) return false;
+        document.fonts.delete(face);
+        importedFaces.delete(family);
+        imported.delete(family);
+        return true;
+    }
     const metadata = () => [...builtins, ...imported.values()].sort((a, b) => a.name.localeCompare(b.name));
-    window.eclyricsVideoFonts = { get allowedFamilies() { return metadata().map(font => font.family); }, metadata, register, importFile, validDescriptor, ensure: async family => { if (pending.has(family)) await pending.get(family); return metadata().some(font => font.family === family); }, descriptor: family => imported.get(family) || null, MAX_BYTES };
+    window.eclyricsVideoFonts = { get allowedFamilies() { return metadata().map(font => font.family); }, metadata, register, importFile, validDescriptor, ensure: async family => { if (pending.has(family)) await pending.get(family); return metadata().some(font => font.family === family); }, descriptor: family => imported.get(family) || null, release, MAX_BYTES };
 })();

@@ -5,8 +5,8 @@ const vm = require('node:vm');
 const read = file => fs.readFileSync(`public/js/features/${file}`, 'utf8');
 const settings = { fontFamily: 'Satoshi', fontWeight: 700, fontSize: 64, color: '#ffffff', positionUnit: 'stage-px-v1', y: 540, fadeMs: 300, playbackRate: 1 };
 const state = (revision, text, extra = {}) => ({ revision, text, settings: { ...settings }, ...extra });
-function stageHarness({ reducedMotion = false, fontFamilies = ['Satoshi'] } = {}) {
-    const nodes = [], fonts = [];
+function stageHarness({ reducedMotion = false, fontFamilies = ['Satoshi'], tauri = false } = {}) {
+    const nodes = [], fonts = [], errors = [];
     class Node {
         constructor() { this.children = []; this.style = { setProperty(name, value) { this[name] = value; } }; this.listeners = {}; this.textContent = ''; this.classList = { add() {} }; this.clientWidth = 1920; this.clientHeight = 1080; this.plays = 0; this.animations = []; nodes.push(this); }
         append(...nodes) { nodes.forEach(n => { n.parent = this; this.children.push(n); }); }
@@ -31,6 +31,7 @@ function stageHarness({ reducedMotion = false, fontFamilies = ['Satoshi'] } = {}
         animate(frames, options) { const animation = { frames, options, cancelled: false, cancel() { this.cancelled = true; } }; this.animations.push(animation); return animation; }
     }
     const window = { eclyricsVideoFonts: { allowedFamilies: fontFamilies } }, host = new Node();
+    if (tauri) window.eclyricsTauriBridge = { isTauri: true };
     const document = {
         createElement: () => new Node(),
         fonts: { load: () => new Promise(resolve => fonts.push(resolve)) },
@@ -40,7 +41,7 @@ function stageHarness({ reducedMotion = false, fontFamilies = ['Satoshi'] } = {}
         return { width: node.className === 'video-stage-lyric' ? '1600px' : '100%', lineHeight: `${size * 1.2}px`, paddingTop: `${size * .22}px`, paddingBottom: `${size * .22}px` };
     };
     vm.runInNewContext(read('video-lyrics/stage.js'), { window, document, Blob, URL, getComputedStyle, location: { href: 'https://example.org/', origin: 'https://example.org' }, ResizeObserver: class { observe() {} disconnect() {} }, matchMedia: () => ({ matches: reducedMotion }) });
-    return { api: window.eclyricsVideoStage, renderer: window.eclyricsVideoStage.create(host), host, nodes, fonts };
+    return { api: window.eclyricsVideoStage, renderer: window.eclyricsVideoStage.create(host, message => errors.push(message)), host, nodes, fonts, errors };
 }
 
 test('stage converts legacy percentage vertical positions to the pixel anchor once', () => {
@@ -180,6 +181,78 @@ test('stage applies vertical pixel anchors and playback speed to current, pendin
     nextVideo.listeners.loadeddata();
     assert.equal(nextVideo.playbackRate, .9, 'a newly loaded replacement keeps the latest speed');
 });
+test('Tauri allows only the seven exact built-in Hosting video URLs', async () => {
+    const entries = [
+        ['white-stars', '2', 'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2'],
+        ['blue-weightless', '1', 'https://eclyrics.web.app/assets/videos/blue-weightless.mp4'],
+        ['green-lense-glare', '1', 'https://eclyrics.web.app/assets/videos/green-lense-glare.mp4'],
+        ['orange-hexagons', '1', 'https://eclyrics.web.app/assets/videos/orange-hexagons.mp4'],
+        ['pink-hearts', '1', 'https://eclyrics.web.app/assets/videos/pink-hearts.mp4'],
+        ['purple-fiber', '1', 'https://eclyrics.web.app/assets/videos/purple-fiber.mp4'],
+        ['purple-lense-glare', '1', 'https://eclyrics.web.app/assets/videos/purple-lense-glare.mp4'],
+    ];
+    const h = stageHarness({ tauri: true });
+    for (const [index, [id, version, url]] of entries.entries()) {
+        const request = h.renderer.update(state(index + 1, `Background ${id}`, {
+            background: { id, version, url },
+        }));
+        h.fonts.shift()();
+        assert.equal(await request, true);
+        const video = h.nodes.filter(node => node.className === 'video-stage-video').at(-1);
+        assert.equal(video.src, url, `${id} is assigned the canonical Hosting URL`);
+    }
+
+    const custom = stageHarness({ tauri: true });
+    const customBlob = new Blob(['custom video'], { type: 'video/mp4' });
+    const customRequest = custom.renderer.update(state(1, 'Custom', {
+        background: { id: 'session-1', version: '1', blob: customBlob },
+    }));
+    custom.fonts.shift()();
+    assert.equal(await customRequest, true);
+    assert.match(custom.nodes.find(node => node.className === 'video-stage-video').src, /^blob:/,
+        'session-only custom videos keep the existing Blob URL path in Tauri');
+});
+test('Tauri rejects altered or credentialed remote video URLs and browser output rejects the remote allowlist', async () => {
+    const rejected = [
+        'https://attacker.example/assets/videos/white-stars.mp4?v=2',
+        'https://eclyrics.web.app/assets/videos/other.mp4',
+        'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=3',
+        'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2&download=1',
+        'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2#fragment',
+        'https://user:password@eclyrics.web.app/assets/videos/white-stars.mp4?v=2',
+    ];
+    const h = stageHarness({ tauri: true });
+    for (const [index, url] of rejected.entries()) {
+        const request = h.renderer.update(state(index + 1, 'Rejected', {
+            background: { id: `rejected-${index}`, version: '1', url },
+        }));
+        h.fonts.shift()();
+        assert.equal(await request, true);
+        assert.equal(h.nodes.some(node => node.className === 'video-stage-video'), false, `${url} must not create a video element`);
+    }
+    assert.equal(h.errors.length, rejected.length);
+    assert.ok(h.errors.every(message => message === 'The video background source is invalid.'));
+
+    const browser = stageHarness();
+    const browserRequest = browser.renderer.update(state(1, 'Remote rejected in browser', {
+        background: { id: 'white-stars', version: '2', url: 'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2' },
+    }));
+    browser.fonts.shift()();
+    assert.equal(await browserRequest, true);
+    assert.deepEqual(browser.errors, ['The video background source is invalid.'], 'the Hosting allowlist is Tauri-only');
+    assert.equal(browser.nodes.some(node => node.className === 'video-stage-video'), false);
+});
+test('Tauri built-in video errors ask the user to reconnect and retry', async () => {
+    const h = stageHarness({ tauri: true });
+    const request = h.renderer.update(state(1, 'Built-in video', {
+        background: { id: 'white-stars', version: '2', url: 'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2' },
+    }));
+    h.fonts.shift()();
+    await request;
+    const video = h.nodes.find(node => node.className === 'video-stage-video');
+    video.listeners.error();
+    assert.deepEqual(h.errors, ['The built-in background could not load. Check your internet connection, then choose it again.']);
+});
 test('latest asynchronous font request wins; cue crossfade does not restart background', async () => {
     const h = stageHarness(), background = { id: 'ambient', version: 1, url: '/ambient.mp4' };
     const first = h.renderer.update(state(1, 'First', { background })); h.fonts.shift()(); assert.equal(await first, true);
@@ -240,11 +313,11 @@ test('popup verifies source and origin, ignores stale revisions and acknowledges
     const send = (payload, overrides = {}) => listeners.message({ origin: location.origin, source: opener, data: { channel: 'video', type: 'state', payload }, ...overrides });
     await send(state(1, 'bad'), { origin: 'https://evil.org' }); await send(state(1, 'bad'), { source: {} }); assert.equal(updates.length, 0);
     const background = { id: 'ambient', url: 'https://example.org/ambient.mp4' };
-    const old = send(state(1, 'old', { background })), latest = send(state(2, 'new'));
+    send(state(1, 'old', { background })); send(state(2, 'new'));
     await new Promise(resolve => setImmediate(resolve));
-    pending[0](true); await old; assert.equal(messages.filter(m => m.type === 'ack').length, 0);
-    pending[1](true); await latest; assert.deepEqual(messages.filter(m => m.type === 'ack').map(m => m.revision), [2]);
-    assert.equal(updates[1].background, background); await send(state(1, 'stale')); assert.equal(updates.length, 2);
+    pending[0](true); await new Promise(resolve => setImmediate(resolve)); assert.equal(messages.filter(m => m.type === 'ack').length, 0);
+    pending[1](true); await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(messages.filter(m => m.type === 'ack').map(m => m.revision), [2]);
+    assert.equal(updates[1].background, background); send(state(1, 'stale')); await new Promise(resolve => setImmediate(resolve)); assert.equal(updates.length, 2);
 });
 
 test('invalid envelopes do not consume a revision or replace the current background', async () => {
@@ -287,11 +360,11 @@ test('a faster cue waits for an in-flight custom font and keeps its earlier back
     vm.runInNewContext(read('video-prompter/prompter.js'), { window, document: { getElementById: () => ({}), addEventListener() {} }, location: { origin: 'https://example.org', href: 'https://example.org/video-prompter.html' }, Blob, URL });
     const send = payload => listeners.message({ origin: 'https://example.org', source: opener, data: { channel: 'video', type: 'state', payload } });
     const background = { id: 'ambient', url: 'https://example.org/ambient.mp4' };
-    const first = send({ ...state(1, 'Old custom cue', { background }), font: custom, settings: { ...settings, fontFamily: custom.family } });
-    const second = send(state(2, 'Latest cue'));
+    send({ ...state(1, 'Old custom cue', { background }), font: custom, settings: { ...settings, fontFamily: custom.family } });
+    send(state(2, 'Latest cue'));
     await new Promise(resolve => setImmediate(resolve));
     finishFont();
-    await Promise.all([first, second]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(updates.at(-1).text, 'Latest cue');
     assert.equal(updates.at(-1).background.id, 'ambient');
 });

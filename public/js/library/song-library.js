@@ -25,6 +25,21 @@
 
     const listeners = new Set();
     let cacheSaveTimer = null;
+    let legacyDesktopCacheCleared = false;
+
+    function isTauriDesktop() {
+        return Boolean(window.eclyricsTauriBridge?.isTauri);
+    }
+
+    function clearLegacyDesktopCache() {
+        if (!isTauriDesktop() || legacyDesktopCacheCleared) return;
+        legacyDesktopCacheCleared = true;
+        try {
+            localStorage.removeItem(CACHE_STORAGE_KEY);
+        } catch (e) {
+            // Storage may be unavailable in the desktop webview.
+        }
+    }
 
     function notify() {
         listeners.forEach((listener) => {
@@ -41,6 +56,7 @@
     }
 
     function persistSongsToCache(songs) {
+        if (isTauriDesktop()) return;
         try {
             localStorage.setItem(
                 CACHE_STORAGE_KEY,
@@ -56,6 +72,11 @@
     }
 
     function scheduleCacheSave() {
+        if (isTauriDesktop()) {
+            clearTimeout(cacheSaveTimer);
+            cacheSaveTimer = null;
+            return;
+        }
         clearTimeout(cacheSaveTimer);
         cacheSaveTimer = setTimeout(() => persistSongsToCache(state.songs), 400);
     }
@@ -65,6 +86,7 @@
     }
 
     function hydrateFromLocalCache() {
+        if (isTauriDesktop()) return false;
         try {
             const raw = localStorage.getItem(CACHE_STORAGE_KEY);
             if (!raw) return false;
@@ -234,8 +256,9 @@
         state.started = true;
         state.error = '';
         state.syncing = true;
+        clearLegacyDesktopCache();
 
-        if (!state.loaded) {
+        if (!state.loaded && !isTauriDesktop()) {
             hydrateFromLocalCache();
         }
         if (!state.loaded) {

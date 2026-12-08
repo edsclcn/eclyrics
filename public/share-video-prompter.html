@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <link rel="icon" type="image/png" href="assets/images/logo.png">
+    <link rel="stylesheet" href="assets/css/video-fonts.css?v=20261003-video-lyrics-grid-upload">
+    <link rel="stylesheet" href="assets/css/video-prompter.css?v=20261208-lan-video-share">
+    <title>Shared Video Lyrics Prompt</title>
+    <style>
+        .video-share-viewer-status {
+            position: fixed;
+            z-index: 2;
+            right: 1rem;
+            bottom: 1rem;
+            left: 1rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 1rem;
+            padding: .8rem 1rem;
+            border: 1px solid #555;
+            border-radius: .75rem;
+            background: rgb(20 20 20 / 94%);
+            color: #fff;
+            font: 14px/1.4 system-ui, sans-serif;
+        }
+        .video-share-viewer-status[hidden], .video-share-viewer-status button[hidden] { display: none; }
+        .video-share-viewer-status p { margin: 0; }
+        .video-share-viewer-status button {
+            min-height: 2.5rem;
+            padding: .45rem 1rem;
+            border: 0;
+            border-radius: .5rem;
+            background: #59aef0;
+            color: #07111a;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        @media (max-width: 520px) { .video-share-viewer-status { align-items: stretch; flex-direction: column; } }
+    </style>
+</head>
+<body class="video-prompter-page">
+    <main id="video-prompter-stage" aria-label="Shared Video Lyrics prompt"></main>
+    <button id="video-prompter-start" class="video-prompter-start" hidden>Start video background</button>
+    <div class="video-share-viewer-status" id="video-share-status-panel" role="status" aria-live="polite">
+        <p id="video-share-status">Click Connect to receive the current Video prompt. Google sign-in is not required.</p>
+        <button type="button" id="video-share-connect">Connect</button>
+    </div>
+    <script defer src="js/features/video-lyrics/fonts.js?v=20261208-video-share-font-release"></script>
+    <script defer src="js/features/video-lyrics/stage.js?v=20261209-browser-sharing"></script>
+    <script defer src="js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog"></script>
+    <script defer src="js/features/prompt-sharing/rtc-config.js?v=20261209-browser-sharing"></script>
+    <script defer src="js/features/prompt-sharing/rtc-transport.js?v=20261209-browser-sharing"></script>
+    <script defer src="js/features/prompt-sharing/video-viewer.js?v=20261209-browser-sharing"></script>
+</body>
+</html>

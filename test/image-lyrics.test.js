@@ -267,6 +267,7 @@ test('image preview stays synchronized with popup scrolling without rebuilding o
     const editor = read('public/js/features/image-lyrics/index.js');
     const prompter = read('public/js/features/image-prompter/prompter.js');
     const workspaceCss = read('public/assets/css/image-lyrics.css');
+    const handlePrompterMessage = editor.match(/function handlePrompterMessage\(message\)\{([\s\S]*?)\}\nif\(nativeOutput\)/)?.[1];
     const tick = prompter.match(/function tick\(timestamp\)\s*\{([\s\S]*?)\n    \}/)?.[1];
     const updatePreview = editor.match(/function updatePreview\(\)\s*\{([\s\S]*?)\nfunction render\(\)/)?.[1];
     const updatePreviewPosition = editor.match(/function updatePreviewPosition\(\)\s*\{([^}]+)\}/)?.[1];
@@ -277,8 +278,9 @@ test('image preview stays synchronized with popup scrolling without rebuilding o
     assert.ok(tick, 'expected popup animation tick');
     assert.match(tick, /requestAnimationFrame\(tick\)/);
     assert.match(tick, /notifyState\(\)/);
-    assert.match(editor, /const item=lineup\(\)\[e\.data\.currentIndex\],nextSelected=item\?item\.blockIndex:selected/);
-    assert.match(editor, /if\(selectionChanged\)renderBlocks\(\);updatePreview\(\)/);
+    assert.ok(handlePrompterMessage, 'expected named popup state handler');
+    assert.match(handlePrompterMessage, /const item=lineup\(\)\[message\.currentIndex\],nextSelected=item\?item\.blockIndex:selected/);
+    assert.match(handlePrompterMessage, /if\(selectionChanged\)renderBlocks\(\);\s*updatePreview\(\)/);
     assert.ok(updatePreview, 'expected preview update function');
     assert.match(updatePreview, /if\(preview\.dataset\.previewUrl!==sourceUrl\)\{[\s\S]*?preview\.src=sourceUrl\}/);
     assert.match(updatePreview, /preview\.dataset\.previewUrl=sourceUrl/);
