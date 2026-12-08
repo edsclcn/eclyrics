@@ -27,9 +27,11 @@ desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.e
 
 It uploads the helper as a separate 14-day GitHub Actions artifact named
 `ec-lyrics-windows-lan-helper-<run_number>`. The latest helper review artifact
-is [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730). This
-is a CI review artifact, not a published release; the public latest-download
-URL only works after a release containing the helper is published.
+is [run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410),
+`ec-lyrics-windows-lan-helper-11` (777,589-byte ZIP archive containing a
+1,896,960-byte executable). It is a CI review artifact, not a published
+release; the public latest-download URL only works after a release containing
+the helper is published.
 
 The release workflow attaches the helper to a draft release.
 
@@ -40,6 +42,15 @@ started with the preview's exact HTTPS origin explicitly passed through
 `--allow-origin`. This was a one-off helper invocation; it did not change the
 default allowlist, which remains `https://eclyrics.web.app`. For another
 preview, use the generic exact-origin instructions below.
+
+To allow this current PR preview from PowerShell, run the helper with:
+
+```powershell
+.\eclyrics-lan-share-host.exe --allow-origin https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app
+```
+
+The production site at `https://eclyrics.web.app` is already allowed by
+default, so it needs no extra argument.
 
 To build from source, install Rust and the `x86_64-pc-windows-msvc` target, then
 run from the repository root:
@@ -55,8 +66,10 @@ The executable is written to the path shown above.
 On the controller PC, double-click the helper executable. With no arguments,
 it detects local RFC1918 IPv4 interfaces, listens on each detected address at
 port `8765`, and prints each address with its subnet/netmask. It also prints a
-new 256-bit controller credential for this process. The helper never binds to
-`0.0.0.0`. Keep the process open while viewers are connected.
+new 256-bit controller credential for this process. Share the helper address
+and credential only with the signed-in controller; viewers need only the
+generated share link. The helper never binds to `0.0.0.0`. Keep the process
+open while viewers are connected.
 
 In the website, sign in with Google and open the Text, Image, or Video share
 dialog. Copy a listed helper address and its one-time credential into the
@@ -112,11 +125,14 @@ isolation and firewall rules may block devices that share a subnet.
 The viewer page is served from the website over HTTPS. Its WebSocket and media
 requests use unencrypted `ws://` and `http://` on the private network. Chrome or
 Edge may prompt for Local Network Access permission when the viewer connects.
-In the latest Brave preview attempt, permission remained `prompt` and no
-browser LNA prompt appeared, so browser permission recovery remains unverified.
-Windows Firewall behavior and cross-device use have not been validated on
-Windows. If Windows Firewall asks, allow the helper on the **Private** profile
-only. Do not configure router port forwarding.
+In the latest PR-preview QA, the Brave controller connected to the helper
+after its LNA prompt was allowed and created a link. An anonymous Edge viewer
+was allowed its LNA prompt, but remained blank after retry. The controller
+later showed disconnected. The helper was stopped and temporary tabs were
+closed, invalidating the test link. Windows Firewall behavior and cross-device
+use have not been validated on Windows. If Windows Firewall asks, allow the
+helper on the **Private** profile only. Do not configure router port
+forwarding.
 
 ## Verification and deployment status
 
@@ -127,35 +143,35 @@ documentation-only update.
 
 The current PR Hosting preview is
 [`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app).
-The latest helper review artifact is [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730).
-In the latest preview test, the controller authenticated with Google and showed
-the Admin navigation. The helper was explicitly allowed for this preview's
-exact HTTPS origin. The WebSocket connection then timed out in Brave while the
-browser permission state remained `prompt`; no browser Local Network Access
-prompt appeared. Browser Text/Image/Video end-to-end sharing remains
-unverified. A separate earlier fresh-link Text smoke received initial and live
-state after Local Network Access approval; that historical result does not
-verify this preview. This browser session does not validate desktop OAuth. The
-desktop OAuth client ID remains missing, and desktop admin permissions and
-signed release/update flows have not been validated. The helper origin
-allowlist remains exact-match and its default is unchanged.
+The latest helper review artifact is [run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410),
+`ec-lyrics-windows-lan-helper-11` (777,589-byte ZIP archive containing a
+1,896,960-byte executable). In the latest PR-preview
+test, the controller authenticated with Google and showed the Admin navigation.
+Brave's Local Network Access prompt was allowed, after which the controller
+connected to the helper and created a link. An anonymous Edge viewer was
+allowed its LNA prompt but remained blank after retry. The controller later
+showed disconnected. The helper was stopped and temporary tabs were closed,
+invalidating the test link. Browser Text/Image/Video end-to-end sharing
+therefore remains unverified. No production data or rules were changed. A
+separate earlier fresh-link Text smoke received initial and live state after
+Local Network Access approval; that historical result does not verify this
+preview. This browser session does not validate desktop OAuth. The GitHub
+desktop OAuth client ID variable is configured and its format verified, but
+desktop sign-in and admin permissions still need runtime validation. Signed
+release/update flows have not been validated. The helper origin allowlist
+remains exact-match and its default is unchanged.
 
-The current PR preview workflow deployed only Hosting. No production Hosting or
-Firestore rules change occurred. Live prompt state remains in helper memory;
-the helper does not read or write Firestore session data.
+The current PR preview workflow deployed only Hosting. No production data,
+Hosting, or Firestore rules were changed during this preview review. Live prompt
+state remains in helper memory; the helper does not read or write Firestore
+session data.
 
 Preview pages continue using the website's existing Firebase project backend
 for account and lyric behavior. Live LAN prompt state is carried by the local
-helper and does not use Firestore session documents. A previous direct CLI
-deployment attempt failed because credentials had expired; the current preview
-was subsequently deployed by the GitHub workflow.
-
-The checked-in `firestore.rules` has no `promptShares` match and was deployed
-successfully to `eclyrics-e8d68` on 2026-12-08 with
-`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-The Firestore rules successfully deployed on 2026-12-08 remain unchanged. The
-latest workflow deployed only a Hosting preview and made no production Hosting
-or Firestore rules deployment. The LAN sharing flow does not read or write
-Firestore session data, so the rules deploy does not carry live prompt traffic. Emulator-only
+helper and does not use Firestore session documents. The checked-in
+`firestore.rules` has no `promptShares` match; this describes repository source
+and does not establish the current production rules. No production Firestore
+rules deployment was made as part of the current preview review. The LAN
+sharing flow does not read or write Firestore session data. Emulator-only
 Firebase wiring has been removed; the website uses its existing Firebase
 project configuration for account and lyric behavior.

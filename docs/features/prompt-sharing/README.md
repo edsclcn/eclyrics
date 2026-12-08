@@ -13,24 +13,38 @@ viewers do not sign in. The Tauri desktop app removes the share controls. The
 controller PC must run the separate Windows helper process while the link is
 active.
 
-The feature is implemented in the current branch. A temporary Firebase Hosting
-review preview is available at
-[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
-active through 2026-12-15 10:23:57 UTC. GitHub [workflow run
-48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093) on
-commit `93a24d1` ran `npm ci && npm run build` (the root build includes
-`npm test`) and deployed only the `desktop-app-review` Hosting channel. It did
-not deploy production Hosting or Firestore rules. Production Hosting remains on
-the 2026-11-22 release at `https://eclyrics.web.app`. The preview's website
-pages use the existing Firebase project backend; live LAN prompt state uses the
-local helper rather than Firestore. The earlier fresh-link Text smoke check
-passed via the helper with one-time Local Network Access approval, but manual
-hash-switch retesting against the latest preview remains pending. Cross-device
-and Image/Video browser QA also remain unverified. See **Verification status**.
-The `.github/workflows/firebase-hosting-preview.yml` workflow deploys a
+The feature is implemented in the current branch but has not been deployed to
+production Hosting. The current PR Hosting preview is
+[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app),
+deployed by the latest successful PR Hosting [workflow run
+48091880534](https://github.com/edsclcn/eclyrics/actions/runs/48091880534) on
+commit `461dc0b`. It is a temporary Hosting preview; the PR workflow deployed
+only that preview. Production Hosting remains on the 2026-11-22 release at
+`https://eclyrics.web.app`; no production Hosting change occurred.
+
+In the latest PR-preview QA, the controller signed in with Google and showed
+the Admin navigation. Brave's Local Network Access prompt was allowed, after
+which the controller connected to the helper and created a link. An anonymous
+Edge viewer was allowed its LNA prompt but remained blank after retry. The
+controller later showed disconnected. The helper was stopped and temporary
+tabs were closed, invalidating the test link. Browser Text, Image, and Video
+end-to-end sharing therefore remains unverified on the current preview. See
+**Verification status** for the earlier Text smoke result.
+
+An earlier temporary `desktop-app-review` preview at
+[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app)
+was deployed by [run 48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093)
+on commit `93a24d1` and was active through 2026-12-15 10:23:57 UTC. That
+Hosting-only workflow did not deploy production Hosting or Firestore rules.
+It returned HTTP 200 and local/preview SHA256 checks matched for the Text,
+Image, and Video viewer scripts. Its successful fresh-link Text smoke required
+one-time Local Network Access approval; that remains historical evidence only.
+Current preview pages continue to use the website's existing Firebase project
+for account and lyric behavior; live LAN prompt state stays in helper memory.
+The `.github/workflows/firebase-hosting-pull-request.yml` workflow deploys the
+current PR preview. `.github/workflows/firebase-hosting-preview.yml` deploys a
 seven-day, Hosting-only preview to `desktop-app-review` when relevant frontend
-files change on `codex/desktop-app-migration` (including `public/**`, package
-files, Firebase config files, or the workflow itself); it does not deploy
+files change on `codex/desktop-app-migration`; neither workflow deploys
 production Hosting or Firestore rules.
 
 ## How a share works
@@ -42,7 +56,9 @@ production Hosting or Firestore rules.
    address and the credential, then chooses **Connect to helper**.
 3. The controller creates the share and copies its page URL. The URL fragment
    carries a random share token and the helper's `ws://` address. The website
-   does not store the session or route it through Firebase.
+   does not store the session or route it through Firebase. Send viewers only
+   this share link; the private helper address and one-time controller
+   credential printed at helper startup stay with the controller.
 4. The viewer opens the corresponding share page and presses **Connect**. The
    browser asks for Local Network Access permission if required by that browser
    and platform.
@@ -149,32 +165,33 @@ Firebase for the lyric library and account permissions. Emulator-only Firebase
 wiring has been removed; the website is back on its existing Firebase project
 configuration.
 
-The checked-in `firestore.rules` has no `promptShares` match and was deployed
-successfully to `eclyrics-e8d68` on 2026-12-08 with
-`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-The Firestore rules deployed successfully on 2026-12-08 remain unchanged. The
-latest workflow deployed only a Hosting preview; it made no production Hosting
-or Firestore rules deployment. The LAN implementation does not read or write
-Firestore session data. A prior local CLI deploy attempt encountered expired
-credentials, but the current preview was subsequently deployed by GitHub
-workflow. No Firebase Auth deployment was made for this branch.
+The checked-in `firestore.rules` has no `promptShares` match; this describes
+repository source and does not establish the current production rules. The
+current PR preview workflow deployed Hosting only, with no production Hosting
+or Firestore changes made during this review. The LAN implementation does not
+create Firestore session documents or read/write session state. No Firebase
+Auth deployment was made for this branch.
 
 ## Helper distribution
 
-The current artifact publication is [Windows review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
-on docs-only commit `bc4378c`; the product source remains `c3538dc`, used by
-run 3. Run 4 uploaded the NSIS installer artifact `ec-lyrics-windows-review-4`
-(expires 2026-12-22 at 09:57:49 UTC) and helper artifact
-`ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC). The installer is
-12,951,240 bytes (about 12.35 MiB); the helper archive is 777,589 bytes and the
-helper executable is 1,896,960 bytes. Both artifacts were downloaded and
-inspected, but not run on Windows. The helper has not been tested across two
-devices. A future public release
-may include
+The latest completed Windows review artifacts are from [run
+11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410): unsigned NSIS
+installer `ec-lyrics-windows-review-11` (12,968,498 bytes) and helper artifact
+`ec-lyrics-windows-lan-helper-11` (777,589 bytes). These are ZIP archive
+sizes; the installer contains a 12,983,693-byte executable, and the helper
+contains a 1,896,960-byte executable. The workflow built and uploaded both
+artifacts; this does not verify Windows installation or runtime.
+The GitHub repository variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is
+configured and its value matches the expected client ID format, but desktop
+OAuth sign-in and admin permissions still need runtime validation. A future
+public release may
+include
 [`eclyrics-lan-share-host.exe`](https://github.com/edsclcn/eclyrics/releases/latest/download/eclyrics-lan-share-host.exe);
 that asset URL will work only after a public release containing the helper is
 published. See [`desktop/lan-host/README.md`](../../../desktop/lan-host/README.md)
-for manual startup, build, and firewall steps.
+for manual startup, build, and firewall steps. The review workflow uploads the
+installer and helper as separate 14-day artifacts; it does not deploy
+production Hosting or Firestore rules.
 
 ## Implementation references
 
@@ -199,24 +216,32 @@ for manual startup, build, and firewall steps.
 
 ## Verification status
 
-Current local checks passed: `npm test` (213 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
-`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). The focused prompt-sharing controller validation passed 13/13 checks.
-The new behavior-driven `test/prompt-sharing-controllers.test.js` covers
-Image/Video asset upload and reuse, prompt and playback updates, revoke/recreate,
-and a stale-video-upload race. A manual browser check using the LAN helper opened a fresh anonymous
-Text share link, received the current prompt and a subsequent live state update,
-and granted Local Network Access once; no Firestore traffic was observed for
-the share. GitHub workflow run 48039191093 deployed the latest preview to the
-`desktop-app-review` channel. It returned HTTP 200, and SHA256 checks matched
-the local and preview viewer files: Text `viewer.js` (`ec8e7e...`), Image
-`image-viewer.js` (`c392a9...`), and Video `video-viewer.js` (`e46cc8...`).
-Manual browser hash-switch retesting against this preview remains pending. These checks do not
-validate Windows 10/11 runtime, cross-device Windows use, Image/Video browser
-sharing, desktop Google sign-in/admin permissions, updater behavior, or covered
-1080p60 repaint. Verify controller reconnect/revoke, viewer limits, Image
-changes, Video seeking/rate changes, custom media/fonts, disconnect behavior,
-and browser local-network permission on supported Windows devices. No emulator
-is needed to validate this LAN transport because it does not use Firestore
+Current local validation passed `npm test` (240 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (102 files passed), the focused sharing/token
+matrix (59/59), the focused Local Network Access suite (8/8), and the focused
+prompt-sharing controller suite (13/13). Rust checks passed earlier:
+`cargo fmt --check`, `cargo check --locked --offline`, and
+`cargo test --locked --offline` (17/17).
+
+The current PR preview is at
+[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app).
+In the latest PR-preview QA, the controller signed in with Google and showed
+the Admin navigation. Brave's Local Network Access prompt was allowed; the
+controller connected to the helper and created a link. An anonymous Edge
+viewer was allowed its LNA prompt but remained blank after retry. The controller
+later showed disconnected. The helper was stopped and temporary tabs were
+closed, invalidating the test link. Text, Image, and Video end-to-end sharing
+on the current preview remains unverified. The implementation does not create
+Firestore session documents or issue Firestore session reads/writes. The
+preview returned HTTP 200, and local and preview SHA256 values matched for the
+Text, Image, and Video viewer scripts; this checks deployment contents, not
+successful sharing. No production data or rules were changed during this QA.
+
+Historical evidence: the earlier `desktop-app-review` preview from run
+48039191093 had a fresh-link Text smoke check that received the initial prompt
+and a live update after Local Network Access approval. That test predates the
+current PR preview and does not verify it. Windows 10/11 installation/runtime,
+cross-device use, Image/Video browser sharing, Windows Firewall behavior, and
+Local Network Access permission recovery remain unverified. No Firestore
+emulator is needed for this LAN transport because it does not use Firestore
 session documents.

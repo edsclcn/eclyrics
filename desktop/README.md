@@ -78,9 +78,12 @@ key file is `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`), and the
 GitHub repository variable `EC_LYRICS_TAURI_UPDATER_PUBKEY` and secret
 `TAURI_SIGNING_PRIVATE_KEY` are set. Do not copy key contents into this
 documentation, commit the private key, or expose it in logs. No signed desktop
-release or update has been built or published yet. The local build environment
-and GitHub repository still do not have `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`,
-so desktop OAuth sign-in cannot yet be tested through the release workflow.
+release or update has been built or published yet. The GitHub repository
+variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is configured and its value
+matches the expected Google Desktop OAuth client ID format. This does not
+validate desktop sign-in; the app still needs a runtime Google sign-in and
+admin-permissions check. Local development builds must set the variable in
+their environment.
 
 ### Windows review artifact
 
@@ -93,21 +96,18 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The latest successful artifact publication is [review run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730)
-on commit `0c60eeb`. It uploaded installer artifact `ec-lyrics-windows-review-9`
-and helper artifact `ec-lyrics-windows-lan-helper-9`. The installer
-`EC Lyrics_0.1.0_x64-setup.exe` is 12,953,184 bytes, SHA256
-`5ac0978a1e61dcc20ec1cbaa348b0712e6eaa61b46ffdbae4b4de13558facf53`; the
-helper executable is 1,896,960 bytes, SHA256
-`317f3ad9e1ba458324e35fc30904921e83ea80b529e42822b73572edcb7ffc65`. Both
-artifacts are unsigned and review-only; neither was run on Windows. Windows
-installation, runtime, and covered-output painting remain untested. Tauri's
-background-throttling policy is unsupported on Windows. The helper executable
-build path is
+sharing helper. The latest successful artifact publication is [review run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410).
+It uploaded installer ZIP `ec-lyrics-windows-review-11` (12,968,498 bytes;
+contains a 12,983,693-byte installer executable) and helper ZIP
+`ec-lyrics-windows-lan-helper-11` (777,589 bytes; contains a 1,896,960-byte
+helper executable).
+Both are unsigned review artifacts. The workflow completed the build and
+artifact upload, but Windows installation, runtime, and covered-output
+painting remain unverified. Tauri's background-throttling policy is unsupported
+on Windows. The helper executable build path is
 `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
-Installing the app from this artifact does not validate Google sign-in. The
-desktop OAuth client ID is absent from the local build environment and the
-GitHub repository variable is not configured.
+Installing the app from this artifact does not validate Google sign-in or
+admin permissions.
 
 ### Configure a signed Windows release
 
@@ -118,13 +118,15 @@ Keep the private key backed up securely; do not regenerate or replace it unless
 intentionally rotating the signing identity, since existing signed installs
 will depend on that key.
 
-The desktop OAuth client ID remains unconfigured both locally and in GitHub.
-Configure that public client ID before using the signed release workflow. The
-current GitHub setting status is:
+The GitHub repository has the public desktop OAuth client ID variable
+configured, and its value matches the expected client ID format. Set the same
+variable locally before launching a development build. Desktop sign-in and
+admin permissions still need runtime validation. The current GitHub setting
+status is:
 
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
-| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Public Google Desktop OAuth client ID; not configured |
+| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Configured from the generated updater key pair |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Configured from the generated updater key pair; local builds may use the key file path |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
@@ -150,8 +152,8 @@ To prepare a Windows draft release:
 This workflow builds the desktop app; it does not deploy Firebase Hosting or
 Firestore rules. Updater signing is configured, but no signed release or
 update has been built or published, so live update checks remain unverified.
-The release workflow also requires the Google Desktop OAuth client ID, which
-is not yet configured locally or in GitHub.
+The Google Desktop OAuth client ID is configured in GitHub, but desktop
+sign-in and admin permissions have not been validated at runtime.
 
 ## Implemented desktop integrations
 
@@ -197,10 +199,11 @@ The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
 directory. The latest local arm64 macOS `.app` measures 18.11 MiB, down from
 82.67 MiB, and has been restarted. This local preview build disabled updater
-artifact generation. Windows review run 9 produced a 12,953,184-byte installer and a 1,896,960-byte
-helper; their SHA256 values are recorded above. Both are unsigned review
-artifacts and were not run on Windows. Windows runtime and covered-output
-painting remain untested.
+artifact generation. Windows review run 11 produced a 12,968,498-byte
+installer ZIP containing a 12,983,693-byte installer executable and a
+777,589-byte helper ZIP containing a 1,896,960-byte helper executable. Both
+are unsigned review artifacts; Windows runtime and covered-output painting
+remain unverified.
 
 #### Built-in video URL retention and versioning
 
@@ -242,15 +245,15 @@ CoreGraphics/AppKit previously observed the main
 window at `(95, 67)`, sized `1280×800` on the primary display. CUA still
 reports `cgWindowNotFound`, so the rendered app content was not inspected and
 sign-in or video playback was not validated. Windows review
-[run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730) on commit
-`0c60eeb` uploaded the unsigned review installer and helper; Windows runtime
-and covered-output painting remain untested. Tauri's background-throttling
-policy is unsupported on Windows. The desktop OAuth client ID remains absent
-locally and in GitHub, so desktop Google login and admin permissions have not
-been validated. No signed release/update or updater flow has been built or
-exercised. Image/Video output readiness and close/reopen behavior have not
-been validated in the application. A published signed update and its
-install/restart flow have not been exercised.
+[run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410) uploaded
+the unsigned review installer and helper; Windows installation, runtime, and
+covered-output painting remain unverified. Tauri's background-throttling
+policy is unsupported on Windows. The GitHub OAuth client ID variable is
+configured and its format verified, but desktop Google login and admin
+permissions have not been validated at runtime. No signed release/update or
+updater flow has been built or exercised. Image/Video output readiness and
+close/reopen behavior have not been validated in the application. A published
+signed update and its install/restart flow have not been exercised.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS
@@ -323,10 +326,10 @@ rules.
 
 The current PR Firebase Hosting preview is
 [`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app),
-expires 2026-12-15 at 14:22:30 UTC, and was deployed by [workflow run
-48080515534](https://github.com/edsclcn/eclyrics/actions/runs/48080515534) on
-commit `0c60eeb`. The PR workflow deployed only its temporary Hosting preview;
-it did not deploy production Hosting or Firestore rules. Local and preview
+deployed by the latest successful PR Hosting [workflow run
+48091880534](https://github.com/edsclcn/eclyrics/actions/runs/48091880534) on
+commit `461dc0b`. This temporary workflow preview deployed only Hosting; it
+did not deploy production Hosting or Firestore rules. Local and preview
 SHA256 values matched for Text `viewer.js`
 (`c54a209ea385aaf2ba00e5035112e5a55be98b7a8faa80dedd5d1830a111d394`), Image
 `image-viewer.js` (`7b4be94a3cb1d210680a6479e74c225ae8668a972033418bcb2c8ff50955e80a`),
@@ -340,29 +343,23 @@ LAN prompt state uses the local helper and is not stored or relayed through
 Firestore.
 
 An earlier local CLI Hosting deploy attempt failed with expired credentials;
-the preview was subsequently deployed successfully by the GitHub workflow. An
-earlier manual Text smoke test successfully opened an anonymous share and
-received initial and live prompt state after Local Network Access approval;
-that remains historical evidence. For current QA, an existing signed-in Brave
-session and Text prompt setup succeeded. A second attempt built and started the
-local helper, entered a temporary QA prompt, sent it to the prompter, and
-opened sharing. Connect still timed out after about 15 seconds, reported the
-permission as undecided, and showed Site Settings guidance; no browser
-permission prompt appeared. Brave policy rejected navigation to its internal
-`brave:` settings, so Site Settings could not be opened or permission changed.
-The watchdog restored the Retry control, but no post-permission retry was
-possible. An Edge fallback reached Google account selection but required a
-password challenge; no password was entered. No share, viewer, media-transfer,
-or viewer-cap journey was completed; Firestore traffic was not measured. The
-helper was stopped and port 8765 was confirmed closed.
-The preview workflow deployed Hosting only, with no production Hosting or
-Firestore rules deployment.
+the preview was subsequently deployed by the GitHub workflow. An earlier
+manual Text smoke test opened an anonymous share and received initial and live
+prompt state after Local Network Access approval; that remains historical
+evidence. In the latest PR-preview QA, the controller signed in with Google
+and showed the Admin navigation. Brave's Local Network Access prompt was
+allowed; the controller then connected to the helper and created a link. In
+Edge, an anonymous viewer's Local Network Access prompt was also allowed, but
+the viewer remained blank after retry. The controller later showed
+disconnected. I stopped the helper and closed the temporary tabs, invalidating
+that test link. Browser end-to-end sharing therefore remains unverified. No
+production data or rules were changed during this QA.
 Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin,
 and updater release/update remain open gates. Production Hosting remains on the
 2026-11-22 release at `https://eclyrics.web.app`; the preview workflow made no
-production Hosting or Firestore rules deployment. The current Windows artifacts are unsigned review build [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730)
-on commit `0c60eeb`; neither artifact was run on Windows. Windows installation,
-runtime, and covered-output painting remain untested.
+production Hosting or Firestore rules deployment. The current Windows artifacts
+are unsigned review build [run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410).
+Windows installation, runtime, and covered-output painting remain unverified.
 
 `.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
 Hosting-only preview to `desktop-app-review` when relevant frontend files
@@ -370,14 +367,13 @@ change on `codex/desktop-app-migration` (including `public/**`, package files,
 Firebase config files, or the workflow). It does not deploy production Hosting
 or Firestore rules.
 
-The checked-in `firestore.rules` has no `promptShares` match and was deployed
-successfully to `eclyrics-e8d68` on 2026-12-08 with
-`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-An earlier direct Firebase CLI deployment attempt failed after credentials
-expired; the current preview was subsequently deployed by GitHub workflow.
-The Firestore rules deployed successfully on 2026-12-08 remain unchanged. This LAN transport does not read or write Firestore
-session data. Emulator-only Firebase wiring has been removed, restoring the website's existing Firebase project configuration. No
-Firebase Auth deployment was made. Live desktop Google sign-in and admin
-permissions remain unverified: the OAuth client ID is absent locally and the
-GitHub variable is not configured. The existing browser
-lyric caching was not changed.
+The checked-in `firestore.rules` has no `promptShares` match; that describes
+repository source and does not establish the current production rules. The
+preview workflow deployed Hosting only, with no production Hosting or Firestore
+rules deployment as part of this review. The LAN transport does not read or
+write Firestore session data. Emulator-only Firebase wiring has been removed,
+restoring the website's existing Firebase project configuration. No Firebase
+Auth deployment was made. The GitHub desktop OAuth client ID variable is
+configured and its format verified, but live desktop Google sign-in and admin
+permissions remain unverified. The existing browser lyric caching was not
+changed.
