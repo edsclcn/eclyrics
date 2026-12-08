@@ -225,8 +225,8 @@ video bytes at the same URL.
 ## Validation status
 
 The latest browser sharing checks passed: the focused sharing/token matrix
-passed 59/59, the focused LNA suite passed 8/8, `npm test` passed 238/238,
-`node scripts/check-javascript.js` passed for 101 files, and `git diff --check`
+passed 59/59, the focused LNA suite passed 8/8, `npm test` passed 240/240,
+`node scripts/check-javascript.js` passed for 102 files, and `git diff --check`
 was clean. Earlier desktop Rust checks passed `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17).
 The focused prompt-sharing controller validation passed 13/13 checks. The new

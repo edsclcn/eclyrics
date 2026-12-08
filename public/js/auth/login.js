@@ -18,7 +18,7 @@
             return 'Sign-in was cancelled. Try again when you are ready.';
         }
         if (errorCode === 'GOOGLE_DESKTOP_CLIENT_ID_MISSING') {
-            return 'Desktop Google sign-in is not configured for this build. Please contact support.';
+            return 'This desktop build is missing its Google Desktop OAuth configuration. Rebuild it with that configuration before signing in.';
         }
         if (errorCode === 'AUTH_CALLBACK_TIMEOUT') {
             return 'Google sign-in timed out. Please try again.';

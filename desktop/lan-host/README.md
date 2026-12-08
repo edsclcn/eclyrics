@@ -26,37 +26,20 @@ desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.e
 ```
 
 It uploads the helper as a separate 14-day GitHub Actions artifact named
-`ec-lyrics-windows-lan-helper-<run_number>`. The current artifact publication
-is [review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
-on docs-only commit `bc4378c`; product source remains `c3538dc`, used by run 3.
-Run 4 uploaded installer artifact `ec-lyrics-windows-review-4` (expires
-2026-12-22 at 09:57:49 UTC) and helper artifact
-`ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC). The installer
-`EC Lyrics_0.1.0_x64-setup.exe` is 12,951,240 bytes (about 12.35 MiB); the
-helper archive is 777,589 bytes and the helper executable is 1,896,960 bytes.
-Both artifacts were downloaded and inspected but not run on Windows. The CI
-run confirms the Windows build and artifact upload; Windows installation and
-runtime remain pending.
-The release workflow attaches the helper to a draft release; the public
-latest-download URL works only after a release containing the asset is
-published.
+`ec-lyrics-windows-lan-helper-<run_number>`. The latest helper review artifact
+is [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730). This
+is a CI review artifact, not a published release; the public latest-download
+URL only works after a release containing the helper is published.
 
-The current Firebase Hosting review preview is
-`https://eclyrics--desktop-app-review-9f0egjhg.web.app` and expires on
-2026-12-15 at 10:23:57 UTC. It was deployed to the `desktop-app-review`
-channel by [workflow run 48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093).
-This preview origin is not in the helper's default allowlist. To test sharing
-from this preview, start the extracted helper from PowerShell with the
-additional exact origin:
+The release workflow attaches the helper to a draft release.
 
-```powershell
-.\eclyrics-lan-share-host.exe --allow-origin https://eclyrics--desktop-app-review-9f0egjhg.web.app
-```
-
-The helper still allows `https://eclyrics.web.app` by default. With no `--bind`
-argument it listens on detected RFC1918 IPv4 interfaces at port `8765` and
-prints its per-process controller credential. The preview is temporary and is
-not the live production site.
+The current PR Hosting preview is
+[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app)
+and is served by the current PR workflow. For this preview QA, the helper was
+started with the preview's exact HTTPS origin explicitly passed through
+`--allow-origin`. This was a one-off helper invocation; it did not change the
+default allowlist, which remains `https://eclyrics.web.app`. For another
+preview, use the generic exact-origin instructions below.
 
 To build from source, install Rust and the `x86_64-pc-windows-msvc` target, then
 run from the repository root:
@@ -129,45 +112,37 @@ isolation and firewall rules may block devices that share a subnet.
 The viewer page is served from the website over HTTPS. Its WebSocket and media
 requests use unencrypted `ws://` and `http://` on the private network. Chrome or
 Edge may prompt for Local Network Access permission when the viewer connects.
-One browser granted that permission once during the fresh-link Text smoke check
-below. Windows Firewall behavior and cross-device use have not been validated
-on Windows. If Windows Firewall asks, allow the helper on the **Private**
-profile only. Do not configure router port forwarding.
+In the latest Brave preview attempt, permission remained `prompt` and no
+browser LNA prompt appeared, so browser permission recovery remains unverified.
+Windows Firewall behavior and cross-device use have not been validated on
+Windows. If Windows Firewall asks, allow the helper on the **Private** profile
+only. Do not configure router port forwarding.
 
 ## Verification and deployment status
 
-Current local checks passed: `npm test` (213 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
-`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). These checks do not replace Windows runtime or two-device browser QA.
-The focused prompt-sharing controller validation passed 13/13 checks. The new
-behavior-driven `test/prompt-sharing-controllers.test.js` covers Image/Video
-asset upload and reuse, prompt and playback updates, revoke/recreate, and a
-stale-video-upload race.
-The current Firebase Hosting preview is
-[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
-expires 2026-12-15 at 10:23:57 UTC, and was deployed to channel
-`desktop-app-review` by [workflow run 48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093)
-on commit `93a24d1`. The workflow ran `npm ci && npm run build` (the root build
-includes `npm test`) and deployed only Hosting. It did not deploy production
-Hosting or Firestore rules. HTTP requests returned 200, and SHA256 checks
-matched local files to preview files: Text `viewer.js` (`ec8e7e...`), Image
-`image-viewer.js` (`c392a9...`), and Video `video-viewer.js` (`e46cc8...`).
-Manual browser hash-switch retesting against this preview remains pending. The
-earlier browser check through the helper opened a fresh anonymous Text share
-link, received the initial prompt and a subsequent live state update, and
-approved Local Network Access once; no Firestore traffic was observed. This does
-not validate cross-device or Image/Video QA, Windows runtime, Windows Firewall,
-or 1080p60 repaint. Run 4's installer and helper were inspected but not run on
-Windows; no Windows 10/11 installation or runtime check has been completed. Do
-not treat the public release link as live; it works only after a release
-containing the helper is published.
+The latest recorded code checks passed `npm test` (240/240) and
+`node scripts/check-javascript.js` (102 files). These checks do not replace
+Windows runtime or browser end-to-end QA. No tests were run for this
+documentation-only update.
 
-`.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
-Hosting-only preview to `desktop-app-review` when relevant frontend files
-change on `codex/desktop-app-migration` (including `public/**`, package files,
-Firebase config files, or the workflow). It does not deploy production Hosting
-or Firestore rules.
+The current PR Hosting preview is
+[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app).
+The latest helper review artifact is [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730).
+In the latest preview test, the controller authenticated with Google and showed
+the Admin navigation. The helper was explicitly allowed for this preview's
+exact HTTPS origin. The WebSocket connection then timed out in Brave while the
+browser permission state remained `prompt`; no browser Local Network Access
+prompt appeared. Browser Text/Image/Video end-to-end sharing remains
+unverified. A separate earlier fresh-link Text smoke received initial and live
+state after Local Network Access approval; that historical result does not
+verify this preview. This browser session does not validate desktop OAuth. The
+desktop OAuth client ID remains missing, and desktop admin permissions and
+signed release/update flows have not been validated. The helper origin
+allowlist remains exact-match and its default is unchanged.
+
+The current PR preview workflow deployed only Hosting. No production Hosting or
+Firestore rules change occurred. Live prompt state remains in helper memory;
+the helper does not read or write Firestore session data.
 
 Preview pages continue using the website's existing Firebase project backend
 for account and lyric behavior. Live LAN prompt state is carried by the local
