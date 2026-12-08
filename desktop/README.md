@@ -77,8 +77,10 @@ The local updater key pair is now configured for signing: the protected private
 key file is `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`), and the
 GitHub repository variable `EC_LYRICS_TAURI_UPDATER_PUBKEY` and secret
 `TAURI_SIGNING_PRIVATE_KEY` are set. Do not copy key contents into this
-documentation, commit the private key, or expose it in logs. No signed desktop
-release or update has been built or published yet. The GitHub repository
+documentation, commit the private key, or expose it in logs. These keys sign
+Tauri updater packages; they do not Authenticode-sign the Windows installer.
+No signed desktop update has been published yet, and Windows may still show a
+SmartScreen warning when opening the installer. The GitHub repository
 variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is configured and its value
 matches the expected Google Desktop OAuth client ID format. This does not
 validate desktop sign-in; the app still needs a runtime Google sign-in and
