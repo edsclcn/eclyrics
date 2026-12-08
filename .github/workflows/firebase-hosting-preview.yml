@@ -1,0 +1,77 @@
+name: Deploy desktop branch to Firebase Hosting preview
+
+on:
+  push:
+    branches:
+      - codex/desktop-app-migration
+    paths:
+      - .github/workflows/firebase-hosting-preview.yml
+      - public/**
+      - package.json
+      - package-lock.json
+      - firebase.json
+      - .firebaserc
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-hosting-desktop-app-preview
+  cancel-in-progress: true
+
+jobs:
+  deploy-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build and verify website
+        run: npm ci && npm run build
+
+      - name: Configure Firebase credentials
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ECLYRICS_E8D68 }}
+        run: |
+          umask 077
+          SA_PATH="${RUNNER_TEMP}/firebase_sa.json"
+          node -e '
+            const fs = require("fs");
+            const secret = process.env.FIREBASE_SA;
+            if (!secret) throw new Error("Firebase service-account secret is missing");
+            const credentials = JSON.parse(secret);
+            if (!credentials.client_email || !credentials.private_key) {
+              throw new Error("Firebase service-account secret is missing client_email or private_key");
+            }
+            fs.writeFileSync(process.argv[1], secret, { mode: 0o600 });
+          ' "$SA_PATH"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$SA_PATH" >> "$GITHUB_ENV"
+          echo "FIREBASE_DEPLOY_AGENT=action-hosting-deploy" >> "$GITHUB_ENV"
+
+      - name: Deploy preview channel only
+        run: |
+          set -o pipefail
+          DEPLOY_LOG="${RUNNER_TEMP}/firebase-preview-deploy.log"
+          npx --yes firebase-tools@latest hosting:channel:deploy desktop-app-review \
+            --project eclyrics-e8d68 \
+            --expires 7d \
+            --non-interactive 2>&1 | tee "$DEPLOY_LOG"
+
+          PREVIEW_URL="$(grep -Eo 'https://[A-Za-z0-9.-]+\.web\.app' "$DEPLOY_LOG" | tail -n 1 || true)"
+          if [ -n "$PREVIEW_URL" ]; then
+            {
+              echo "### Firebase Hosting preview"
+              echo "$PREVIEW_URL"
+              echo
+              echo "Channel: desktop-app-review (7-day expiry)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Firebase Hosting preview"
+              echo "The deploy command completed. Its output above contains the preview URL."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
