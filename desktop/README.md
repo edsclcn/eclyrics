@@ -73,12 +73,16 @@ downloaded update; the app checks again on a later launch. On Windows, choosing
 installer relaunch it. The non-Windows code path explicitly relaunches after
 installation, but macOS packaging and releases are not configured yet.
 
-The local updater key pair is now configured for signing: the protected private
-key file is `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`), and the
-GitHub repository variable `EC_LYRICS_TAURI_UPDATER_PUBKEY` and secret
-`TAURI_SIGNING_PRIVATE_KEY` are set. Do not copy key contents into this
-documentation, commit the private key, or expose it in logs. These keys sign
-Tauri updater packages; they do not Authenticode-sign the Windows installer.
+The updater public key in `desktop/tauri.conf.json` is base64-encoded public
+data and is safe to commit. The GitHub Actions variable
+`EC_LYRICS_TAURI_UPDATER_PUBKEY` must contain exactly the same value as
+`plugins.updater.pubkey` in that file. Do not decode, re-encode, or otherwise
+transform it. Earlier guidance that the variable's base64 format was wrong was
+incorrect; base64 is expected here. The signing private key is separate: keep
+it only in the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` and the local
+protected file `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`). Never
+commit or log the private key. These keys sign Tauri updater packages; they do
+not Authenticode-sign the Windows installer.
 No signed desktop update has been published yet, and Windows may still show a
 SmartScreen warning when opening the installer. The GitHub repository
 variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is configured and its value
@@ -113,12 +117,15 @@ admin permissions.
 
 ### Configure a signed Windows release
 
-The updater key pair has been generated. Its local private key is stored outside
-the repository at `~/.tauri/eclyrics-desktop-updater.key` with mode `0600`.
-The GitHub repository updater variable and signing secret are configured.
-Keep the private key backed up securely; do not regenerate or replace it unless
-intentionally rotating the signing identity, since existing signed installs
-will depend on that key.
+The updater key pair has been generated. Its public key is stored in
+`desktop/tauri.conf.json`; this base64-encoded value is public and may be
+committed. The GitHub Actions variable `EC_LYRICS_TAURI_UPDATER_PUBKEY` must
+match the config value exactly. The private key stays outside the repository:
+in GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` and the local protected
+file `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`). Keep the private
+key backed up securely; do not regenerate or replace it unless intentionally
+rotating the signing identity, since existing signed installs depend on that
+key.
 
 The GitHub repository has the public desktop OAuth client ID variable
 configured, and its value matches the expected client ID format. Set the same
@@ -129,8 +136,8 @@ status is:
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
-| `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Configured from the generated updater key pair |
-| `TAURI_SIGNING_PRIVATE_KEY` | Secret | Configured from the generated updater key pair; local builds may use the key file path |
+| `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Must exactly match `plugins.updater.pubkey` in `desktop/tauri.conf.json` |
+| `TAURI_SIGNING_PRIVATE_KEY` | Secret | Private signing key; local builds may load it from the protected key file |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
 
 For a local signed bundle, set `EC_LYRICS_TAURI_UPDATER_PUBKEY` and

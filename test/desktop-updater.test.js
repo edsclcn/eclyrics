@@ -138,6 +138,23 @@ test('desktop packaging config and release workflow are Windows-first and draft-
     assert.doesNotMatch(workflow, /releasePublish:\s*true/);
 });
 
+test('release updater public key is a nonempty base64 value and is checked against the GitHub variable', () => {
+    const config = JSON.parse(readRepoFile('desktop/tauri.conf.json'));
+    const workflow = readRepoFile('.github/workflows/desktop-release.yml');
+    const publicKey = config.plugins.updater.pubkey;
+
+    assert.equal(typeof publicKey, 'string');
+    assert.ok(publicKey.trim().length > 0, 'Tauri release config must include its updater verification key');
+    assert.match(publicKey, /^[A-Za-z0-9+/]+={0,2}$/, 'updater public key must be base64');
+    const decodedKey = Buffer.from(publicKey, 'base64').toString('utf8');
+    assert.match(decodedKey, /^untrusted comment: minisign public key:/m);
+    assert.ok(decodedKey.split(/\r?\n/).some(line => /^[A-Za-z0-9+/]{56}$/.test(line)),
+        'decoded minisign public key must contain a 56-character base64 key line');
+    assert.match(workflow,
+        /if \(\$env:EC_LYRICS_TAURI_UPDATER_PUBKEY -cne \$config\.plugins\.updater\.pubkey\) \{/,
+        'release preflight rejects a GitHub variable that differs from the packaged updater key');
+});
+
 test('review and release workflows pass the GitHub OAuth variable into the desktop build', () => {
     const review = readRepoFile('.github/workflows/desktop-review.yml');
     const release = readRepoFile('.github/workflows/desktop-release.yml');
