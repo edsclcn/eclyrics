@@ -141,7 +141,7 @@ profile and do not configure router port forwarding.
 
 | Area | Branch implementation | Verification still required |
 | --- | --- | --- |
-| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Optimized Windows review run 3 built the installer (12,950,006 bytes, about 12.35 MiB) and helper ZIP (777,590 bytes); artifacts expire 2026-12-22 09:40 UTC. | GUI/runtime, parity, output open/close/reopen, and Windows installation/runtime. The installer was inspected without running it. |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Current artifact publication is review run 4 on docs-only commit `bc4378c`, carrying product source `c3538dc`; installer is 12,951,240 bytes (~12.35 MiB), helper archive 777,589 bytes, helper executable 1,896,960 bytes. Artifacts expire 2026-12-22 09:57:49/09:57:50 UTC. | GUI/runtime, parity, output open/close/reopen, and Windows installation/runtime. Both artifacts were inspected but not run on Windows. |
 | Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
@@ -157,23 +157,26 @@ local checks passed `npm test` (210 passed, 0 failed, 0 skipped),
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed); this run includes the asset-staging and empty-fragment transition test
 cases. The macOS `.app` rebuild succeeded at 18.09 MiB, but GUI and video
-playback behavior have not been validated. Optimized Windows review run 3 on
-commit `c3538dc` built and uploaded the updated installer and helper. The
-installer was downloaded and inspected without running it. Windows 10/11
-installation, helper execution, and runtime remain unverified.
+playback behavior have not been validated. Windows review run 4 on docs-only
+commit `bc4378c` published artifacts carrying product source `c3538dc` (the
+same product-code commit used by run 3). The installer and helper were
+downloaded and inspected but not run on Windows. Windows 10/11 installation,
+helper execution, and runtime remain unverified.
 
 ## Build, release, and deployment state
 
 `.github/workflows/desktop-review.yml` is configured to build an unsigned
 Windows x64 NSIS installer and the helper, then upload each as a 14-day Actions
-artifact. [Review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132)
-on commit `c3538dc` completed successfully and uploaded installer artifact
-`ec-lyrics-windows-review-3` and helper artifact
-`ec-lyrics-windows-lan-helper-3`, both expiring 2026-12-22 at 09:40 UTC. The
-installer `EC Lyrics_0.1.0_x64-setup.exe` measures 12,950,006 bytes (about
-12.35 MiB); the helper ZIP measures 777,590 bytes. The installer was
-downloaded and inspected without running it; the run verifies compilation and
-upload, not installation or runtime. It does not deploy Hosting, deploy
+artifact. [Review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
+on docs-only commit `bc4378c` completed successfully and uploaded installer
+artifact `ec-lyrics-windows-review-4` (expires 2026-12-22 at 09:57:49 UTC) and
+helper artifact `ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC).
+The run carries product source `c3538dc`, the product-code commit used by run
+3. The installer `EC Lyrics_0.1.0_x64-setup.exe` measures 12,951,240 bytes
+(about 12.35 MiB); the helper archive is 777,589 bytes and the helper
+executable is 1,896,960 bytes. Both artifacts were downloaded and inspected,
+but not run on Windows. The run confirms build and upload, not installation or
+runtime. It does not deploy Hosting, deploy
 Firestore rules, or publish a release. The desktop OAuth client ID is optional for compilation but required
 to test sign-in. It is absent from the local environment and the GitHub
 repository variable is not configured. The GitHub updater public-key variable
@@ -224,7 +227,7 @@ been removed, restoring the website's existing Firebase project configuration.
 2. Completed: the implementation review was incorporated here; refresh this
    plan if later code changes alter the documented behavior.
 3. Completed: pushed the feature branch and built/uploaded the optimized Windows
-   review installer and helper in [Actions run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132).
+   review installer and helper in [Actions run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254).
 4. Run Windows 10/11 desktop checks for Google sign-in, admin permissions,
    output parity, covered/minimized behavior, and resource use. Measure 1080p60.
 5. Retest hash switching against the fixed viewer code. Then run browser

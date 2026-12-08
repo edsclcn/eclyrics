@@ -93,14 +93,15 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The current optimized build is [review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132)
-on commit `c3538dc`. It uploaded installer artifact
-`ec-lyrics-windows-review-3` and helper artifact
-`ec-lyrics-windows-lan-helper-3`; both expire on 2026-12-22 at 09:40 UTC. The
-installer `EC Lyrics_0.1.0_x64-setup.exe` is 12,950,006 bytes (about 12.35
-MiB). The helper ZIP is 777,590 bytes. The installer was downloaded and
-inspected without running it; neither artifact has been installed or exercised
-on Windows. The helper executable build path is
+sharing helper. The current artifact publication is [review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
+on docs-only commit `bc4378c`; the product source remains commit `c3538dc`.
+Run 3 was built from that product-code commit. Run 4 uploaded installer
+artifact `ec-lyrics-windows-review-4` (expires 2026-12-22 at 09:57:49 UTC) and
+helper artifact `ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC).
+The installer `EC Lyrics_0.1.0_x64-setup.exe` is 12,951,240 bytes (about 12.35
+MiB); the helper archive is 777,589 bytes and the helper executable is
+1,896,960 bytes. Both artifacts were downloaded and inspected, but neither was
+run on Windows or installed. The helper executable build path is
 `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
 Installing the app from this artifact does not validate Google sign-in. The
 desktop OAuth client ID is absent from the local build environment and the
@@ -191,8 +192,8 @@ The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 2026-12-08; that confirms asset availability, not playback in a Tauri window.
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
 directory. The macOS `.app` bundle measures 18.09 MiB, down from 82.67 MiB.
-The current optimized Windows installer is from review run 3 and measures
-12,950,006 bytes (about 12.35 MiB); it was inspected without being run.
+The current Windows installer is from review run 4 and measures 12,951,240
+bytes (about 12.35 MiB); it was inspected without being run on Windows.
 
 #### Built-in video URL retention and versioning
 
@@ -221,10 +222,11 @@ Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed).
 A macOS `.app` build succeeded at 18.09 MiB after the video asset staging
-change, but GUI/runtime behavior has not been validated. Windows review run 3
-successfully built and uploaded the optimized installer and helper. The
-installer was downloaded and inspected without running it; Windows installation
-and runtime remain unverified. The desktop OAuth client ID is
+change, but GUI/runtime behavior has not been validated. Windows review run 4
+successfully uploaded the installer and helper. Its docs-only commit
+`bc4378c` contains no product-source changes; the installer product source is
+`c3538dc`. Both artifacts were downloaded and inspected but not run on Windows.
+Windows installation and runtime remain unverified. The desktop OAuth client ID is
 absent from the local build environment and GitHub. Updater signing is now
 configured locally and in GitHub, but no signed release or update has been
 built or published. Live Google/Firebase sign-in, Firebase admin permissions
@@ -301,9 +303,10 @@ manual hash-switch check used the old preview code; retest after the fixed
 viewer code is deployed. This Text smoke check does not validate Image/Video
 sharing, Windows runtime, or cross-device Windows behavior. Production Hosting
 remains on the 2026-11-22 release at `https://eclyrics.web.app`; no production
-Hosting deploy was made. The optimized Windows installer and helper were built
-and uploaded in [review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132).
-The installer was inspected without running it; Windows installation and
+Hosting deploy was made. The Windows installer and helper were uploaded in
+[review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254).
+Its docs-only commit is `bc4378c`; the product source remains `c3538dc`. Both
+artifacts were inspected but not run on Windows; Windows installation and
 runtime remain unverified.
 
 The checked-in `firestore.rules` has no `promptShares` match and was deployed

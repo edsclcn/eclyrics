@@ -26,16 +26,17 @@ desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.e
 ```
 
 It uploads the helper as a separate 14-day GitHub Actions artifact named
-`ec-lyrics-windows-lan-helper-<run_number>`. The current optimized [review run
-3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132), on commit
-`c3538dc`, completed successfully and produced installer artifact
-`ec-lyrics-windows-review-3` and helper artifact
-`ec-lyrics-windows-lan-helper-3`. Both expire on 2026-12-22 at 09:40 UTC. The
-installer `EC Lyrics_0.1.0_x64-setup.exe` is 12,950,006 bytes (about 12.35
-MiB); the helper ZIP is 777,590 bytes. The installer archive was downloaded
-and inspected without running it. The CI run confirms the Windows build and
-artifact upload; Windows installation/runtime and helper execution remain
-pending.
+`ec-lyrics-windows-lan-helper-<run_number>`. The current artifact publication
+is [review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
+on docs-only commit `bc4378c`; product source remains `c3538dc`, used by run 3.
+Run 4 uploaded installer artifact `ec-lyrics-windows-review-4` (expires
+2026-12-22 at 09:57:49 UTC) and helper artifact
+`ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC). The installer
+`EC Lyrics_0.1.0_x64-setup.exe` is 12,951,240 bytes (about 12.35 MiB); the
+helper archive is 777,589 bytes and the helper executable is 1,896,960 bytes.
+Both artifacts were downloaded and inspected but not run on Windows. The CI
+run confirms the Windows build and artifact upload; Windows installation and
+runtime remain pending.
 The release workflow attaches the helper to a draft release; the public
 latest-download URL works only after a release containing the asset is
 published.
@@ -150,9 +151,8 @@ approved once, and no Firestore traffic was observed. A manual hash-switch
 check used the old preview code; retest after the fixed viewer code is deployed.
 The successful fresh-link Text flow does not validate Image/Video browser
 sharing, Windows runtime, Windows Firewall, 1080p60 repaint, or cross-device
-Windows QA. Run 3's installer was inspected without running it; no Windows
-10/11 installation or runtime check has been completed, and the helper has not
-been executed on Windows. Do not treat
+Windows QA. Run 4's installer and helper were inspected but not run on Windows;
+no Windows 10/11 installation or runtime check has been completed. Do not treat
 the public release link as live; it works only after a release containing the
 helper is published.
 

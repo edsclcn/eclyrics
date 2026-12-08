@@ -156,13 +156,15 @@ branch.
 
 ## Helper distribution
 
-The current optimized [Windows review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132)
-successfully built and uploaded the NSIS installer artifact
-`ec-lyrics-windows-review-3` and helper artifact
-`ec-lyrics-windows-lan-helper-3`; both expire on 2026-12-22 at 09:40 UTC.
-The installer is 12,950,006 bytes (about 12.35 MiB); the helper ZIP is 777,590
-bytes. The installer was downloaded and inspected without running it. The
-helper has not been run on Windows or tested across two devices. A future public release
+The current artifact publication is [Windows review run 4](https://github.com/edsclcn/eclyrics/actions/runs/48033115254)
+on docs-only commit `bc4378c`; the product source remains `c3538dc`, used by
+run 3. Run 4 uploaded the NSIS installer artifact `ec-lyrics-windows-review-4`
+(expires 2026-12-22 at 09:57:49 UTC) and helper artifact
+`ec-lyrics-windows-lan-helper-4` (expires at 09:57:50 UTC). The installer is
+12,951,240 bytes (about 12.35 MiB); the helper archive is 777,589 bytes and the
+helper executable is 1,896,960 bytes. Both artifacts were downloaded and
+inspected, but not run on Windows. The helper has not been tested across two
+devices. A future public release
 may include
 [`eclyrics-lan-share-host.exe`](https://github.com/edsclcn/eclyrics/releases/latest/download/eclyrics-lan-share-host.exe);
 that asset URL will work only after a public release containing the helper is
