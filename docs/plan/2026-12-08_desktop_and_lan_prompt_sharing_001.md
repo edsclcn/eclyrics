@@ -59,9 +59,11 @@ backgrounds. The desktop resolves those exact allowlisted assets from
 Blob/IndexedDB save path. Built-in backgrounds need network access, and load
 errors ask the user to check the connection and choose the background again.
 Browser URLs and video caching remain unchanged; custom video and font handling
-remains session-only. The stage is 18.77 MiB and the rebuilt macOS `.app` is
-18.09 MiB, down from 82.67 MiB. All seven production asset URLs returned HTTP
-200 on 2026-12-08, which verifies file availability but not video playback.
+remains session-only. The stage is 18.77 MiB and the latest local arm64 macOS
+`.app`, including the LNA diagnostics, is 18.11 MiB, down from 82.67 MiB; it
+has been restarted from this build. All seven production asset URLs returned
+HTTP 200 on 2026-12-08, which verifies file availability but not video
+playback.
 
 #### Built-in video URL retention and versioning
 
@@ -143,53 +145,68 @@ behavior, Windows Firewall interaction, and cross-device use are unverified.
 The subnet rule is not an SSID check. Use the Windows Firewall **Private**
 profile and do not configure router port forwarding.
 
+The controller and each viewer now query the browser's `local-network`
+permission when that Permissions API is available. The query does not delay the
+existing **Connect** gesture or WebSocket creation; unsupported or rejected
+queries are treated as unknown. The UI distinguishes denied access, an
+unresolved permission prompt, an allowed permission with a failed connection,
+and an inconclusive state. The controller also reports an opened WebSocket
+that closes before authentication as a helper credential/state problem. This
+diagnostic changes neither the helper protocol nor Firestore behavior. It has
+code-level tests, but remains unverified in a deployed browser until the
+permission states and live connection are exercised there.
+
 ## Acceptance and verification status
 
 | Area | Branch implementation | Verification still required |
 | --- | --- | --- |
-| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. Current Windows artifacts are review run 5 on commit `d561eb5`; the installer is 12,950,660 bytes (~12.35 MiB) and the helper executable is 1,896,960 bytes. | Rendered UI/content, sign-in, video playback, output parity/behavior, and Windows installation/runtime remain unverified; both Windows artifacts were inspected but not run. |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the latest local macOS `.app`, including LNA diagnostics, is 18.11 MiB after excluding the seven built-in MP4s. Current Windows artifacts are review run 6 on commit `dcc1084`; the installer is 12,951,449 bytes (~12.35 MiB) and the helper executable is 1,896,960 bytes. Run 6 predates the pending LNA diagnostics change; pushing it will generate a new review build. | Rendered UI/content, sign-in, video playback, output parity/behavior, and Windows installation/runtime remain unverified; both run 6 artifacts were inspected but not run. |
 | Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Text/Image/Video windows pass `backgroundThrottling: 'disabled'` on supported Tauri platforms (macOS 14+); per-window Web Locks remain best-effort. Windows 10/11 does not support this Tauri policy. | Windows 10/11 covered, minimized, and 1080p60 measurements; this API setting and the focused test do not verify painting. |
-| Text browser sharing | An earlier manual Text smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state; Local Network Access was granted once and no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values; anonymous viewers load and reject empty/invalid share links. | Google sign-in succeeded in Brave during the latest preview pass, and a raw helper WebSocket upgrade/auth succeeded from the same host and origin. The browser controller UI still showed a generic connection error without an LNA prompt, so no share was created. Live Text/Image/Video updates, viewer limit, revocation, and Firestore traffic were not verified in that run. Windows 10/11, Firewall, and cross-device QA remain open. |
+| Text browser sharing | An earlier manual Text smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state; Local Network Access was granted once. The current branch adds a `local-network` permission diagnostic without changing the helper protocol or Firestore path. | Google sign-in succeeded in Brave during the latest preview pass, and a raw helper WebSocket upgrade/auth succeeded from the same host and origin. The browser controller UI still failed with a generic connection error and no LNA prompt; DevTools details were unavailable, so the cause is unconfirmed and no share was created. Live Text/Image/Video updates, viewer limit, revocation, and Firestore traffic were not verified in that run. Windows 10/11, Firewall, and cross-device QA remain open. |
 | Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
 | Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
 | Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
 
 The initial implementation baseline passed `npm test` (195 passed, 0 failed,
-0 skipped) and `node scripts/check-javascript.js` (61 files passed). Latest
-local checks passed `npm test` (213 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
-`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed); this run includes the asset-staging, empty-fragment transition, and
-behavior-driven prompt-sharing controller test cases. The focused
+0 skipped) and `node scripts/check-javascript.js` (61 files passed). The latest
+LNA diagnostics run passed `npm test` (222 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (100 files passed), and `git diff --check`.
+The focused sharing/LNA matrix passed 38/38, including the permission query and
+controller/viewer failure paths. Earlier desktop Rust checks passed
+`cargo fmt --check`, `cargo check --locked --offline`, and
+`cargo test --locked --offline` (17/17 passed); those checks cover the Rust
+helper, which this diagnostics change does not modify. The prior focused
 `test/prompt-sharing-controllers.test.js` validation passed 13/13 checks and
 covers Image/Video asset upload and reuse, prompt/playback updates,
 revoke/recreate, and a stale-video-upload race. The focused
 `node --test test/tauri-output-web-lock.test.js` validation passed 5/5 checks
 for Web Lock requests and `backgroundThrottling: 'disabled'` option forwarding
 to all three output windows; it does not verify repaint. A fresh arm64 macOS
-`.app` rebuilt successfully at 18.09 MiB after adding `center: true` and the
-background-throttling option. After a stale instance was stopped,
-CoreGraphics/AppKit observed the new main window at
-`(95, 67)`, sized `1280×800` on the primary display. CUA still reports
+`.app` including the LNA diagnostics rebuilt at 18.11 MiB and was restarted.
+CoreGraphics/AppKit previously observed the main window at `(95, 67)`, sized
+`1280×800` on the primary display. CUA still reports
 `cgWindowNotFound`, so rendered app content was not inspected and sign-in or
-video playback was not validated. Windows review [run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225)
-on commit `d561eb5` uploaded the current installer and helper. They were
-downloaded and inspected but not run on Windows. Windows 10/11 installation,
+video playback was not validated. Windows review [run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
+on commit `dcc1084` uploaded the current installer and helper. They were
+downloaded and inspected but not run on Windows. Run 6 predates the pending LNA
+diagnostics change; a new review build will be generated when it is pushed.
+Windows 10/11 installation,
 helper execution, and runtime remain unverified.
 
 ## Build, release, and deployment state
 
 `.github/workflows/desktop-review.yml` is configured to build an unsigned
 Windows x64 NSIS installer and the helper, then upload each as a 14-day Actions
-artifact. [Review run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225)
-on commit `d561eb5` completed successfully and uploaded installer artifact
-`ec-lyrics-windows-review-5` and helper artifact `ec-lyrics-windows-lan-helper-5`.
-The installer `EC Lyrics_0.1.0_x64-setup.exe` measures 12,950,660 bytes (about
+artifact. [Review run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
+on commit `dcc1084` completed successfully and uploaded installer artifact
+`ec-lyrics-windows-review-6` and helper artifact `ec-lyrics-windows-lan-helper-6`.
+The installer `EC Lyrics_0.1.0_x64-setup.exe` measures 12,951,449 bytes (about
 12.35 MiB); the helper executable is 1,896,960 bytes. Both artifacts were
-downloaded and inspected, but not run on Windows. The run confirms build and
-upload, not installation or runtime. It does not deploy Hosting, deploy
+downloaded and inspected, but not run on Windows. Run 6 predates the pending
+LNA diagnostics change; pushing it will generate a new review build. This run
+confirms build and upload, not installation or runtime. It does not deploy Hosting, deploy
 Firestore rules, or publish a release. The desktop OAuth client ID is optional for compilation but required
 to test sign-in. It is absent from the local environment and the GitHub
 repository variable is not configured. The GitHub updater public-key variable
@@ -254,15 +271,18 @@ been removed, restoring the website's existing Firebase project configuration.
 ## Execution checklist
 
 1. Completed: initial baseline `npm test` passed with 195 passed, 0 failed, and
-   0 skipped; the JavaScript scanner passed for 61 files. The latest run passed
-   `npm test` with 213 passed, 0 failed, and 0 skipped, and the JavaScript
-   scanner passed for 98 files. `cargo fmt --check` and
-   `cargo check --locked --offline` passed; `cargo test --locked --offline`
-   passed 17/17.
+   0 skipped; the JavaScript scanner passed for 61 files. The latest LNA run
+   passed `npm test` with 222 passed, 0 failed, and 0 skipped; the JavaScript
+   scanner passed for 100 files; the focused sharing/LNA matrix passed 38/38;
+   and `git diff --check` passed. Earlier desktop Rust checks passed
+   `cargo fmt --check`, `cargo check --locked --offline`, and
+   `cargo test --locked --offline` (17/17).
 2. Completed: the implementation review was incorporated here; refresh this
    plan if later code changes alter the documented behavior.
 3. Completed: pushed the feature branch and built/uploaded the optimized Windows
-   review installer and helper in [Actions run 5](https://github.com/edsclcn/eclyrics/actions/runs/48048191225).
+   review installer and helper in [Actions run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
+   on commit `dcc1084`. This run predates the LNA diagnostics change; a new
+   review build will be generated when the change is pushed.
 4. Run Windows 10/11 desktop checks for Google sign-in, admin permissions,
    output parity, covered/minimized behavior, and resource use. Measure 1080p60.
 5. Retest hash switching against the fixed viewer code. Then run browser

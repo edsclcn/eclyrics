@@ -46,7 +46,7 @@ function makeElement() {
     };
 }
 
-function makeControllerHarness() {
+function makeControllerHarness({ diagnostics } = {}) {
     const ids = [
         'share-text-prompt-btn',
         'share-text-prompt-dialog',
@@ -109,6 +109,7 @@ function makeControllerHarness() {
         },
         clearTimeout(id) { timers.delete(id); },
     };
+    if (diagnostics) window.eclyricsLocalNetworkAccess = diagnostics;
     const document = {
         getElementById(id) { return elements.get(id) || null; },
         addEventListener(name, listener) { documentListeners.set(name, listener); },
@@ -127,6 +128,7 @@ function makeControllerHarness() {
         elements,
         documentListeners,
         sockets,
+        window,
         timers,
         windowListeners,
         publish: window.eclyricsPromptSharing.publishPrompterSync,
@@ -140,7 +142,7 @@ function makeControllerHarness() {
     };
 }
 
-function makeViewerHarness(hash) {
+function makeViewerHarness(hash, { diagnostics } = {}) {
     const token = 'a'.repeat(64);
     const credential = 'b'.repeat(64);
     const elements = new Map([
@@ -192,12 +194,14 @@ function makeViewerHarness(hash) {
     }
 
     const initialHash = hash ?? `#lan=${token}&endpoint=${encodeURIComponent('ws://192.168.1.50:8765')}`;
-    const window = new Proxy({
+    const windowTarget = {
         location: {
             hash: initialHash,
         },
         addEventListener(name, listener) { windowListeners.set(name, listener); },
-    }, {
+    };
+    if (diagnostics) windowTarget.eclyricsLocalNetworkAccess = diagnostics;
+    const window = new Proxy(windowTarget, {
         get(target, key) {
             if (['localStorage', 'sessionStorage', 'indexedDB'].includes(key)) {
                 storageAccesses.push(String(key));
@@ -274,7 +278,10 @@ function textPrompt(html) {
 test('LAN viewer has no Firebase or persistent-storage path and connects only after a button gesture', () => {
     const html = fs.readFileSync(path.join(repoRoot, 'public/share-prompter.html'), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)].map((match) => match[1]);
-    assert.deepEqual(scripts, ['js/features/prompt-sharing/viewer.js?v=20261208-lan-text-share']);
+    assert.deepEqual(scripts, [
+        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-diagnostics',
+        'js/features/prompt-sharing/viewer.js?v=20261208-lna-diagnostics',
+    ]);
     assert.doesNotMatch(viewerSource, /\b(?:firebase|localStorage|sessionStorage|indexedDB|fetch)\b/i);
 
     const viewer = makeViewerHarness();
@@ -291,6 +298,23 @@ test('LAN viewer has no Firebase or persistent-storage path and connects only af
     assert.equal(viewer.sockets[0].url.includes(viewer.credential), false);
     assert.deepEqual(viewer.storageAccesses, []);
     assert.deepEqual(viewer.firebaseAccesses, []);
+});
+
+test('Text viewer opens its WebSocket synchronously while the permission query is pending', () => {
+    let queryCount = 0;
+    const viewer = makeViewerHarness(undefined, {
+        diagnostics: {
+            queryPermissionState() {
+                queryCount += 1;
+                return new Promise(() => {});
+            },
+        },
+    });
+
+    viewer.elements.get('share-prompt-connect').click();
+
+    assert.equal(queryCount, 1, 'the permission query starts from the explicit Connect handler');
+    assert.equal(viewer.sockets.length, 1, 'the WebSocket is constructed before the permission query settles');
 });
 
 test('Text viewer connects to a valid hashchange after loading without a fragment', () => {
@@ -461,6 +485,39 @@ test('controller shares only token and private endpoint, publishes semantic stat
         type: 'update',
         current: { ...semanticState, currentIndex: 4, top: -0.75 },
     }, 'the controller publishes the current semantic position when paused');
+});
+
+test('Text controller opens then closes before authentication with a credential-specific diagnosis', async () => {
+    const diagnosticMessage = 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
+    let queryCount = 0;
+    const harness = makeControllerHarness({
+        diagnostics: {
+            queryPermissionState() {
+                queryCount += 1;
+                return Promise.resolve('granted');
+            },
+            describeConnectionFailure({ phase, context }) {
+                assert.equal(phase, 'opened');
+                assert.equal(context, 'controller');
+                return Promise.resolve(diagnosticMessage);
+            },
+        },
+    });
+    const { elements, documentListeners, sockets } = harness;
+    documentListeners.get('eclyrics-auth-changed')({
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+    });
+    elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
+    elements.get('share-text-prompt-credential').value = 'f'.repeat(64);
+
+    elements.get('share-text-prompt-connect').click();
+    assert.equal(sockets.length, 1, 'Connect constructs the WebSocket without waiting for permission diagnostics');
+    assert.equal(queryCount, 1);
+    sockets[0].open();
+    sockets[0].emit('close');
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(elements.get('share-text-prompt-status').textContent, diagnosticMessage);
 });
 
 test('Text prompt updates cannot overwrite an active Image share', () => {

@@ -11,6 +11,8 @@
     const content = document.getElementById('prompter-content');
     let shareLink = null;
     let socket = null;
+    let connectionAttempt = 0;
+    let activeConnectionInfo = null;
     let animationFrame = 0;
     let renderState = null;
     let terminal = false;
@@ -148,12 +150,32 @@
     function connectionFailed(connection, message) {
         if (terminal || socket !== connection) return;
         socket = null;
+        activeConnectionInfo = null;
         connecting = false;
         stopAnimation();
         renderState = null;
         content.replaceChildren();
         showRetry(message);
         if (connection.readyState < WebSocket.CLOSING) connection.close();
+    }
+
+    function reportConnectionFailure(connection, connectionInfo) {
+        if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
+        const diagnostics = window.eclyricsLocalNetworkAccess;
+        const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
+            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer' })
+            : Promise.resolve('Could not connect to the controller PC. Check the helper, same Wi-Fi, and firewall.');
+        connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
+            if (activeConnectionInfo === connectionInfo && connectionAttempt === connectionInfo.attempt) {
+                connectionFailed(connection, message);
+            }
+            return message;
+        }).catch(() => {
+            if (activeConnectionInfo === connectionInfo && connectionAttempt === connectionInfo.attempt) {
+                connectionFailed(connection, 'Could not confirm local-network permission. Check the helper PC, same Wi-Fi, and firewall.');
+            }
+        });
+        return connectionInfo.failurePromise;
     }
 
     function privateWebSocketEndpoint(value) {
@@ -200,10 +222,26 @@
         connectButton.disabled = true;
         connectButton.textContent = 'Connecting…';
         setStatus('Connecting to the controller PC… allow the browser local-network prompt if it appears.');
-        socket = new WebSocket(`${shareLink.endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
-        const connection = socket;
+        const attempt = ++connectionAttempt;
+        const connectionInfo = { attempt, phase: 'connecting', failurePromise: null };
+        activeConnectionInfo = connectionInfo;
+        const diagnostics = window.eclyricsLocalNetworkAccess;
+        const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
+            ? diagnostics.queryPermissionState()
+            : Promise.resolve('unknown');
+        const connection = new WebSocket(`${shareLink.endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
+        socket = connection;
+        void permissionProbe.then(permissionState => {
+            if (permissionState === 'denied' && activeConnectionInfo === connectionInfo
+                && connectionAttempt === attempt && connectionInfo.phase === 'connecting') {
+                statusMessageEl.textContent = typeof diagnostics?.deniedMessage === 'function'
+                    ? diagnostics.deniedMessage()
+                    : 'Local network access is denied. Allow it in this page’s Site settings, then reload and reconnect.';
+            }
+        });
         connection.addEventListener('open', () => {
             if (socket !== connection) return;
+            connectionInfo.phase = 'opened';
             connectButton.hidden = true;
             setStatus('Connected. Waiting for the shared prompt…');
         });
@@ -217,6 +255,7 @@
             }
             if (message.type === 'prompt') {
                 connecting = false;
+                connectionInfo.phase = 'active';
                 applyRenderState(message.current);
             } else if (message.type === 'revoked') {
                 stopViewer('This prompt link was revoked.');
@@ -227,16 +266,22 @@
             }
         });
         connection.addEventListener('close', () => {
-            connectionFailed(connection, 'The controller PC is unavailable. Check the same Wi-Fi and try again.');
+            if (connectionInfo.phase === 'active') {
+                connectionFailed(connection, 'Disconnected from the controller PC. Check the same Wi-Fi and retry.');
+            } else {
+                void reportConnectionFailure(connection, connectionInfo);
+            }
         });
         connection.addEventListener('error', () => {
-            connectionFailed(connection, 'Could not connect. Check the helper PC, same Wi-Fi, Firewall access, and browser local-network permission.');
+            if (connectionInfo.phase !== 'active') void reportConnectionFailure(connection, connectionInfo);
         });
     }
 
     function onHashChange() {
         const previous = socket;
         socket = null;
+        ++connectionAttempt;
+        activeConnectionInfo = null;
         previous?.close();
         connecting = false;
         terminal = false;
@@ -268,6 +313,8 @@
 
     window.addEventListener('pagehide', () => {
         terminal = true;
+        ++connectionAttempt;
+        activeConnectionInfo = null;
         stopAnimation();
         socket?.close();
         socket = null;

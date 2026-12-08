@@ -38,8 +38,8 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
     const textPreviewCssToken = '20261114-sync-two-column-lineup';
     const textPromptShareToken = '20261207-text-prompt-share';
-    const lanPromptShareToken = '20261208-lan-text-share';
-    const promptSessionToken = '20261208-lan-media-kind-guard';
+    const lanPromptShareToken = '20261208-lna-diagnostics';
+    const promptSessionToken = '20261208-lna-diagnostics';
     const videoOutputShareToken = '20261208-video-share-asset-memory';
     const videoShareToken = '20261208-lan-video-share';
     const desktopCacheToken = '20261208-desktop-cache-policy';

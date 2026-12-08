@@ -7,6 +7,8 @@ const vm = require('node:vm');
 const repoRoot = path.resolve(__dirname, '..');
 const imageController = fs.readFileSync(path.join(repoRoot, 'public/js/features/image-lyrics/index.js'), 'utf8');
 const videoController = fs.readFileSync(path.join(repoRoot, 'public/js/features/video-lyrics/output.js'), 'utf8');
+const promptSharingSession = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/session.js'), 'utf8');
+const localNetworkAccess = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/local-network-access.js'), 'utf8');
 
 class TestElement {
     constructor(tagName = 'div', id = '') {
@@ -293,6 +295,104 @@ async function flushAsync(turns = 6) {
     }
 }
 
+function installPromptSharingSession(env) {
+    const sockets = [];
+    class MockWebSocket {
+        static OPEN = 1;
+        static CLOSING = 2;
+
+        constructor(url) {
+            this.url = url;
+            this.readyState = 0;
+            this.listeners = new Map();
+            this.sent = [];
+            sockets.push(this);
+        }
+
+        addEventListener(name, listener) {
+            const group = this.listeners.get(name) || [];
+            group.push(listener);
+            this.listeners.set(name, group);
+        }
+
+        removeEventListener(name, listener) {
+            this.listeners.set(name, (this.listeners.get(name) || []).filter(item => item !== listener));
+        }
+
+        emit(name, event = {}) {
+            for (const listener of [...(this.listeners.get(name) || [])]) listener(event);
+        }
+
+        open() {
+            this.readyState = MockWebSocket.OPEN;
+            this.emit('open');
+        }
+
+        close() {
+            if (this.readyState >= MockWebSocket.CLOSING) return;
+            this.readyState = 3;
+            this.emit('close');
+        }
+
+        send(value) { this.sent.push(JSON.parse(value)); }
+    }
+
+    env.context.WebSocket = MockWebSocket;
+    env.context.navigator.permissions = {
+        async query(descriptor) {
+            assert.equal(descriptor.name, 'local-network');
+            return { state: 'granted' };
+        },
+    };
+    vm.runInNewContext(localNetworkAccess, env.context, { filename: 'local-network-access.js' });
+    vm.runInNewContext(promptSharingSession, env.context, { filename: 'session.js' });
+    return sockets;
+}
+
+function loadControllerWithSession(kind) {
+    const env = makeEnvironment({ fixedTime: 10_000 });
+    const sockets = installPromptSharingSession(env);
+
+    if (kind === 'image') {
+        env.getElement('panel-image').classList.add('is-active');
+        vm.runInNewContext(imageController, env.context, { filename: 'image-lyrics/index.js' });
+    } else {
+        const model = {
+            outputBlanked: false,
+            live: { text: 'Prompt lyric', index: 0 },
+            settings: { fontFamily: 'Satoshi', fontSize: 48, playbackRate: 1 },
+            background: null,
+        };
+        env.window.eclyricsVideoLyrics = {
+            panel: env.getElement('panel-video'),
+            getState: () => ({ ...model, settings: { ...model.settings }, live: { ...model.live } }),
+            subscribe() {},
+            status() {},
+            backgroundStatus() {},
+        };
+        env.window.eclyricsVideoFonts = { allowedFamilies: ['Satoshi'], descriptor: () => null };
+        env.window.eclyricsVideoStage = {
+            create() {
+                return {
+                    async update() { return true; },
+                    getPlaybackState() { return { currentTime: 0, playing: false }; },
+                    syncPlayback() {},
+                    destroy() {},
+                };
+            },
+        };
+        vm.runInNewContext(videoController, env.context, { filename: 'video-lyrics/output.js' });
+    }
+
+    env.document.dispatch('eclyrics-auth-changed', {
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+    });
+    env.getElement(`${kind}-lyrics-share`).click();
+    env.getElement(`${kind}-prompt-share-address`).value = '192.168.1.50:8765';
+    env.getElement(`${kind}-prompt-share-credential`).value = 'f'.repeat(64);
+    return { env, sockets };
+}
+
 test('Image controller creates, updates, reuses and revokes a media share', async () => {
     const sharing = makeSharingApi();
     const env = loadImageController(sharing);
@@ -502,4 +602,27 @@ test('Video controller discards a stale upload and publishes only the latest med
     assert.equal(sharing.published.at(-1).background.name, 'new.mp4');
     assert.equal(sharing.published.some(state => state.mediaAssetId === 'a'.repeat(64)), false,
         'the stale upload address is never published to viewers');
+});
+
+test('Image and Video controllers surface the opened-before-auth credential diagnosis', async () => {
+    const expectedMessage = 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
+
+    for (const kind of ['image', 'video']) {
+        const { env, sockets } = loadControllerWithSession(kind);
+        const connect = env.getElement(`${kind}-prompt-share-connect`);
+        assert.equal(connect.disabled, false, `${kind} Connect is available to the signed-in controller`);
+
+        connect.click();
+        assert.equal(sockets.length, 1, `${kind} creates its WebSocket synchronously from Connect`);
+        sockets[0].open();
+        assert.deepEqual(sockets[0].sent[0], { type: 'authenticate', credential: 'f'.repeat(64) });
+        sockets[0].close();
+        await flushAsync();
+
+        assert.equal(
+            env.getElement(`${kind}-prompt-share-status`).textContent,
+            expectedMessage,
+            `${kind} displays the credential diagnosis when the helper closes before authentication`,
+        );
+    }
 });

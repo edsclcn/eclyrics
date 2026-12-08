@@ -24,6 +24,8 @@
 
     let share = null;
     let socket = null;
+    let connectionAttempt = 0;
+    let activeConnectionInfo = null;
     let revision = -1;
     let updateGeneration = 0;
     let stage = null;
@@ -207,6 +209,8 @@
         ++updateGeneration;
         const previous = socket;
         socket = null;
+        ++connectionAttempt;
+        activeConnectionInfo = null;
         previous?.close();
         stage?.destroy();
         stage = null;
@@ -234,7 +238,36 @@
     function showConnectionFailure(message) {
         if (socket) socket.close();
         socket = null;
+        ++connectionAttempt;
+        activeConnectionInfo = null;
         setStatus(message);
+    }
+
+    function reportConnectionFailure(connection, connectionInfo) {
+        if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
+        const diagnostics = window.eclyricsLocalNetworkAccess;
+        const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
+            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer' })
+            : Promise.resolve('Could not connect to the helper. Check that it is running, both devices are on the same Wi-Fi, and the firewall allows it.');
+        connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
+            if (socket === connection && activeConnectionInfo === connectionInfo
+                && connectionAttempt === connectionInfo.attempt) showConnectionFailure(message);
+            return message;
+        }).catch(() => {
+            if (socket === connection && activeConnectionInfo === connectionInfo
+                && connectionAttempt === connectionInfo.attempt) {
+                showConnectionFailure('Could not confirm local-network permission. Check the helper, same Wi-Fi, and firewall.');
+            }
+        });
+        return connectionInfo.failurePromise;
+    }
+
+    function handleActiveDisconnect(connection, connectionInfo) {
+        if (socket !== connection || activeConnectionInfo !== connectionInfo) return;
+        socket = null;
+        activeConnectionInfo = null;
+        ++connectionAttempt;
+        setStatus('Disconnected from the helper. Reconnect to receive the current Video prompt.');
     }
 
     function connect() {
@@ -251,13 +284,33 @@
         if (!stage) createStage();
         setStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
         connectButton.disabled = true;
+        const attempt = ++connectionAttempt;
+        const connectionInfo = { attempt, phase: 'connecting', failurePromise: null };
+        activeConnectionInfo = connectionInfo;
+        const diagnostics = window.eclyricsLocalNetworkAccess;
+        const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
+            ? diagnostics.queryPermissionState()
+            : Promise.resolve('unknown');
         const connection = new WebSocket(`${share.endpoint}/viewer/${share.token}/ws`);
         socket = connection;
+        void permissionProbe.then(permissionState => {
+            if (permissionState === 'denied' && socket === connection
+                && activeConnectionInfo === connectionInfo && connectionAttempt === attempt
+                && connectionInfo.phase === 'connecting') {
+                statusText.textContent = typeof diagnostics?.deniedMessage === 'function'
+                    ? diagnostics.deniedMessage()
+                    : 'Local network access is denied. Allow it in this page’s Site settings, then reload and reconnect.';
+            }
+        });
+        connection.addEventListener('open', () => {
+            if (socket === connection) connectionInfo.phase = 'opened';
+        });
         connection.addEventListener('message', event => {
             if (socket !== connection) return;
             let message;
             try { message = JSON.parse(event.data); } catch { return; }
             if (message.type === 'prompt') {
+                connectionInfo.phase = 'active';
                 void applyState(message.current).then(applied => {
                     if (!applied && socket === connection) showConnectionFailure('The helper sent an invalid Video prompt state.');
                 });
@@ -271,14 +324,13 @@
         });
         connection.addEventListener('close', () => {
             if (socket !== connection) return;
-            socket = null;
-            if (!statusPanel.hidden) return;
-            setStatus('Disconnected from the helper. Reconnect to receive the current Video prompt.');
+            if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
+            else void reportConnectionFailure(connection, connectionInfo);
         });
         connection.addEventListener('error', () => {
-            if (socket === connection) {
-                showConnectionFailure('Could not connect. Check the helper PC, same local subnet, and browser local-network permission.');
-            }
+            if (socket !== connection) return;
+            if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
+            else void reportConnectionFailure(connection, connectionInfo);
         });
     }
 
@@ -315,6 +367,8 @@
     window.addEventListener('hashchange', onHashChange);
     window.addEventListener('pagehide', () => {
         ++updateGeneration;
+        ++connectionAttempt;
+        activeConnectionInfo = null;
         socket?.close();
         socket = null;
         stage?.destroy();

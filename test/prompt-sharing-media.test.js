@@ -35,7 +35,7 @@ function makeElement() {
     };
 }
 
-function makeViewerHarness(kind, hash, { fetchImpl } = {}) {
+function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
     const token = 'a'.repeat(64);
     const assetId = 'b'.repeat(64);
     const ids = kind === 'image'
@@ -87,6 +87,7 @@ function makeViewerHarness(kind, hash, { fetchImpl } = {}) {
         innerHeight: 1080,
         addEventListener(name, listener) { windowListeners.set(name, listener); },
     };
+    if (diagnostics) windowTarget.eclyricsLocalNetworkAccess = diagnostics;
     if (kind === 'video') {
         windowTarget.eclyricsVideoStage = {
             validate: () => true,
@@ -219,6 +220,26 @@ test('Image and Video viewers load without Firebase or persistent storage and co
         assert.equal(viewer.sockets[0].url, `ws://192.168.1.50:8765/viewer/${viewer.token}/ws`);
         assert.deepEqual(viewer.storageAccesses, []);
         assert.deepEqual(viewer.firebaseAccesses, []);
+    }
+});
+
+test('Image and Video viewers open WebSockets synchronously while permission queries are pending', () => {
+    for (const kind of ['image', 'video']) {
+        let queryCount = 0;
+        const viewer = makeViewerHarness(kind, undefined, {
+            diagnostics: {
+                queryPermissionState() {
+                    queryCount += 1;
+                    return new Promise(() => {});
+                },
+            },
+        });
+        const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+
+        connect.click();
+
+        assert.equal(queryCount, 1, `${kind} starts a permission query from Connect`);
+        assert.equal(viewer.sockets.length, 1, `${kind} constructs its WebSocket before the query settles`);
     }
 });
 
