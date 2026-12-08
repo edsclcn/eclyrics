@@ -42,13 +42,15 @@ latest-download URL works only after a release containing the asset is
 published.
 
 The current Firebase Hosting review preview is
-`https://eclyrics--codex-desktop-review-epwbuwzn.web.app` and expires on
-2026-12-22. This preview origin is not in the helper's default allowlist. To
-test sharing from this preview, start the extracted helper from PowerShell
-with the additional exact origin:
+`https://eclyrics--desktop-app-review-9f0egjhg.web.app` and expires on
+2026-12-15 at 10:23:57 UTC. It was deployed to the `desktop-app-review`
+channel by [workflow run 48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093).
+This preview origin is not in the helper's default allowlist. To test sharing
+from this preview, start the extracted helper from PowerShell with the
+additional exact origin:
 
 ```powershell
-.\eclyrics-lan-share-host.exe --allow-origin https://eclyrics--codex-desktop-review-epwbuwzn.web.app
+.\eclyrics-lan-share-host.exe --allow-origin https://eclyrics--desktop-app-review-9f0egjhg.web.app
 ```
 
 The helper still allows `https://eclyrics.web.app` by default. With no `--bind`
@@ -134,34 +136,51 @@ profile only. Do not configure router port forwarding.
 
 ## Verification and deployment status
 
-Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
+Current local checks passed: `npm test` (213 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed). These checks do not replace Windows runtime or two-device browser QA.
-The temporary Firebase Hosting preview at
-[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app)
-expires on 2026-12-22 and serves an earlier build from before the viewer
-hash-change fix. Production Hosting remains on the 2026-11-22 release at
-`https://eclyrics.web.app`. A redeploy was attempted, but
-Firebase CLI credentials had expired; `firebase login --reauth` is waiting for
-Google password entry in Brave. The redeploy remains pending. A manual browser
-check through the helper opened a fresh anonymous Text share link, received the
-initial prompt, then received a live state update. Local Network Access was
-approved once, and no Firestore traffic was observed. A manual hash-switch
-check used the old preview code; retest after the fixed viewer code is deployed.
-The successful fresh-link Text flow does not validate Image/Video browser
-sharing, Windows runtime, Windows Firewall, 1080p60 repaint, or cross-device
-Windows QA. Run 4's installer and helper were inspected but not run on Windows;
-no Windows 10/11 installation or runtime check has been completed. Do not treat
-the public release link as live; it works only after a release containing the
-helper is published.
+The focused prompt-sharing controller validation passed 13/13 checks. The new
+behavior-driven `test/prompt-sharing-controllers.test.js` covers Image/Video
+asset upload and reuse, prompt and playback updates, revoke/recreate, and a
+stale-video-upload race.
+The current Firebase Hosting preview is
+[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
+expires 2026-12-15 at 10:23:57 UTC, and was deployed to channel
+`desktop-app-review` by [workflow run 48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093)
+on commit `93a24d1`. The workflow ran `npm ci && npm run build` (the root build
+includes `npm test`) and deployed only Hosting. It did not deploy production
+Hosting or Firestore rules. HTTP requests returned 200, and SHA256 checks
+matched local files to preview files: Text `viewer.js` (`ec8e7e...`), Image
+`image-viewer.js` (`c392a9...`), and Video `video-viewer.js` (`e46cc8...`).
+Manual browser hash-switch retesting against this preview remains pending. The
+earlier browser check through the helper opened a fresh anonymous Text share
+link, received the initial prompt and a subsequent live state update, and
+approved Local Network Access once; no Firestore traffic was observed. This does
+not validate cross-device or Image/Video QA, Windows runtime, Windows Firewall,
+or 1080p60 repaint. Run 4's installer and helper were inspected but not run on
+Windows; no Windows 10/11 installation or runtime check has been completed. Do
+not treat the public release link as live; it works only after a release
+containing the helper is published.
+
+`.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
+Hosting-only preview to `desktop-app-review` when relevant frontend files
+change on `codex/desktop-app-migration` (including `public/**`, package files,
+Firebase config files, or the workflow). It does not deploy production Hosting
+or Firestore rules.
+
+Preview pages continue using the website's existing Firebase project backend
+for account and lyric behavior. Live LAN prompt state is carried by the local
+helper and does not use Firestore session documents. A previous direct CLI
+deployment attempt failed because credentials had expired; the current preview
+was subsequently deployed by the GitHub workflow.
 
 The checked-in `firestore.rules` has no `promptShares` match and was deployed
 successfully to `eclyrics-e8d68` on 2026-12-08 with
 `firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-The latest Firebase CLI deployment attempt reported expired credentials;
-reauthentication is pending. The rules successfully deployed on 2026-12-08
-remain unchanged. The LAN sharing flow does not read or write Firestore session
-data, so the rules deploy does not carry live prompt traffic. Emulator-only
+The Firestore rules successfully deployed on 2026-12-08 remain unchanged. The
+latest workflow deployed only a Hosting preview and made no production Hosting
+or Firestore rules deployment. The LAN sharing flow does not read or write
+Firestore session data, so the rules deploy does not carry live prompt traffic. Emulator-only
 Firebase wiring has been removed; the website uses its existing Firebase
 project configuration for account and lyric behavior.

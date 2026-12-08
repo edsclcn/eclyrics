@@ -4,9 +4,10 @@
 
 Repository: `eclyrics`, branch `codex/desktop-app-migration`, based on
 `976fb8f` (`origin/main`). The initial implementation is committed as `488ee83`
-and pushed to GitHub. A temporary Firebase Hosting preview is active through
-2026-12-22 but still serves the pre-hashchange build; production Hosting
-remains on the 2026-11-22 release. No desktop release has been published.
+and pushed to GitHub. The current Hosting preview at
+`https://eclyrics--desktop-app-review-9f0egjhg.web.app` expires on 2026-12-15
+at 10:23:57 UTC; production Hosting remains on the 2026-11-22 release. No
+desktop release has been published.
 
 - The desktop app uses Tauri 2 to load the existing `public/` UI and preserve
   existing Firebase account, lyrics, and admin behavior. Windows 10/11 x64 is
@@ -145,19 +146,23 @@ profile and do not configure router port forwarding.
 | Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
-| Text browser sharing | A manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state. Local Network Access was granted once; no Firestore traffic was observed. | After preview redeploy, retest manual hash switching against the fixed viewer code; Windows 10/11 runtime, Windows Firewall, cross-device use, reconnect/revoke, and viewer limits. The current preview still serves an older build. |
+| Text browser sharing | A manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state. Local Network Access was granted once; no Firestore traffic was observed. The latest preview has matching local/remote viewer SHA256 values. | Retest manual hash switching against the current preview; Windows 10/11 runtime, Windows Firewall, cross-device use, reconnect/revoke, and viewer limits. |
 | Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
 | Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
 | Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
 
 The initial implementation baseline passed `npm test` (195 passed, 0 failed,
 0 skipped) and `node scripts/check-javascript.js` (61 files passed). Latest
-local checks passed `npm test` (210 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
+local checks passed `npm test` (213 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed); this run includes the asset-staging and empty-fragment transition test
-cases. The macOS `.app` rebuild succeeded at 18.09 MiB, but GUI and video
-playback behavior have not been validated. Windows review run 4 on docs-only
+passed); this run includes the asset-staging, empty-fragment transition, and
+behavior-driven prompt-sharing controller test cases. The focused
+`test/prompt-sharing-controllers.test.js` validation passed 13/13 checks and
+covers Image/Video asset upload and reuse, prompt/playback updates,
+revoke/recreate, and a stale-video-upload race. The macOS `.app` rebuild
+succeeded at 18.09 MiB, but GUI and video playback behavior have not been
+validated. Windows review run 4 on docs-only
 commit `bc4378c` published artifacts carrying product source `c3538dc` (the
 same product-code commit used by run 3). The installer and helper were
 downloaded and inspected but not run on Windows. Windows 10/11 installation,
@@ -191,25 +196,40 @@ configured locally or in GitHub. No signed desktop release/update has been
 built or published. The public helper URL only works after a release that
 includes the helper is published.
 
-The temporary Firebase Hosting preview at
-[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app)
-expires on 2026-12-22 and still serves the earlier build from before the viewer
-hash-change fix. A preview redeploy was attempted, but Firebase CLI
-credentials had expired; `firebase login --reauth` is waiting for Google
-password entry in Brave, so the redeploy is pending. Production Hosting remains
-on the 2026-11-22 release. A manual fresh-link Text share and live state update
-passed through the LAN helper after one-time Local Network Access approval; no
-Firestore traffic was observed. The manual hash-switch check used the old
-preview code and needs a retest after the fixed viewer code is deployed. This
-does not validate Windows runtime or cross-device Windows use. Run 3 includes
-the desktop asset-staging change; Windows installation and runtime remain
-unverified. The checked-in
+`.github/workflows/firebase-hosting-preview.yml` runs on pushes to
+`codex/desktop-app-migration` that change relevant frontend files, including
+`public/**`, package files, Firebase config files, or the workflow itself. It
+builds and deploys a seven-day Hosting-only preview to `desktop-app-review`; it
+does not deploy production Hosting or Firestore rules.
+
+The current Firebase Hosting preview at
+[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app)
+expires on 2026-12-15 at 10:23:57 UTC. GitHub [workflow run
+48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093) on
+commit `93a24d1` ran `npm ci && npm run build` (the root build includes
+`npm test`) and deployed only the `desktop-app-review` Hosting channel. It did
+not deploy production Hosting or Firestore rules. Preview requests returned
+HTTP 200, and SHA256 checks matched local and preview viewer files: Text
+`viewer.js` (`ec8e7e...`), Image `image-viewer.js` (`c392a9...`), and Video
+`video-viewer.js` (`e46cc8...`). Preview pages still use the existing Firebase
+project backend for account and lyric behavior. Live LAN prompt state travels
+through the local helper and does not use Firestore session documents.
+
+Production Hosting remains on the 2026-11-22 release. The Firestore rules
+deployed to `eclyrics-e8d68` on 2026-12-08 remain unchanged. A previous local
+Firebase CLI deployment attempt failed after credentials expired; the current
+preview was subsequently deployed successfully by the GitHub workflow. The
+earlier manual fresh-link Text share and live state update passed through the
+LAN helper after one-time Local Network Access approval; no Firestore traffic
+was observed. Manual hash-switch retesting against the current preview remains
+pending, as do cross-device and Image/Video browser QA. This does not validate
+Windows runtime. Run 3 includes the desktop asset-staging change; Windows
+installation and runtime remain unverified. The checked-in
 `firestore.rules` has no `promptShares` match and was deployed successfully to
 `eclyrics-e8d68` on 2026-12-08 using
 `firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-The latest Firebase CLI deployment attempt reported expired credentials;
-reauthentication is pending. The Firestore rules successfully deployed on
-2026-12-08 remain unchanged. The LAN implementation does not use Firestore
+Those deployed rules remain unchanged; the latest preview workflow did not
+deploy Firestore rules. The LAN implementation does not use Firestore
 session data. No Firebase Auth deployment has been made. The
 earlier Auth configuration attempt stopped at `TOS_REQUIRED` before changing
 Auth. The LAN path does not require a Firestore emulator; an emulator cannot
@@ -220,8 +240,8 @@ been removed, restoring the website's existing Firebase project configuration.
 
 1. Completed: initial baseline `npm test` passed with 195 passed, 0 failed, and
    0 skipped; the JavaScript scanner passed for 61 files. The latest run passed
-   `npm test` with 210 passed, 0 failed, and 0 skipped, and the JavaScript
-   scanner passed for 97 files. `cargo fmt --check` and
+   `npm test` with 213 passed, 0 failed, and 0 skipped, and the JavaScript
+   scanner passed for 98 files. `cargo fmt --check` and
    `cargo check --locked --offline` passed; `cargo test --locked --offline`
    passed 17/17.
 2. Completed: the implementation review was incorporated here; refresh this

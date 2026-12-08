@@ -15,17 +15,23 @@ active.
 
 The feature is implemented in the current branch. A temporary Firebase Hosting
 review preview is available at
-[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app),
-active through 2026-12-22. Production Hosting remains on the 2026-11-22 release
-at `https://eclyrics.web.app`. The preview currently serves the earlier build
-from before the viewer hash-change fix. A redeploy was attempted, but Firebase
-CLI credentials expired; `firebase login --reauth` is waiting for Google
-password entry in Brave. The preview redeploy is pending. A manual fresh-link
-Text smoke check through the LAN helper passed with one-time Local Network
-Access approval; it does not validate the fixed hash-change behavior, Windows
-runtime, Windows Firewall, or cross-device Windows use. Image/Video browser
-sharing remains unverified. See **Verification status** for local checks and
-remaining runtime tests.
+[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
+active through 2026-12-15 10:23:57 UTC. GitHub [workflow run
+48039191093](https://github.com/edsclcn/eclyrics/actions/runs/48039191093) on
+commit `93a24d1` ran `npm ci && npm run build` (the root build includes
+`npm test`) and deployed only the `desktop-app-review` Hosting channel. It did
+not deploy production Hosting or Firestore rules. Production Hosting remains on
+the 2026-11-22 release at `https://eclyrics.web.app`. The preview's website
+pages use the existing Firebase project backend; live LAN prompt state uses the
+local helper rather than Firestore. The earlier fresh-link Text smoke check
+passed via the helper with one-time Local Network Access approval, but manual
+hash-switch retesting against the latest preview remains pending. Cross-device
+and Image/Video browser QA also remain unverified. See **Verification status**.
+The `.github/workflows/firebase-hosting-preview.yml` workflow deploys a
+seven-day, Hosting-only preview to `desktop-app-review` when relevant frontend
+files change on `codex/desktop-app-migration` (including `public/**`, package
+files, Firebase config files, or the workflow itself); it does not deploy
+production Hosting or Firestore rules.
 
 ## How a share works
 
@@ -146,13 +152,12 @@ configuration.
 The checked-in `firestore.rules` has no `promptShares` match and was deployed
 successfully to `eclyrics-e8d68` on 2026-12-08 with
 `firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
-The latest Firebase CLI deployment attempt reported expired credentials;
-reauthentication is pending. The Firestore rules deployed successfully on
-2026-12-08 remain unchanged. The LAN implementation does not read or write
-Firestore session data. The temporary Hosting preview expires on 2026-12-22
-and still serves the earlier pre-hashchange build; production Hosting remains
-on the 2026-11-22 release. No Firebase Auth deployment was made for this
-branch.
+The Firestore rules deployed successfully on 2026-12-08 remain unchanged. The
+latest workflow deployed only a Hosting preview; it made no production Hosting
+or Firestore rules deployment. The LAN implementation does not read or write
+Firestore session data. A prior local CLI deploy attempt encountered expired
+credentials, but the current preview was subsequently deployed by GitHub
+workflow. No Firebase Auth deployment was made for this branch.
 
 ## Helper distribution
 
@@ -194,15 +199,20 @@ for manual startup, build, and firewall steps.
 
 ## Verification status
 
-Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
+Current local checks passed: `npm test` (213 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (98 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). A manual browser check using the LAN helper opened a fresh anonymous
+passed). The focused prompt-sharing controller validation passed 13/13 checks.
+The new behavior-driven `test/prompt-sharing-controllers.test.js` covers
+Image/Video asset upload and reuse, prompt and playback updates, revoke/recreate,
+and a stale-video-upload race. A manual browser check using the LAN helper opened a fresh anonymous
 Text share link, received the current prompt and a subsequent live state update,
 and granted Local Network Access once; no Firestore traffic was observed for
-the share. The manual hash-switch result came from an older preview deployment
-and needs to be repeated after the fixed viewer code is redeployed. The current
-preview redeploy is pending Firebase CLI reauthentication. These checks do not
+the share. GitHub workflow run 48039191093 deployed the latest preview to the
+`desktop-app-review` channel. It returned HTTP 200, and SHA256 checks matched
+the local and preview viewer files: Text `viewer.js` (`ec8e7e...`), Image
+`image-viewer.js` (`c392a9...`), and Video `video-viewer.js` (`e46cc8...`).
+Manual browser hash-switch retesting against this preview remains pending. These checks do not
 validate Windows 10/11 runtime, cross-device Windows use, Image/Video browser
 sharing, desktop Google sign-in/admin permissions, updater behavior, or covered
 1080p60 repaint. Verify controller reconnect/revoke, viewer limits, Image
