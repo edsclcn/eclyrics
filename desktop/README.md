@@ -89,12 +89,12 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. It uploads them as separate 14-day artifacts; the helper binary
-is at `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
-The Windows Actions artifacts remain unverified and are not available for
-review. GitHub only enables manual `workflow_dispatch` for workflows present
-on the default branch; pushing this workflow and the desktop files to this
-feature branch should trigger its `push` event.
+sharing helper. The [latest review run](https://github.com/edsclcn/eclyrics/actions/runs/48015032360)
+completed successfully and uploaded both as separate 14-day artifacts. They
+expire on 2026-12-22 UTC. The helper binary is at
+`desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
+The Windows installer and helper have not yet been installed or exercised on a
+Windows device.
 Installing the app from this artifact does not validate Google sign-in unless
 `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is also configured.
 
@@ -170,9 +170,10 @@ Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed).
 A macOS `.app` build succeeded at 82.67 MiB, but GUI/runtime behavior has not
-been validated. The Windows review workflow,
-installer, and helper remain unverified. The desktop OAuth client ID and
-updater signing configuration are missing, so live Google/Firebase sign-in,
+been validated. The Windows review workflow successfully built and uploaded
+the installer and helper, but neither has been installed or exercised on
+Windows. The desktop OAuth client ID and updater signing configuration are
+missing, so live Google/Firebase sign-in,
 Firebase admin permissions in Tauri, and automatic updates have not been
 validated. Image/Video output readiness and close/reopen behavior have not
 been validated in the application. A published signed update and its

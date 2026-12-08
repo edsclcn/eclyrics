@@ -128,9 +128,11 @@ Firebase Hosting or Auth deployment has been made for the current branch.
 
 ## Helper distribution
 
-The Windows review workflow is configured to upload the helper executable as a
-separate GitHub Actions artifact with 14-day retention. The workflow has not
-produced a verified build artifact yet. A future public release
+The [Windows review workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48015032360)
+successfully built and uploaded the helper executable as a separate GitHub
+Actions artifact with 14-day retention; the artifact expires on 2026-12-22 UTC.
+This confirms compilation and upload only. The helper has not been run on
+Windows or tested across two devices. A future public release
 may include
 [`eclyrics-lan-share-host.exe`](https://github.com/edsclcn/eclyrics/releases/latest/download/eclyrics-lan-share-host.exe);
 that asset URL will work only after a public release containing the helper is
@@ -163,8 +165,9 @@ for manual startup, build, and firewall steps.
 Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
 `node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). The Windows installer and helper builds remain unverified. No
-Windows 10/11 run or two-device browser QA is available. In particular,
+passed). The Windows CI installer and helper builds completed and their
+artifacts were uploaded. No Windows 10/11 install/runtime check or two-device
+browser QA is available. In particular,
 verify controller connect/create/update/revoke, two concurrent viewers and
 third-viewer rejection, Image changes, Video seeking/rate changes, custom
 media/fonts, disconnect behavior, browser local-network permission, and

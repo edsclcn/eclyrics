@@ -3,9 +3,8 @@
 ## Scope and decisions
 
 Repository: `eclyrics`, branch `codex/desktop-app-migration`, based on
-`976fb8f` (`origin/main`). The working tree contains uncommitted desktop and
-sharing changes; this plan describes that branch state and does not imply the
-changes have been deployed.
+`976fb8f` (`origin/main`). The implementation is committed as `488ee83` and
+pushed to GitHub. It has not been deployed to Firebase Hosting or released.
 
 - The desktop app uses Tauri 2 to load the existing `public/` UI and preserve
   existing Firebase account, lyrics, and admin behavior. Windows 10/11 x64 is
@@ -110,7 +109,7 @@ profile and do not configure router port forwarding.
 
 | Area | Branch implementation | Verification still required |
 | --- | --- | --- |
-| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. A macOS `.app` bundle built successfully at 82.67 MiB. | GUI/runtime, parity, output open/close/reopen; Windows installer build and install. |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. A macOS `.app` bundle built successfully at 82.67 MiB. The Windows installer and helper built and uploaded successfully in CI. | GUI/runtime, parity, output open/close/reopen; Windows installation and runtime. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
 | Text browser sharing | LAN helper and Text controller/viewer are implemented. | Windows firewall/LNA and two-device run for create/update/reconnect/revoke and viewer limits. |
@@ -122,17 +121,20 @@ Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
 `node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed). The macOS `.app` build succeeded at 82.67 MiB, but its GUI/runtime has
-not been validated. The Windows CI installer and helper remain unverified, and
-Windows behavior remains unverified.
+not been validated. The Windows CI installer and helper builds succeeded and
+their artifacts were uploaded; Windows installation and runtime remain
+unverified.
 
 ## Build, release, and deployment state
 
 `.github/workflows/desktop-review.yml` is configured to build an unsigned
 Windows x64 NSIS installer and the helper, then upload each as a 14-day Actions
-artifact. It does not deploy Hosting, deploy Firestore rules, or publish a
-release. The Windows installer and helper artifacts remain unverified. The
-desktop OAuth client ID is optional for compilation but required to test
-sign-in.
+artifact. [Run 1](https://github.com/edsclcn/eclyrics/actions/runs/48015032360)
+completed successfully and uploaded both artifacts, which expire on
+2026-12-22 UTC. The run verifies compilation and upload, not installation or
+runtime. It does not deploy Hosting, deploy Firestore rules, or publish a
+release. The desktop OAuth client ID is optional for compilation but required
+to test sign-in.
 
 `.github/workflows/desktop-release.yml` runs from `main`, requires the Google
 desktop OAuth client ID and Tauri updater signing settings, builds the signed
@@ -162,8 +164,8 @@ been removed, restoring the website's existing Firebase project configuration.
    passed 17/17.
 2. Completed: the implementation review was incorporated here; refresh this
    plan if later code changes alter the documented behavior.
-3. Push the feature branch and download the Windows review installer and helper
-   from their Actions artifacts.
+3. Completed: pushed the feature branch and built/uploaded the Windows review
+   installer and helper in [Actions run 1](https://github.com/edsclcn/eclyrics/actions/runs/48015032360).
 4. Run Windows 10/11 desktop checks for Google sign-in, admin permissions,
    output parity, covered/minimized behavior, and resource use. Measure 1080p60.
 5. Run browser sharing on two devices on the intended LAN. Verify create,
