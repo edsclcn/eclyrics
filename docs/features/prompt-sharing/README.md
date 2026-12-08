@@ -1,18 +1,18 @@
 ---
-name: browser-lan-prompt-sharing
-description: Share Text, Image, and Video prompts directly between browsers on the same network.
+name: browser-prompt-sharing
+description: Share Text, Image, or synced Video prompts between browsers through independent links.
 ---
 
 # Browser prompt sharing
 
 ## Share a prompt
 
-1. On the computer running the prompt, sign in to the EC Lyrics website with Google and open the Text, Image, or Video prompt you want to share.
+1. On the controller, sign in to EC Lyrics with Google and open the Text, Image, or Video prompt you want to share. Image sharing appears in the Image Lyrics toolbar after sign-in; choose an image before creating its link.
 2. Open the sharing dialog, select **Create link**, then select **Copy link**.
-3. Send the link to up to two viewers. They open it in Brave while connected to the same Wi-Fi. They can view the prompt without signing in, downloading anything, or starting a helper. Video may require a click to start playback.
-4. Keep the controller tab open while sharing. Select **Revoke link** to end the share and disconnect viewers. Closing the controller tab or signing out also ends the share. Revoke the current link before sharing a different prompt type.
+3. Send that link to up to two viewers. They can open it in a browser without signing in, downloading anything, or starting a helper. Each prompt type has its own link, so Text, Image, and Video can be shared at the same time. The Video link carries its lyrics and video together so they stay in sync. Video may require a click to start playback.
+4. Keep the controller tab open while sharing. Select **Revoke link** in that prompt's dialog to end only that share. Closing the controller tab or signing out ends all of its active shares.
 
-The controller and viewers use the website. The Tauri desktop app has a separate workflow. Older links that contain the previous LAN endpoint still use the legacy connection path. A new link created in the browser uses the flow above.
+Sharing links are available in the browser version. The [desktop app downloads page](/downloads) is still marked as work in progress; Windows and Mac installers are not published yet.
 
 ## What travels between devices
 
@@ -22,7 +22,7 @@ The controller and viewers use the website. The Tauri desktop app has a separate
 
 The Cloudflare signaling Worker verifies the controller's Firebase ID token, controls room admission and revocation, and exchanges connection details. Prompt updates and custom media travel over encrypted WebRTC data channels between the browsers. The Worker stores room metadata needed to admit and disconnect viewers. Prompt and media data used by sharing stay in browser memory. Sharing uses zero Firestore reads or writes. The website continues to use Firebase for the lyric library and account permissions, with its existing lyric cache.
 
-The browsers need internet access to reach the site and signaling service. The WebRTC connection uses endpoints on the devices and has no relay fallback. Guest Wi-Fi or network settings that block communication between devices can prevent a connection even when both devices show the same Wi-Fi name. Use a trusted network and send the link only to the intended viewers. Anyone who has the link and can reach the controller can use an available viewer slot.
+Both devices need internet access to reach the site and signaling service. WebRTC sends prompt updates and media directly between browsers, with no relay fallback. Some Wi-Fi networks, VPNs, or firewalls may block that connection. Anyone with the link who can connect to the controller can use one of the two viewer slots for that link.
 
 ## Run the branch locally
 
@@ -54,7 +54,7 @@ The browser defaults to the local Worker at `http://127.0.0.1:8787` when the web
 
 2. In GitHub repository settings, set the Actions variable `EC_LYRICS_SHARE_ENDPOINT` to the deployed Worker's HTTPS origin. Use only the origin, with no path.
 3. Open the [branch preview workflow](../../../.github/workflows/firebase-hosting-preview.yml) in GitHub Actions, choose **Run workflow**, and use the branch `codex/desktop-app-migration`. The workflow stops if the endpoint variable is missing.
-4. Open the preview URL from the successful workflow run in Brave. Verify Google sign-in on the controller, then use a second device on the same Wi-Fi to check the viewer. Test Text updates, Image scrolling, Video with a custom background and font, two concurrent viewers, a third viewer being refused, and revocation. Create a fresh link and confirm that closing the controller tab also ends the share.
+4. Open the preview URL from the successful workflow run in Brave. Verify Google sign-in on the controller, then use a second internet-connected device to check the viewer. Test Text updates, Image scrolling, Video lyric and playback sync with a custom background and font, two viewers per link, a third viewer being refused, and independent revocation. Create fresh links and confirm that closing the controller tab ends all shares.
 
 The checkout contains the feature code and deployment configuration. A successful build or legacy helper test does not establish that the browser-only flow works on a hosted preview. Treat the two-device Brave check as pending until it has been run against the configured Worker.
 

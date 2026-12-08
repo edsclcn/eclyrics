@@ -393,6 +393,94 @@ function installPromptSharingSession(env) {
     return { sockets, diagnosisCalls };
 }
 
+function installConcurrentPromptSharingSession(env) {
+    const hosts = [];
+    env.context.CustomEvent = class {
+        constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+    };
+    env.context.URLSearchParams = URLSearchParams;
+    env.document.dispatchEvent = event => env.document.dispatch(event.type, event);
+    env.window.__eclyricsAuth = {
+        ready: true,
+        user: { uid: 'signed-in-controller', isAnonymous: false, async getIdToken() { return 'firebase-token'; } },
+    };
+    env.window.eclyricsPromptShareEndpoint = 'https://signal.example';
+    env.window.eclyricsPromptRTC = {
+        async createHost({ onEnded }) {
+            const index = hosts.length;
+            const token = String.fromCharCode(97 + index).repeat(64);
+            const published = [];
+            const uploads = [];
+            const host = {
+                room: token,
+                viewerKey: String.fromCharCode(120 + index).repeat(64),
+                published,
+                uploads,
+                closed: false,
+                onEnded,
+                publish(state) { published.push(state); },
+                async storeAsset(blob, role, mimeType) {
+                    uploads.push({ blob, role, mimeType });
+                    return { assetId: String.fromCharCode(49 + index).repeat(64) };
+                },
+                close() { this.closed = true; },
+            };
+            hosts.push(host);
+            return host;
+        },
+    };
+    vm.runInNewContext(promptSharingSession, env.context, { filename: 'session.js' });
+    return { api: env.window.eclyricsPromptSharing, hosts };
+}
+
+test('Text, Image, and Video share links have independent sessions and can be revoked separately', async () => {
+    const env = makeEnvironment();
+    const { api, hosts } = installConcurrentPromptSharingSession(env);
+
+    const textToken = await api.ensureShare('text');
+    api.publishState({ kind: 'text', html: '<p>Text cue</p>', theme: 'lyrics' });
+    const imageToken = await api.ensureShare('image');
+    api.publishState({ kind: 'image', mediaAssetId: '1'.repeat(64) });
+    const videoToken = await api.ensureShare('video');
+    api.publishState({ kind: 'video', text: 'Video cue' });
+
+    assert.equal(api.getShareState('text').shareToken, textToken);
+    assert.equal(api.getShareState('image').shareToken, imageToken);
+    assert.equal(api.getShareState('video').shareToken, videoToken);
+    assert.match(api.createShareUrl('share-prompter.html'), /room=a{64}/);
+    assert.match(api.createShareUrl('share-image-prompter.html'), /room=b{64}/);
+    assert.match(api.createShareUrl('share-video-prompter.html'), /room=c{64}/);
+    const imageBlob = new Blob(['image bytes'], { type: 'image/png' });
+    await api.uploadAsset(imageBlob, 'media', 'image/png', 'image');
+    assert.equal(hosts[1].uploads[0].blob, imageBlob, 'Image assets go to the Image room');
+    assert.equal(hosts[0].uploads.length, 0, 'Text rooms never receive media assets');
+
+    api.revoke(textToken, 'text');
+    assert.equal(api.getShareState('text').connected, false);
+    assert.equal(api.getShareState('image').shareToken, imageToken);
+    assert.equal(api.getShareState('video').shareToken, videoToken);
+
+    api.revoke(imageToken, 'image');
+    assert.equal(api.getShareState('image').connected, false);
+    assert.equal(api.getShareState('video').shareToken, videoToken);
+    api.revoke(videoToken, 'video');
+    assert.deepEqual(hosts.map(host => host.closed), [true, true, true]);
+});
+
+test('closing the controller clears all simultaneous prompt share sessions', async () => {
+    const env = makeEnvironment();
+    const { api, hosts } = installConcurrentPromptSharingSession(env);
+
+    for (const kind of ['text', 'image', 'video']) {
+        await api.ensureShare(kind);
+        api.publishState({ kind });
+    }
+    env.window.dispatch('pagehide');
+
+    for (const kind of ['text', 'image', 'video']) assert.equal(api.getShareState(kind).connected, false);
+    assert.deepEqual(hosts.map(host => host.closed), [true, true, true]);
+});
+
 async function loadControllerWithSession(kind) {
     const env = makeEnvironment({ fixedTime: 10_000 });
     const { sockets, diagnosisCalls } = installPromptSharingSession(env);
@@ -512,6 +600,18 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
     assert.equal(sharing.published.length, 3);
     assert.equal(sharing.uploads.length, 3, 'revocation clears the local asset reuse state');
     assert.equal(sharing.uploads[2].blob, imageA);
+});
+
+test('Image sharing is available before image selection and explains what is needed', () => {
+    const sharing = makeSharingApi();
+    const env = loadImageController(sharing);
+    const shareButton = env.getElement('image-lyrics-share');
+    const create = env.getElement('image-prompt-share-create');
+
+    assert.equal(shareButton.disabled, false, 'signed-in browser users can find Image sharing');
+    shareButton.click();
+    assert.match(env.getElement('image-prompt-share-status').textContent, /choose an image/i);
+    assert.equal(create.disabled, true, 'a link cannot be created until an image is selected');
 });
 
 test('Video controller uploads media and font, publishes playback updates, and clears asset reuse on revoke', async () => {

@@ -43,12 +43,12 @@ function sharedRasterMime(type,name=''){
     return ({avif:'image/avif',bmp:'image/bmp',gif:'image/gif',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'})[extension]||'';
 }
 function shareImageState(){
-    const api=promptSharing(),remote=api?.getShareState?.();
+    const api=promptSharing(),remote=api?.getShareState?.('image');
     return api&&remote?{api,remote}:null;
 }
 function updateImageShareControls(){
     if(!shareButton)return;
-    shareButton.disabled=nativeOutput||!imageShareSignedIn||!currentImageItem()?.blob;
+    shareButton.disabled=nativeOutput||!imageShareSignedIn;
     if(!shareDialog)return;
     const sharing=shareImageState(),remote=sharing?.remote||{};
     const activeImage=remote.ready&&remote.activeKind==='image';
@@ -70,6 +70,7 @@ function openImageShareDialog(){
     if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the current link before sharing this prompt.');
     else if(remote?.ready)shareStatus('Keep this tab open while people are viewing.');
     else if(remote?.creating)shareStatus('Creating link…');
+    else if(!currentImageItem()?.blob)shareStatus('Choose an image before creating a share link.');
     else shareStatus('');
 }
 function closeImageShareDialog(){shareDialog.hidden=true;shareButton?.focus()}
@@ -81,19 +82,19 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
     if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
     const generation=++imageShareGeneration,token=sharing.remote.shareToken;
     imageShareQueue=imageShareQueue.catch(()=>{}).then(async()=>{
-        if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
+        if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
         let assetId=imageShareAssetId;
         if(snapshot.blob){
             if(!snapshot.mimeType){imageShareError('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
             if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.');return}
             if(imageShareToken!==token||snapshot.blob!==imageShareBlob){
-                const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType);
-                if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
+                const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType,'image');
+                if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
                 if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('Could not share this image.');
                 imageShareToken=token;imageShareBlob=snapshot.blob;imageShareAssetId=result.assetId;assetId=result.assetId;
             }
         }
-        if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
+        if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
         if(!assetId){imageShareError('Choose an image before creating a share link.');return}
         imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
         const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
@@ -101,7 +102,7 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
         imageShareLastState={...snapshot};
         imageShareLastSentAt=Date.now();
         updateImageShareControls();
-    }).catch(error=>{if(sharing.api.getShareState().shareToken===token)imageShareError(error?.message||'Could not share the current image.');});
+    }).catch(error=>{if(sharing.api.getShareState('image').shareToken===token)imageShareError(error?.message||'Could not share the current image.');});
     return imageShareQueue;
 }
 function queueImageSharePublish(force=false){
@@ -111,7 +112,7 @@ function queueImageSharePublish(force=false){
     return publishImageSnapshot(imageShareSnapshot(),false,force);
 }
 async function createImageShare(){
-    const api=promptSharing(),remote=api?.getShareState?.(),snapshot=imageShareSnapshot();
+    const api=promptSharing(),remote=api?.getShareState?.('image'),snapshot=imageShareSnapshot();
     if(!api||remote?.activeKind)return;
     if(!snapshot.blob){shareStatus('Choose an image before creating a share link.',true);return}
     if(!snapshot.mimeType){shareStatus('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
@@ -121,12 +122,12 @@ async function createImageShare(){
     try{
         token=await api.ensureShare('image');
         await publishImageSnapshot(snapshot,true,true);
-        const current=api.getShareState();
+        const current=api.getShareState('image');
         if(current.shareToken!==token||!current.ready)throw new Error('Could not create the Image link. Try again.');
         shareStatus('Link ready. Keep this tab open while people are viewing.');
         void queueImageSharePublish();
     }catch(error){
-        if(token)api.revoke(token);
+        if(token)api.revoke(token,'image');
         shareStatus(error?.message||'Could not create the Image link. Try again.',true);
     }
     updateImageShareControls();
@@ -136,9 +137,9 @@ async function copyImageShareLink(){
     catch{shareElements.link.focus();shareElements.link.select();shareStatus('Copy was blocked. Select and copy the link above.',true)}
 }
 function revokeImageShare(){
-    const api=promptSharing(),remote=api?.getShareState?.();
+    const api=promptSharing(),remote=api?.getShareState?.('image');
     if(!remote?.connected||remote.activeKind!=='image'||!remote.shareToken)return;
-    api.revoke(remote.shareToken);
+    api.revoke(remote.shareToken,'image');
 }
 function revoke(b){if(b?.url)URL.revokeObjectURL(b.url)}
 function startTabRename(t,li,label){

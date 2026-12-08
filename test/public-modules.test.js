@@ -79,7 +79,8 @@ test('Text, Image, and Video share dialogs use the same plain-language cross-pla
         const visibleText = dialog.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
         assert.match(visibleText, new RegExp(`Share the current ${kind} prompt with up to two people`, 'i'));
         assert.match(visibleText, /They can open the link in a browser without signing in/i);
-        assert.match(visibleText, /same Wi-Fi/i);
+        assert.match(visibleText, /Both devices need internet access/i);
+        assert.match(visibleText, /Some networks may block sharing/i);
         assert.match(visibleText, /Keep this tab open/i);
         assert.doesNotMatch(visibleText, /download|helper|credential/i);
         for (const suffix of ['create', 'copy', 'revoke', 'link', 'status']) {
@@ -90,8 +91,12 @@ test('Text, Image, and Video share dialogs use the same plain-language cross-pla
 
 test('Downloads page clearly lists planned platforms without exposing repository links or fake installers', () => {
     const downloads = fs.readFileSync(path.join(repoRoot, 'public/downloads.html'), 'utf8');
+    const app = fs.readFileSync(path.join(repoRoot, 'public/index.html'), 'utf8');
+    const signIn = fs.readFileSync(path.join(repoRoot, 'public/modules/sign-in.html'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
 
+    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i);
+    assert.match(signIn, /<a href="\/downloads">Looking for the desktop app\? See downloads<\/a>/i);
     assert.match(downloads, /<h1>Downloads<\/h1>/i);
     assert.match(downloads, /Windows 10\/11[\s\S]*?Coming soon/i);
     assert.match(downloads, /Apple silicon Mac[\s\S]*?Coming soon/i);

@@ -61,7 +61,7 @@
     }
     function currentShareState() {
         const sharing = promptSharing();
-        const remote = sharing?.getShareState?.();
+        const remote = sharing?.getShareState?.('video');
         if (!remote?.shareToken && shareToken) {
             shareEnabled = false;
             resetShareAssets('');
@@ -142,14 +142,14 @@
         const cache = role === 'font' ? shareAssets.fonts : shareAssets.media;
         if (cache.has(blob)) return cache.get(blob);
         const token = shareToken;
-        const response = await promptSharing().uploadAsset(blob, role, mimeType);
+        const response = await promptSharing().uploadAsset(blob, role, mimeType, 'video');
         if (!/^[0-9a-f]{64}$/.test(response?.assetId || '')) throw new Error('Could not share this media file.');
         if (shareToken !== token || !shareEnabled) throw new Error('The share ended during media upload.');
         return response.assetId;
     }
 
     function isLatestShareSnapshot(signature, token) {
-        const remote = promptSharing()?.getShareState?.();
+        const remote = promptSharing()?.getShareState?.('video');
         return shareLastSignature === signature && shareEnabled && shareToken === token
             && remote?.connected && remote.shareToken === token;
     }
@@ -190,7 +190,7 @@
         }
 
         if (!isLatestShareSnapshot(signature, token)) return;
-        const latest = promptSharing()?.getShareState?.();
+        const latest = promptSharing()?.getShareState?.('video');
         if (!latest?.connected || latest.shareToken !== token) return;
         shareRevision = Math.max(Date.now(), shareRevision + 1);
         const nextState = {
@@ -247,7 +247,7 @@
     }
     async function createVideoShare() {
         const sharing = promptSharing();
-        if (!sharing || sharing.getShareState().activeKind) return;
+        if (!sharing || sharing.getShareState('video').activeKind) return;
         let token;
         shareStatus('Creating link…');
         try {
@@ -256,11 +256,11 @@
             const effective = Number.parseFloat(document.querySelector('#video-lyrics-preview-stage .video-stage-lyric')?.style.fontSize) || preview.settings.fontSize;
             await queueVideoShare(preview, effective, true);
             if (shareLastError) throw new Error(shareLastError);
-            const latest = sharing.getShareState();
+            const latest = sharing.getShareState('video');
             if (latest.shareToken !== token || !latest.ready) throw new Error('Could not create the Video link. Try again.');
             shareStatus('Link ready. Keep this tab open while people are viewing.');
         } catch (error) {
-            if (token) sharing.revoke(token);
+            if (token) sharing.revoke(token, 'video');
             shareStatus(error?.message || 'Could not create the Video link. Try again.', true);
         }
         updateShareControls();
@@ -271,9 +271,9 @@
     }
     function revokeVideoShare() {
         const sharing = promptSharing();
-        const remote = sharing?.getShareState?.();
+        const remote = sharing?.getShareState?.('video');
         if (!remote?.connected || remote.activeKind !== 'video' || !remote.shareToken) return;
-        sharing.revoke(remote.shareToken);
+        sharing.revoke(remote.shareToken, 'video');
     }
     function initVideoShare() {
         if (!shareButton || !shareDialog) return;
