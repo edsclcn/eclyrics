@@ -39,7 +39,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1QjMwQTVGMkE4MDIwMjcKUldRbklJQXFYd3F6UlJrZDVyZEl1U2xtUjFXcUNDRnNLMDNPdG96RXo1aElNandWTCsxd0tzcFEK",
       "requireSignedVersion": true,
       "endpoints": [
         "https://github.com/edsclcn/eclyrics/releases/latest/download/latest.json"

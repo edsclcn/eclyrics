@@ -53,6 +53,10 @@ jobs:
           }
 
           $config = Get-Content 'desktop/tauri.conf.json' -Raw | ConvertFrom-Json
+          if ($env:EC_LYRICS_TAURI_UPDATER_PUBKEY -cne $config.plugins.updater.pubkey) {
+            throw 'EC_LYRICS_TAURI_UPDATER_PUBKEY must match plugins.updater.pubkey in desktop/tauri.conf.json.'
+          }
+
           $tagVersion = $env:RELEASE_TAG.Substring(1)
           if ($tagVersion -ne $config.version) {
             throw "Release tag $env:RELEASE_TAG does not match desktop/tauri.conf.json version $($config.version)."
