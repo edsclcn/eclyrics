@@ -154,6 +154,7 @@ function makeEnvironment({ fixedTime = null } = {}) {
     TestURL.createObjectURL = () => `blob:prompt-sharing-test/${++objectUrlId}`;
     TestURL.revokeObjectURL = () => {};
     const timers = {
+        timeouts,
         runTimeouts(delay) {
             const pending = [...timeouts.entries()].filter(([, timer]) => delay === undefined || timer.delay === delay);
             for (const [id, timer] of pending) {
@@ -304,6 +305,7 @@ function installPromptSharingSession(env) {
         constructor(url) {
             this.url = url;
             this.readyState = 0;
+            this.closed = false;
             this.listeners = new Map();
             this.sent = [];
             sockets.push(this);
@@ -330,6 +332,7 @@ function installPromptSharingSession(env) {
 
         close() {
             if (this.readyState >= MockWebSocket.CLOSING) return;
+            this.closed = true;
             this.readyState = 3;
             this.emit('close');
         }
@@ -345,13 +348,22 @@ function installPromptSharingSession(env) {
         },
     };
     vm.runInNewContext(localNetworkAccess, env.context, { filename: 'local-network-access.js' });
+    const diagnostics = env.window.eclyricsLocalNetworkAccess;
+    const diagnosisCalls = [];
+    env.window.eclyricsLocalNetworkAccess = {
+        ...diagnostics,
+        describeConnectionFailure(options) {
+            diagnosisCalls.push(options);
+            return diagnostics.describeConnectionFailure(options);
+        },
+    };
     vm.runInNewContext(promptSharingSession, env.context, { filename: 'session.js' });
-    return sockets;
+    return { sockets, diagnosisCalls };
 }
 
 function loadControllerWithSession(kind) {
     const env = makeEnvironment({ fixedTime: 10_000 });
-    const sockets = installPromptSharingSession(env);
+    const { sockets, diagnosisCalls } = installPromptSharingSession(env);
 
     if (kind === 'image') {
         env.getElement('panel-image').classList.add('is-active');
@@ -390,7 +402,7 @@ function loadControllerWithSession(kind) {
     env.getElement(`${kind}-lyrics-share`).click();
     env.getElement(`${kind}-prompt-share-address`).value = '192.168.1.50:8765';
     env.getElement(`${kind}-prompt-share-credential`).value = 'f'.repeat(64);
-    return { env, sockets };
+    return { env, sockets, diagnosisCalls };
 }
 
 test('Image controller creates, updates, reuses and revokes a media share', async () => {
@@ -608,7 +620,7 @@ test('Image and Video controllers surface the opened-before-auth credential diag
     const expectedMessage = 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
 
     for (const kind of ['image', 'video']) {
-        const { env, sockets } = loadControllerWithSession(kind);
+        const { env, sockets, diagnosisCalls } = loadControllerWithSession(kind);
         const connect = env.getElement(`${kind}-prompt-share-connect`);
         assert.equal(connect.disabled, false, `${kind} Connect is available to the signed-in controller`);
 
@@ -624,5 +636,36 @@ test('Image and Video controllers surface the opened-before-auth credential diag
             expectedMessage,
             `${kind} displays the credential diagnosis when the helper closes before authentication`,
         );
+        assert.deepEqual(diagnosisCalls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+            { phase: 'opened', context: 'controller', reason: 'connection' },
+        ]);
+    }
+});
+
+test('Image and Video connectAndWait diagnose no-open and no-auth watchdog timeouts', async () => {
+    for (const kind of ['image', 'video']) {
+        for (const phase of ['connecting', 'opened']) {
+            const { env, sockets, diagnosisCalls } = loadControllerWithSession(kind);
+            const connect = env.getElement(`${kind}-prompt-share-connect`);
+            connect.click();
+            assert.equal(sockets.length, 1, `${kind} creates a WebSocket through connectAndWait`);
+            if (phase === 'opened') sockets[0].open();
+
+            const watchdog = [...env.timers.timeouts.values()].find(timer => timer.delay === 15_000);
+            assert.ok(watchdog, `${kind} has the controller watchdog for ${phase}`);
+            env.timers.runTimeouts(15_000);
+            await flushAsync();
+
+            assert.equal(sockets[0].closed, true, `${kind} closes the timed-out connection`);
+            assert.deepEqual(diagnosisCalls.map(({ phase: failurePhase, context, reason }) => ({
+                phase: failurePhase,
+                context,
+                reason,
+            })), [{ phase, context: 'controller', reason: 'timeout' }]);
+            const status = env.getElement(`${kind}-prompt-share-status`).textContent;
+            assert.match(status, /before the timeout/i);
+            assert.match(status, phase === 'opened' ? /not authenticated/i : /did not open/i);
+            assert.equal(connect.disabled, false, `${kind} re-enables Connect for retry`);
+        }
     }
 });

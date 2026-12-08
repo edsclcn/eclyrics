@@ -2,6 +2,7 @@
     const MAX_PROMPT_HTML_LENGTH = 100_000;
     const STAGE_WIDTH = 1_920;
     const STAGE_HEIGHT = 1_080;
+    const VIEWER_CONNECT_TIMEOUT_MS = 15_000;
     const VALID_COLOR_CLASSES = new Set(['r', 'g', 'b', 'y', 'v', 'f', 'z', 'n', 'i', 'u']);
 
     const statusEl = document.getElementById('share-prompt-status');
@@ -17,6 +18,26 @@
     let renderState = null;
     let terminal = false;
     let connecting = false;
+
+    function clearConnectionWatchdog(connectionInfo) {
+        if (!connectionInfo || connectionInfo.watchdogTimer == null) return;
+        window.clearTimeout(connectionInfo.watchdogTimer);
+        connectionInfo.watchdogTimer = null;
+    }
+
+    function startConnectionWatchdog(connection, connectionInfo) {
+        clearConnectionWatchdog(connectionInfo);
+        connectionInfo.watchdogTimer = window.setTimeout(() => {
+            connectionInfo.watchdogTimer = null;
+            if (terminal || socket !== connection || activeConnectionInfo !== connectionInfo
+                || connectionAttempt !== connectionInfo.attempt || connectionInfo.phase === 'active') return;
+
+            connectionInfo.timedOut = true;
+            showRetry('Connection timed out. Checking local-network access…');
+            void reportConnectionFailure(connection, connectionInfo, 'timeout');
+            if (connection.readyState < WebSocket.CLOSING) connection.close();
+        }, VIEWER_CONNECT_TIMEOUT_MS);
+    }
 
     function setStatus(message) {
         if (!statusEl) return;
@@ -137,6 +158,7 @@
         if (terminal) return;
         terminal = true;
         connecting = false;
+        clearConnectionWatchdog(activeConnectionInfo);
         setStatus(message);
         connectButton.hidden = true;
         stopAnimation();
@@ -149,6 +171,7 @@
 
     function connectionFailed(connection, message) {
         if (terminal || socket !== connection) return;
+        clearConnectionWatchdog(activeConnectionInfo);
         socket = null;
         activeConnectionInfo = null;
         connecting = false;
@@ -159,11 +182,11 @@
         if (connection.readyState < WebSocket.CLOSING) connection.close();
     }
 
-    function reportConnectionFailure(connection, connectionInfo) {
+    function reportConnectionFailure(connection, connectionInfo, reason = 'connection') {
         if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
         const diagnostics = window.eclyricsLocalNetworkAccess;
         const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
-            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer' })
+            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer', reason })
             : Promise.resolve('Could not connect to the controller PC. Check the helper, same Wi-Fi, and firewall.');
         connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
             if (activeConnectionInfo === connectionInfo && connectionAttempt === connectionInfo.attempt) {
@@ -231,6 +254,7 @@
             : Promise.resolve('unknown');
         const connection = new WebSocket(`${shareLink.endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
         socket = connection;
+        startConnectionWatchdog(connection, connectionInfo);
         void permissionProbe.then(permissionState => {
             if (permissionState === 'denied' && activeConnectionInfo === connectionInfo
                 && connectionAttempt === attempt && connectionInfo.phase === 'connecting') {
@@ -242,6 +266,7 @@
         connection.addEventListener('open', () => {
             if (socket !== connection) return;
             connectionInfo.phase = 'opened';
+            startConnectionWatchdog(connection, connectionInfo);
             connectButton.hidden = true;
             setStatus('Connected. Waiting for the shared prompt…');
         });
@@ -256,6 +281,7 @@
             if (message.type === 'prompt') {
                 connecting = false;
                 connectionInfo.phase = 'active';
+                clearConnectionWatchdog(connectionInfo);
                 applyRenderState(message.current);
             } else if (message.type === 'revoked') {
                 stopViewer('This prompt link was revoked.');
@@ -266,6 +292,8 @@
             }
         });
         connection.addEventListener('close', () => {
+            clearConnectionWatchdog(connectionInfo);
+            if (socket !== connection) return;
             if (connectionInfo.phase === 'active') {
                 connectionFailed(connection, 'Disconnected from the controller PC. Check the same Wi-Fi and retry.');
             } else {
@@ -273,12 +301,15 @@
             }
         });
         connection.addEventListener('error', () => {
+            clearConnectionWatchdog(connectionInfo);
+            if (socket !== connection) return;
             if (connectionInfo.phase !== 'active') void reportConnectionFailure(connection, connectionInfo);
         });
     }
 
     function onHashChange() {
         const previous = socket;
+        clearConnectionWatchdog(activeConnectionInfo);
         socket = null;
         ++connectionAttempt;
         activeConnectionInfo = null;
@@ -313,6 +344,7 @@
 
     window.addEventListener('pagehide', () => {
         terminal = true;
+        clearConnectionWatchdog(activeConnectionInfo);
         ++connectionAttempt;
         activeConnectionInfo = null;
         stopAnimation();

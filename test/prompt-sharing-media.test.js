@@ -46,6 +46,9 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
     const firebaseAccesses = [];
     const windowListeners = new Map();
     const sockets = [];
+    const timers = new Map();
+    const timerHistory = new Map();
+    let nextTimerId = 1;
     const appliedVideoStates = [];
     const playbackSyncs = [];
     const videoStages = [];
@@ -55,6 +58,7 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
     let animationFrameId = 0;
 
     class MockWebSocket {
+        static OPEN = 1;
         static CLOSING = 2;
 
         constructor(url) {
@@ -76,6 +80,7 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
         }
 
         close() { this.closed = true; this.readyState = MockWebSocket.CLOSING; }
+        open() { this.readyState = MockWebSocket.OPEN; this.emit('open'); }
         receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
     }
 
@@ -86,6 +91,14 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
         innerWidth: 1920,
         innerHeight: 1080,
         addEventListener(name, listener) { windowListeners.set(name, listener); },
+        setTimeout(callback, delay = 0) {
+            const id = nextTimerId++;
+            const timer = { callback, delay };
+            timers.set(id, timer);
+            timerHistory.set(id, timer);
+            return id;
+        },
+        clearTimeout(id) { timers.delete(id); },
     };
     if (diagnostics) windowTarget.eclyricsLocalNetworkAccess = diagnostics;
     if (kind === 'video') {
@@ -171,6 +184,8 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
         assetId,
         elements,
         sockets,
+        timers,
+        timerHistory,
         storageAccesses,
         firebaseAccesses,
         appliedVideoStates,
@@ -185,6 +200,13 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
             pageLocation.hash = nextHash;
             windowListeners.get('hashchange')?.({});
         },
+        fireTimeout(id) {
+            const timer = timerHistory.get(id);
+            assert.ok(timer, `timeout ${id} exists in timer history`);
+            timers.delete(id);
+            timer.callback();
+        },
+        pagehide() { windowListeners.get('pagehide')?.({}); },
     };
 }
 
@@ -202,6 +224,20 @@ function videoPrompt(revision, text, font = null) {
             font,
             fontAssetId: font ? 'd'.repeat(64) : null,
             playback: { currentTime: 3, sentAt: 100, playing: false, playbackRate: 1 },
+        },
+    };
+}
+
+function makeDiagnosticRecorder() {
+    const calls = [];
+    return {
+        calls,
+        diagnostics: {
+            queryPermissionState() { return Promise.resolve('granted'); },
+            describeConnectionFailure(options) {
+                calls.push(options);
+                return Promise.resolve(`diagnosed timeout:${options.phase}`);
+            },
         },
     };
 }
@@ -240,6 +276,121 @@ test('Image and Video viewers open WebSockets synchronously while permission que
 
         assert.equal(queryCount, 1, `${kind} starts a permission query from Connect`);
         assert.equal(viewer.sockets.length, 1, `${kind} constructs its WebSocket before the query settles`);
+    }
+});
+
+test('Image and Video viewers time out before open, close the socket, and allow retry', async () => {
+    for (const kind of ['image', 'video']) {
+        const recorder = makeDiagnosticRecorder();
+        const viewer = makeViewerHarness(kind, undefined, { diagnostics: recorder.diagnostics });
+        const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+
+        connect.click();
+        const [watchdogId] = viewer.timers.keys();
+        assert.equal(viewer.timers.get(watchdogId).delay, 15_000);
+        viewer.fireTimeout(watchdogId);
+        await new Promise(resolve => setImmediate(resolve));
+
+        assert.equal(viewer.sockets[0].closed, true, `${kind} closes a connection that never opens`);
+        assert.equal(viewer.elements.get(kind === 'image' ? 'image-share-status' : 'video-share-status').textContent,
+            'diagnosed timeout:connecting');
+        assert.equal(connect.hidden, false, `${kind} keeps Connect available for retry`);
+        assert.equal(connect.disabled, false);
+        assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+            { phase: 'connecting', context: 'viewer', reason: 'timeout' },
+        ]);
+
+        connect.click();
+        assert.equal(viewer.sockets.length, 2, `${kind} retry creates one new socket`);
+    }
+});
+
+test('Image and Video viewers time out after open without a prompt, close, and allow retry', async () => {
+    for (const kind of ['image', 'video']) {
+        const recorder = makeDiagnosticRecorder();
+        const viewer = makeViewerHarness(kind, undefined, { diagnostics: recorder.diagnostics });
+        const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+
+        connect.click();
+        const beforeOpenWatchdog = [...viewer.timers.keys()][0];
+        viewer.sockets[0].open();
+        assert.equal(viewer.timers.has(beforeOpenWatchdog), false, `${kind} replaces the no-open watchdog`);
+        const promptWatchdog = [...viewer.timers.keys()][0];
+        assert.equal(viewer.timers.get(promptWatchdog).delay, 15_000);
+        viewer.fireTimeout(promptWatchdog);
+        await new Promise(resolve => setImmediate(resolve));
+
+        assert.equal(viewer.sockets[0].closed, true);
+        assert.equal(viewer.elements.get(kind === 'image' ? 'image-share-status' : 'video-share-status').textContent,
+            'diagnosed timeout:opened');
+        assert.equal(connect.hidden, false);
+        assert.equal(connect.disabled, false);
+        assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+            { phase: 'opened', context: 'viewer', reason: 'timeout' },
+        ]);
+
+        connect.click();
+        assert.equal(viewer.sockets.length, 2);
+    }
+});
+
+test('Image and Video prompt receipt clears the watchdog and prevents stale timeout work', async () => {
+    for (const kind of ['image', 'video']) {
+        const recorder = makeDiagnosticRecorder();
+        const viewer = makeViewerHarness(kind, undefined, { diagnostics: recorder.diagnostics });
+        const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+        connect.click();
+        viewer.sockets[0].open();
+        const watchdogId = [...viewer.timers.keys()][0];
+
+        if (kind === 'image') {
+            viewer.sockets[0].receive({
+                type: 'prompt',
+                current: {
+                    kind: 'image', mediaAssetId: viewer.assetId, blank: false,
+                    currentIndex: 0, scrollTop: 0, speed: 1, playing: false, revision: 1,
+                },
+            });
+        } else {
+            viewer.sockets[0].receive(videoPrompt(1, 'Active prompt'));
+        }
+
+        assert.equal(viewer.timers.size, 0, `${kind} prompt receipt clears its watchdog`);
+        viewer.fireTimeout(watchdogId);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(viewer.sockets[0].closed, false, `${kind} ignores the stale timeout after a prompt`);
+        assert.deepEqual(recorder.calls, []);
+        if (kind === 'image') assert.equal(viewer.elements.get('image-share-content').children.length, 1);
+        else assert.equal(viewer.appliedVideoStates[0].text, 'Active prompt');
+    }
+});
+
+test('Image and Video hashchange and pagehide make old watchdog callbacks harmless', async () => {
+    for (const kind of ['image', 'video']) {
+        for (const lifecycle of ['hashchange', 'pagehide']) {
+            const recorder = makeDiagnosticRecorder();
+            const viewer = makeViewerHarness(kind, undefined, { diagnostics: recorder.diagnostics });
+            const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+            connect.click();
+            const staleWatchdog = [...viewer.timers.keys()][0];
+            const oldSocket = viewer.sockets[0];
+
+            if (lifecycle === 'hashchange') {
+                viewer.changeHash(`#lan=${'e'.repeat(64)}&endpoint=${encodeURIComponent('ws://192.168.1.53:8765')}`);
+                assert.equal(connect.hidden, false);
+                connect.click();
+                assert.equal(viewer.sockets.length, 2);
+            } else {
+                viewer.pagehide();
+            }
+
+            viewer.fireTimeout(staleWatchdog);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(oldSocket.closed, true);
+            if (lifecycle === 'hashchange') assert.equal(viewer.sockets[1].closed, false);
+            assert.equal(recorder.calls.some(({ reason }) => reason === 'timeout'), false,
+                `${kind} ignores the stale ${lifecycle} timeout`);
+        }
     }
 });
 

@@ -35,8 +35,8 @@
         'js/features/video-lyrics/local-media.js?v=20261003-video-lyrics-grid-upload',
         'js/features/video-lyrics/backgrounds.js?v=20261208-tauri-remote-video-assets',
         'js/features/editor/textformatting.js?v=20261017-lyric-sync',
-        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-diagnostics',
-        'js/features/prompt-sharing/session.js?v=20261208-lna-diagnostics',
+        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog',
+        'js/features/prompt-sharing/session.js?v=20261208-lna-connection-watchdog',
     ];
 
     const moduleUrl = (file, cacheVersion) => {

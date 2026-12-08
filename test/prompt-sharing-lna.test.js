@@ -9,8 +9,11 @@ const source = fs.readFileSync(
     'utf8',
 );
 
-function loadDiagnostics(permissions) {
-    const window = {};
+function loadDiagnostics(permissions, timers = { setTimeout, clearTimeout }) {
+    const window = {
+        setTimeout: timers.setTimeout,
+        clearTimeout: timers.clearTimeout,
+    };
     vm.runInNewContext(source, { window, navigator: { permissions } }, { filename: 'local-network-access.js' });
     return window.eclyricsLocalNetworkAccess;
 }
@@ -73,4 +76,92 @@ test('controller opened-before-auth diagnosis points to the helper credential', 
 
     assert.match(message, /opened but closed before the controller credential was accepted/i);
     assert.match(message, /64-character helper credential/i);
+});
+
+test('timeout diagnostics distinguish permission states, connection phases, and contexts', async () => {
+    const expectedStateGuidance = {
+        denied: /local-network access is blocked/i,
+        granted: /browser reports local-network access is allowed/i,
+        prompt: /has not recorded a local-network permission decision/i,
+        unknown: /could not report the local-network permission state/i,
+    };
+    const expectedPhaseGuidance = {
+        'before-open': /did not open before the timeout/i,
+        opened: /opened, but/i,
+    };
+
+    for (const permissionState of ['denied', 'granted', 'prompt', 'unknown']) {
+        for (const phase of ['before-open', 'opened']) {
+            for (const context of ['controller', 'viewer']) {
+                const permissions = permissionState === 'unknown'
+                    ? undefined
+                    : { query: async () => ({ state: permissionState }) };
+                const diagnostics = loadDiagnostics(permissions);
+                const message = await diagnostics.describeConnectionFailure({ phase, context, reason: 'timeout' });
+
+                assert.match(message, expectedStateGuidance[permissionState], `${permissionState}/${phase}/${context}`);
+                assert.match(message, expectedPhaseGuidance[phase], `${permissionState}/${phase}/${context}`);
+                if (permissionState === 'denied') assert.match(message, /Site settings/i);
+                if (permissionState === 'prompt') assert.match(message, /allow Local network/i);
+                if (permissionState === 'unknown') assert.match(message, /retry/i);
+                if (phase === 'opened' && context === 'controller') {
+                    assert.match(message, /controller was not authenticated/i);
+                }
+                if (phase === 'opened' && context === 'viewer') {
+                    assert.match(message, /no prompt arrived/i);
+                }
+            }
+        }
+    }
+});
+
+test('timeout diagnosis falls back to unknown when the permission query never settles', async () => {
+    let onTimeout;
+    let clearedTimer;
+    const diagnostics = loadDiagnostics({ query: () => new Promise(() => {}) }, {
+        setTimeout(callback, delay) {
+            assert.equal(delay, 1_000);
+            onTimeout = callback;
+            return 17;
+        },
+        clearTimeout(timer) {
+            clearedTimer = timer;
+        },
+    });
+
+    const result = diagnostics.describeConnectionFailure({ reason: 'timeout', phase: 'before-open', context: 'viewer' });
+    onTimeout();
+    const message = await result;
+
+    assert.match(message, /could not report the local-network permission state/i);
+    assert.equal(clearedTimer, 17);
+});
+
+test('non-timeout close diagnosis bounds an unresolved permission query and uses unknown-state guidance', async () => {
+    let onTimeout;
+    let clearedTimer;
+    const diagnostics = loadDiagnostics({ query: () => new Promise(() => {}) }, {
+        setTimeout(callback, delay) {
+            assert.equal(delay, 1_000);
+            onTimeout = callback;
+            return 23;
+        },
+        clearTimeout(timer) {
+            clearedTimer = timer;
+        },
+    });
+
+    const diagnosis = diagnostics.describeConnectionFailure({
+        phase: 'before-open',
+        context: 'viewer',
+        reason: 'connection',
+    });
+    onTimeout();
+    const message = await diagnosis;
+
+    assert.match(message, /browser could not report the local-network permission state/i);
+    assert.match(message, /helper is running.*address and port.*same network.*firewall/i);
+    assert.match(message, /browser shows a local-network permission request, allow it and retry/i);
+    assert.doesNotMatch(message, /timeout/i);
+    assert.equal(clearedTimer, 23);
 });

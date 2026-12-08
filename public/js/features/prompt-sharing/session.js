@@ -11,6 +11,7 @@
     const MEDIA_CHUNK_LENGTH = 128 * 1024;
     const MAX_SOCKET_BUFFERED_AMOUNT = 512 * 1024;
     const VIEWER_LIMIT = 2;
+    const CONTROLLER_CONNECT_TIMEOUT_MS = 15_000;
     const EMPTY_PROMPT_STATE = {
         html: '',
         currentIndex: 0,
@@ -63,6 +64,12 @@
         elements.status.textContent = message;
         elements.status.setAttribute('aria-live', isError ? 'assertive' : 'polite');
         elements.status.classList.toggle('is-error', isError);
+    }
+
+    function clearControllerWatchdog(connectionInfo) {
+        if (!connectionInfo?.watchdogTimer) return;
+        window.clearTimeout(connectionInfo.watchdogTimer);
+        connectionInfo.watchdogTimer = 0;
     }
 
     function boundedNumber(value, fallback, min, max) {
@@ -369,6 +376,7 @@
         if (typeof message.uploadId === 'string' && settleUploadResponse(message)) return;
 
         if (message.type === 'authenticated') {
+            clearControllerWatchdog(connectionInfo);
             connectionInfo.phase = 'authenticated';
             state.connected = true;
             if (message.active === true && setActiveShare(message.token, message.current)) {
@@ -402,6 +410,7 @@
             return;
         }
         if (message.type === 'error') {
+            clearControllerWatchdog(connectionInfo);
             connectionInfo.failureReported = true;
             connectionInfo.failureMessagePromise = Promise.resolve(
                 typeof message.message === 'string' ? message.message : 'The helper rejected the controller connection.',
@@ -414,13 +423,13 @@
         }
     }
 
-    function reportControllerConnectionFailure(connection, connectionInfo) {
+    function reportControllerConnectionFailure(connection, connectionInfo, reason = 'connection') {
         if (connectionInfo.failureMessagePromise) return connectionInfo.failureMessagePromise;
         if (connectionInfo.failureReported) return Promise.resolve('The helper rejected the controller connection.');
         connectionInfo.failureReported = true;
         const diagnostics = window.eclyricsLocalNetworkAccess;
         const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
-            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'controller' })
+            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'controller', reason })
             : Promise.resolve('Could not confirm the helper connection. Check the helper credential, address, network, and firewall.');
         connectionInfo.failureMessagePromise = Promise.resolve(messagePromise).then(message => {
             if (state.socket === connection && state.connectionInfo === connectionInfo && !state.connected) {
@@ -435,6 +444,23 @@
             return message;
         });
         return connectionInfo.failureMessagePromise;
+    }
+
+    function startControllerWatchdog(connection, connectionInfo) {
+        clearControllerWatchdog(connectionInfo);
+        connectionInfo.watchdogTimer = window.setTimeout(() => {
+            connectionInfo.watchdogTimer = 0;
+            if (state.socket !== connection || state.connectionInfo !== connectionInfo || state.connected) return;
+
+            connectionInfo.timedOut = true;
+            state.createPending = false;
+            updateControls();
+            const failure = reportControllerConnectionFailure(connection, connectionInfo, 'timeout');
+            if (typeof connectionInfo.cancelAuthenticationWait === 'function') {
+                void failure.then(message => connectionInfo.cancelAuthenticationWait?.(message));
+            }
+            if (connection.readyState < WebSocket.CLOSING) connection.close();
+        }, CONTROLLER_CONNECT_TIMEOUT_MS);
     }
 
     function connectToHelper(hostAddressValue, credentialValue) {
@@ -457,7 +483,11 @@
         }
 
         rejectPendingUploads('The helper connection was replaced.');
-        state.socket?.close();
+        const previousConnection = state.socket;
+        const previousConnectionInfo = state.connectionInfo;
+        clearControllerWatchdog(previousConnectionInfo);
+        previousConnectionInfo?.cancelAuthenticationWait?.('The helper connection was replaced.');
+        previousConnection?.close();
         state.connected = false;
         state.hostAddress = hostAddress;
         state.wsEndpoint = `ws://${hostAddress}`;
@@ -470,6 +500,7 @@
         const connection = new WebSocket(`${state.wsEndpoint}/controller`);
         connectionInfo.connection = connection;
         state.socket = connection;
+        startControllerWatchdog(connection, connectionInfo);
         updateControls();
         setStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
 
@@ -488,6 +519,7 @@
                 return;
             }
             connectionInfo.phase = 'opened';
+            startControllerWatchdog(connection, connectionInfo);
             if (!sendMessage({ type: 'authenticate', credential })) {
                 connection.close();
                 setStatus('Could not send the helper credential. Retry the connection.', true);
@@ -495,6 +527,7 @@
         });
         connection.addEventListener('message', (event) => handleHelperMessage(connection, event, connectionInfo));
         connection.addEventListener('close', () => {
+            clearControllerWatchdog(connectionInfo);
             if (state.socket !== connection) return;
             const phase = connectionInfo.phase;
             rejectPendingUploads('The helper connection closed during media upload.');
@@ -513,6 +546,7 @@
             }
         });
         connection.addEventListener('error', () => {
+            clearControllerWatchdog(connectionInfo);
             if (state.socket === connection) {
                 reportControllerConnectionFailure(connection, connectionInfo);
             }
@@ -520,46 +554,63 @@
         return connection;
     }
 
-    function connectAndWait(hostAddress, credential, timeoutMs = 15_000) {
+    function connectAndWait(hostAddress, credential) {
         const connection = connectToHelper(hostAddress, credential);
         if (!connection) return Promise.reject(new Error('Could not connect to the sharing helper.'));
         const connectionInfo = state.connectionInfo?.connection === connection ? state.connectionInfo : null;
         return new Promise((resolve, reject) => {
+            let settled = false;
             const cleanup = () => {
-                window.clearTimeout(timer);
+                if (connectionInfo) connectionInfo.cancelAuthenticationWait = null;
                 connection.removeEventListener('message', onMessage);
                 connection.removeEventListener('close', onClose);
+                connection.removeEventListener('error', onError);
+            };
+            const resolveOnce = value => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(value);
+            };
+            const rejectOnce = error => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(error instanceof Error ? error : new Error(String(error)));
             };
             const rejectWithConnectionDiagnosis = fallback => {
                 cleanup();
                 if (!connectionInfo || connectionInfo.phase === 'authenticated') {
-                    reject(new Error(fallback));
+                    rejectOnce(fallback);
                     return;
                 }
-                void reportControllerConnectionFailure(connection, connectionInfo).then(message => {
-                    reject(new Error(message || fallback));
+                void reportControllerConnectionFailure(connection, connectionInfo, connectionInfo.timedOut ? 'timeout' : 'connection').then(message => {
+                    rejectOnce(message || fallback);
                 });
             };
-            const timer = window.setTimeout(() => {
-                rejectWithConnectionDiagnosis('The helper did not authenticate in time. Check the address and credential.');
-                if (connection.readyState < WebSocket.CLOSING) connection.close();
-            }, timeoutMs);
+            if (connectionInfo) {
+                connectionInfo.cancelAuthenticationWait = message => rejectOnce(message || 'The helper did not authenticate before the timeout.');
+            }
             const onMessage = event => {
                 let message;
                 try { message = JSON.parse(event.data); } catch { return; }
                 if (message.type === 'authenticated') {
-                    cleanup();
-                    resolve(getShareState());
+                    resolveOnce(getShareState());
                 } else if (message.type === 'error') {
-                    cleanup();
-                    reject(new Error(message.message || 'The helper rejected the connection.'));
+                    rejectOnce(message.message || 'The helper rejected the connection.');
                 }
             };
             const onClose = () => {
-                rejectWithConnectionDiagnosis('The helper connection closed before authentication.');
+                rejectWithConnectionDiagnosis(connectionInfo?.timedOut
+                    ? 'The helper did not authenticate before the timeout.'
+                    : 'The helper connection closed before authentication.');
+            };
+            const onError = () => {
+                rejectWithConnectionDiagnosis('The helper connection failed before authentication.');
             };
             connection.addEventListener('message', onMessage);
             connection.addEventListener('close', onClose);
+            connection.addEventListener('error', onError);
         });
     }
 

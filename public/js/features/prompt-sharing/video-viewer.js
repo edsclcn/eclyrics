@@ -10,6 +10,7 @@
     const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
     const FONT_FAMILY_PATTERN = /^ECVideoFont_[a-f0-9]{32}$/;
     const FONT_CATEGORIES = new Set(['Sans Serif', 'Serif', 'Cursive']);
+    const VIEWER_CONNECT_TIMEOUT_MS = 15_000;
     const BUILT_IN_BACKGROUNDS = new Map([
         ['white-stars:2', 'assets/videos/white-stars.mp4?v=2'],
         ['blue-weightless:1', 'assets/videos/blue-weightless.mp4'],
@@ -33,6 +34,26 @@
     let activeFontFamily = null;
     let desiredFontFamily = null;
     let registeredFonts = new Map();
+
+    function clearConnectionWatchdog(connectionInfo) {
+        if (!connectionInfo || connectionInfo.watchdogTimer == null) return;
+        window.clearTimeout(connectionInfo.watchdogTimer);
+        connectionInfo.watchdogTimer = null;
+    }
+
+    function startConnectionWatchdog(connection, connectionInfo) {
+        clearConnectionWatchdog(connectionInfo);
+        connectionInfo.watchdogTimer = window.setTimeout(() => {
+            connectionInfo.watchdogTimer = null;
+            if (socket !== connection || activeConnectionInfo !== connectionInfo
+                || connectionAttempt !== connectionInfo.attempt || connectionInfo.phase === 'active') return;
+
+            connectionInfo.timedOut = true;
+            setStatus('Connection timed out. Checking local-network access…');
+            void reportConnectionFailure(connection, connectionInfo, 'timeout');
+            if (connection.readyState < WebSocket.CLOSING) connection.close();
+        }, VIEWER_CONNECT_TIMEOUT_MS);
+    }
 
     function isPrivateIpv4(host) {
         const parts = host.split('.').map(Number);
@@ -208,6 +229,7 @@
     function resetViewerForNewLink() {
         ++updateGeneration;
         const previous = socket;
+        clearConnectionWatchdog(activeConnectionInfo);
         socket = null;
         ++connectionAttempt;
         activeConnectionInfo = null;
@@ -236,6 +258,7 @@
     }
 
     function showConnectionFailure(message) {
+        clearConnectionWatchdog(activeConnectionInfo);
         if (socket) socket.close();
         socket = null;
         ++connectionAttempt;
@@ -243,11 +266,11 @@
         setStatus(message);
     }
 
-    function reportConnectionFailure(connection, connectionInfo) {
+    function reportConnectionFailure(connection, connectionInfo, reason = 'connection') {
         if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
         const diagnostics = window.eclyricsLocalNetworkAccess;
         const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
-            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer' })
+            ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer', reason })
             : Promise.resolve('Could not connect to the helper. Check that it is running, both devices are on the same Wi-Fi, and the firewall allows it.');
         connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
             if (socket === connection && activeConnectionInfo === connectionInfo
@@ -264,6 +287,7 @@
 
     function handleActiveDisconnect(connection, connectionInfo) {
         if (socket !== connection || activeConnectionInfo !== connectionInfo) return;
+        clearConnectionWatchdog(connectionInfo);
         socket = null;
         activeConnectionInfo = null;
         ++connectionAttempt;
@@ -293,6 +317,7 @@
             : Promise.resolve('unknown');
         const connection = new WebSocket(`${share.endpoint}/viewer/${share.token}/ws`);
         socket = connection;
+        startConnectionWatchdog(connection, connectionInfo);
         void permissionProbe.then(permissionState => {
             if (permissionState === 'denied' && socket === connection
                 && activeConnectionInfo === connectionInfo && connectionAttempt === attempt
@@ -303,7 +328,9 @@
             }
         });
         connection.addEventListener('open', () => {
-            if (socket === connection) connectionInfo.phase = 'opened';
+            if (socket !== connection) return;
+            connectionInfo.phase = 'opened';
+            startConnectionWatchdog(connection, connectionInfo);
         });
         connection.addEventListener('message', event => {
             if (socket !== connection) return;
@@ -311,6 +338,7 @@
             try { message = JSON.parse(event.data); } catch { return; }
             if (message.type === 'prompt') {
                 connectionInfo.phase = 'active';
+                clearConnectionWatchdog(connectionInfo);
                 void applyState(message.current).then(applied => {
                     if (!applied && socket === connection) showConnectionFailure('The helper sent an invalid Video prompt state.');
                 });
@@ -323,11 +351,13 @@
             }
         });
         connection.addEventListener('close', () => {
+            clearConnectionWatchdog(connectionInfo);
             if (socket !== connection) return;
             if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
             else void reportConnectionFailure(connection, connectionInfo);
         });
         connection.addEventListener('error', () => {
+            clearConnectionWatchdog(connectionInfo);
             if (socket !== connection) return;
             if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
             else void reportConnectionFailure(connection, connectionInfo);
@@ -367,6 +397,7 @@
     window.addEventListener('hashchange', onHashChange);
     window.addEventListener('pagehide', () => {
         ++updateGeneration;
+        clearConnectionWatchdog(activeConnectionInfo);
         ++connectionAttempt;
         activeConnectionInfo = null;
         socket?.close();

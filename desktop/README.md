@@ -93,14 +93,17 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The latest successful artifact publication is [review run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
-on commit `dcc1084`. It uploaded installer artifact `ec-lyrics-windows-review-6`
-and helper artifact `ec-lyrics-windows-lan-helper-6`. The installer
-`EC Lyrics_0.1.0_x64-setup.exe` is 12,951,449 bytes (about 12.35 MiB); the
-helper executable is 1,896,960 bytes. Both artifacts were downloaded and
-inspected, but neither was run on Windows or installed. Run 6 predates the
-pending browser Local Network Access diagnostics change; pushing that change
-will generate a new review build. The helper executable build path is
+sharing helper. The latest successful artifact publication is [review run 7](https://github.com/edsclcn/eclyrics/actions/runs/48061828223).
+It uploaded installer artifact `ec-lyrics-windows-review-7` and helper artifact
+`ec-lyrics-windows-lan-helper-7`. The installer
+`EC Lyrics_0.1.0_x64-setup.exe` is 12,953,525 bytes (about 12.36 MiB), SHA256
+`0a5fbcdb80a8a984e727a3b1206c35ac7cf7298994f5dfbf96412eab651bb50c`; the
+helper executable is 1,896,960 bytes, SHA256
+`f9b7f0c76025bf9b7d5ae74c577291a4802bc7d4629f984f4d22ddeadb2580d6`. Both
+artifacts were produced successfully, but Windows installation, runtime, and
+covered-output painting were not tested. Run 7 predates the current watchdog
+and viewer retry changes; the next push will generate a newer review build.
+Tauri's background-throttling policy is unsupported on Windows. The helper executable build path is
 `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
 Installing the app from this artifact does not validate Google sign-in. The
 desktop OAuth client ID is absent from the local build environment and the
@@ -192,12 +195,11 @@ The website still uses its existing relative video paths and IndexedDB cache.
 The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 2026-12-08; that confirms asset availability, not playback in a Tauri window.
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
-directory. The latest local arm64 macOS `.app`, including the LNA diagnostics,
-measures 18.11 MiB, down from 82.67 MiB; it has been restarted from this build.
-Windows review run 6 produced a 12,951,449-byte installer and a 1,896,960-byte
-helper. Both were inspected without being run on Windows. Run 6 predates the
-pending browser Local Network Access diagnostics change; a new review build
-will be generated when that change is pushed.
+directory. The latest local arm64 macOS `.app` measures 18.11 MiB, down from
+82.67 MiB, and has been restarted. This local preview build disabled updater
+artifact generation. Windows review run 7 produced a 12,953,525-byte installer
+and a 1,896,960-byte helper; their SHA256 values are recorded above. Windows
+runtime and covered-output painting remain untested.
 
 #### Built-in video URL retention and versioning
 
@@ -221,11 +223,11 @@ video bytes at the same URL.
 
 ## Validation status
 
-The latest LNA diagnostics checks passed: `npm test` (222 passed, 0 failed,
-0 skipped), `node scripts/check-javascript.js` (100 files passed), and
-`git diff --check`. The focused LNA and sharing matrix passed 38/38. Earlier
-desktop Rust checks passed `cargo fmt --check`, `cargo check --locked --offline`,
-and `cargo test --locked --offline` (17/17).
+The latest browser sharing checks passed: the focused sharing/token matrix
+passed 59/59, the focused LNA suite passed 8/8, `npm test` passed 238/238,
+`node scripts/check-javascript.js` passed for 101 files, and `git diff --check`
+was clean. Earlier desktop Rust checks passed `cargo fmt --check`,
+`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17).
 The focused prompt-sharing controller validation passed 13/13 checks. The new
 behavior-driven `test/prompt-sharing-controllers.test.js` coverage exercises
 Image/Video asset upload and reuse, prompt and playback updates, revoke and
@@ -233,24 +235,20 @@ recreate, and a stale-video-upload race.
 A focused `node --test test/tauri-output-web-lock.test.js` run passed 5/5 checks.
 It verifies Web Lock requests and that `backgroundThrottling: 'disabled'` is
 passed to all three native output window options; it does not test painting.
-A fresh arm64 macOS `.app` including the latest LNA diagnostics rebuilt at
-18.11 MiB and was restarted. CoreGraphics/AppKit previously observed the main
+A fresh arm64 macOS `.app` rebuilt at 18.11 MiB and was restarted; updater
+artifact generation was disabled for this local preview build.
+CoreGraphics/AppKit previously observed the main
 window at `(95, 67)`, sized `1280×800` on the primary display. CUA still
 reports `cgWindowNotFound`, so the rendered app content was not inspected and
 sign-in or video playback was not validated. Windows review
-[run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
-succeeded on commit `dcc1084`. Its installer
-`EC Lyrics_0.1.0_x64-setup.exe` is 12,951,449 bytes; the helper
-`eclyrics-lan-share-host.exe` is 1,896,960 bytes. Both artifacts were
-downloaded and inspected but not run on Windows. Run 6 predates the pending
-browser Local Network Access diagnostics change; a new review build will be
-generated when that change is pushed. Windows installation and runtime remain
-unverified. The desktop OAuth client ID is absent from the local
-build environment and GitHub. Updater signing is now
-configured locally and in GitHub, but no signed release or update has been
-built or published. Live Google/Firebase sign-in, Firebase admin permissions
-in Tauri, and automatic updates have not been validated. Image/Video output
-readiness and close/reopen behavior have not
+[run 7](https://github.com/edsclcn/eclyrics/actions/runs/48061828223) uploaded
+the installer and helper with the sizes and SHA256 values recorded above.
+Windows installation, runtime, and covered-output painting remain untested;
+Tauri's background-throttling policy is unsupported on Windows. The desktop
+OAuth client ID remains absent locally and in GitHub. No real Google sign-in
+has been validated in the desktop app, and no signed release/update or updater
+flow has been built or exercised. Firebase admin permissions in Tauri and
+Image/Video output readiness and close/reopen behavior have not
 been validated in the application. A published signed update and its
 install/restart flow have not been exercised.
 
@@ -310,14 +308,18 @@ same Wi-Fi SSID. See
 [`docs/features/prompt-sharing/README.md`](../docs/features/prompt-sharing/README.md)
 for setup and implementation details.
 
-The controller and all three viewers query the browser's `local-network`
-permission when available. The query is safe on browsers that do not support
-that permission and does not wait before the existing **Connect** action opens
-the WebSocket. A denied result points users to Site settings; granted,
-prompt, and unknown results give different network guidance. The controller
-also reports when the helper opened a WebSocket and then closed before
-authentication, which points to the helper credential or helper state. This
-diagnostic does not change the helper protocol or Firestore flow.
+The controller and Text, Image, and Video viewers query the browser's
+`local-network` permission when available. The query is safe on unsupported
+browsers and never delays the WebSocket opened by the explicit **Connect**
+action. The permission diagnostic query is bounded to one second for every
+failure reason and distinguishes denied, granted, prompt, and unknown states.
+The controller and viewers start a 15-second watchdog before WebSocket open,
+then start another 15-second watchdog after open while waiting for
+authentication or the prompt. Text, Image, and Video viewers can retry after
+failure. They clear or invalidate old timers after replacement, closure, or
+prompt receipt, so stale timeouts cannot affect a newer attempt. These
+diagnostics do not change the helper protocol, Firestore flow, or Firestore
+rules.
 
 The current Firebase Hosting review preview is
 [`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
@@ -337,20 +339,21 @@ this preview is available through the successful workflow deployment. An
 earlier manual browser check using the LAN helper opened a fresh anonymous Text
 share link and received the current prompt and a subsequent live state update
 after granting Local Network Access once. No Firestore traffic was observed in
-that earlier check. In the latest signed-in Brave QA, Google sign-in succeeded
-and a raw WebSocket handshake and authentication to the helper succeeded with
-the same origin, address, and credential. The browser controller UI still
-failed with a generic connection error, and no Local Network Access prompt
-appeared. DevTools details were unavailable, so the cause is unconfirmed. No
-share link was created; live updates, revoke, viewer limit, Image/Video
-sharing, and Firestore traffic were not verified in that attempt. The pending
-diagnostics have code-level tests but have not yet been deployed to the preview.
+that earlier check. In the latest signed-in Brave preview attempt, the
+controller remained at Connecting. TCP to the helper was ESTABLISHED, but the
+helper logged no WebSocket authentication event. No share was created, and
+Firestore traffic was not measured in that attempt; the cause is unconfirmed.
+This did not validate desktop Google OAuth; the desktop client ID is still
+missing. The current source with watchdog and retry changes is pending push, so
+the preview remains on its previously deployed commit until then. Repeat
+browser permission and connection checks after deployment.
 Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin,
 and updater release/update remain open gates. Production Hosting remains on the
 2026-11-22 release at `https://eclyrics.web.app`; the preview workflow made no
 production Hosting or Firestore rules deployment. The current Windows artifacts
-are from [review run 6](https://github.com/edsclcn/eclyrics/actions/runs/48054985178)
-on commit `dcc1084`; they were inspected but not run on Windows.
+are from [review run 7](https://github.com/edsclcn/eclyrics/actions/runs/48061828223);
+that run predates the current watchdog/retry changes. Windows installation,
+runtime, and covered-output painting remain untested.
 
 `.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
 Hosting-only preview to `desktop-app-review` when relevant frontend files

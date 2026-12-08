@@ -66,14 +66,17 @@ function makeControllerHarness({ diagnostics } = {}) {
     const windowListeners = new Map();
     const sockets = [];
     const timers = new Map();
+    const timerHistory = new Map();
     let nextTimerId = 1;
 
     class MockWebSocket {
         static OPEN = 1;
+        static CLOSING = 2;
 
         constructor(url) {
             this.url = url;
             this.readyState = 0;
+            this.closed = false;
             this.listeners = new Map();
             this.sent = [];
             sockets.push(this);
@@ -95,16 +98,18 @@ function makeControllerHarness({ diagnostics } = {}) {
         }
 
         send(value) { this.sent.push(JSON.parse(value)); }
-        close() { this.readyState = 3; }
+        close() { this.closed = true; this.readyState = 3; }
         receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
     }
 
     const window = {
         location: { origin: 'https://app.example' },
         addEventListener(name, listener) { windowListeners.set(name, listener); },
-        setTimeout(callback) {
+        setTimeout(callback, delay = 0) {
             const id = nextTimerId++;
-            timers.set(id, callback);
+            const timer = { callback, delay };
+            timers.set(id, timer);
+            timerHistory.set(id, timer);
             return id;
         },
         clearTimeout(id) { timers.delete(id); },
@@ -130,6 +135,7 @@ function makeControllerHarness({ diagnostics } = {}) {
         sockets,
         window,
         timers,
+        timerHistory,
         windowListeners,
         publish: window.eclyricsPromptSharing.publishPrompterSync,
         publishState: window.eclyricsPromptSharing.publishState,
@@ -137,7 +143,13 @@ function makeControllerHarness({ diagnostics } = {}) {
         flushTimers() {
             const pending = [...timers.values()];
             timers.clear();
-            for (const callback of pending) callback();
+            for (const timer of pending) timer.callback();
+        },
+        fireTimeout(id) {
+            const timer = timerHistory.get(id);
+            assert.ok(timer, `timeout ${id} exists in timer history`);
+            timers.delete(id);
+            timer.callback();
         },
     };
 }
@@ -154,6 +166,9 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
     ]);
     const windowListeners = new Map();
     const sockets = [];
+    const timers = new Map();
+    const timerHistory = new Map();
+    let nextTimerId = 1;
     const storageAccesses = [];
     const firebaseAccesses = [];
 
@@ -199,6 +214,14 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
             hash: initialHash,
         },
         addEventListener(name, listener) { windowListeners.set(name, listener); },
+        setTimeout(callback, delay = 0) {
+            const id = nextTimerId++;
+            const timer = { callback, delay };
+            timers.set(id, timer);
+            timerHistory.set(id, timer);
+            return id;
+        },
+        clearTimeout(id) { timers.delete(id); },
     };
     if (diagnostics) windowTarget.eclyricsLocalNetworkAccess = diagnostics;
     const window = new Proxy(windowTarget, {
@@ -247,6 +270,8 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
         credential,
         elements,
         sockets,
+        timers,
+        timerHistory,
         windowListeners,
         storageAccesses,
         firebaseAccesses,
@@ -254,6 +279,13 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
             window.location.hash = nextHash;
             windowListeners.get('hashchange')?.({});
         },
+        fireTimeout(id) {
+            const timer = timerHistory.get(id);
+            assert.ok(timer, `timeout ${id} exists in timer history`);
+            timers.delete(id);
+            timer.callback();
+        },
+        pagehide() { windowListeners.get('pagehide')?.({}); },
     };
 }
 
@@ -275,12 +307,26 @@ function textPrompt(html) {
     };
 }
 
+function makeDiagnosticRecorder() {
+    const calls = [];
+    return {
+        calls,
+        diagnostics: {
+            queryPermissionState() { return Promise.resolve('granted'); },
+            describeConnectionFailure(options) {
+                calls.push(options);
+                return Promise.resolve(`diagnosed ${options.reason}:${options.phase}`);
+            },
+        },
+    };
+}
+
 test('LAN viewer has no Firebase or persistent-storage path and connects only after a button gesture', () => {
     const html = fs.readFileSync(path.join(repoRoot, 'public/share-prompter.html'), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)].map((match) => match[1]);
     assert.deepEqual(scripts, [
-        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-diagnostics',
-        'js/features/prompt-sharing/viewer.js?v=20261208-lna-diagnostics',
+        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog',
+        'js/features/prompt-sharing/viewer.js?v=20261208-lna-connection-watchdog',
     ]);
     assert.doesNotMatch(viewerSource, /\b(?:firebase|localStorage|sessionStorage|indexedDB|fetch)\b/i);
 
@@ -315,6 +361,99 @@ test('Text viewer opens its WebSocket synchronously while the permission query i
 
     assert.equal(queryCount, 1, 'the permission query starts from the explicit Connect handler');
     assert.equal(viewer.sockets.length, 1, 'the WebSocket is constructed before the permission query settles');
+});
+
+test('Text viewer times out before open, closes the socket, and allows retry', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const viewer = makeViewerHarness(undefined, { diagnostics: recorder.diagnostics });
+    const connect = viewer.elements.get('share-prompt-connect');
+
+    connect.click();
+    const [watchdogId] = viewer.timers.keys();
+    assert.equal(viewer.timers.get(watchdogId).delay, 15_000);
+    viewer.fireTimeout(watchdogId);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(viewer.sockets[0].closed, true);
+    assert.equal(viewer.elements.get('share-prompt-status-message').textContent, 'diagnosed timeout:connecting');
+    assert.equal(connect.hidden, false);
+    assert.equal(connect.disabled, false);
+    assert.equal(connect.textContent, 'Retry connection');
+    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+        { phase: 'connecting', context: 'viewer', reason: 'timeout' },
+    ]);
+
+    connect.click();
+    assert.equal(viewer.sockets.length, 2, 'Retry starts a new socket attempt');
+});
+
+test('Text viewer times out after open without a prompt, closes, and allows retry', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const viewer = makeViewerHarness(undefined, { diagnostics: recorder.diagnostics });
+    const connect = viewer.elements.get('share-prompt-connect');
+    connect.click();
+    const beforeOpenWatchdog = [...viewer.timers.keys()][0];
+    viewer.sockets[0].open();
+    assert.equal(viewer.timers.has(beforeOpenWatchdog), false);
+    const promptWatchdog = [...viewer.timers.keys()][0];
+    viewer.fireTimeout(promptWatchdog);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(viewer.sockets[0].closed, true);
+    assert.equal(viewer.elements.get('share-prompt-status-message').textContent, 'diagnosed timeout:opened');
+    assert.equal(connect.hidden, false);
+    assert.equal(connect.disabled, false);
+    assert.equal(connect.textContent, 'Retry connection');
+    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+        { phase: 'opened', context: 'viewer', reason: 'timeout' },
+    ]);
+
+    connect.click();
+    assert.equal(viewer.sockets.length, 2);
+});
+
+test('Text prompt receipt clears the watchdog and prevents stale timeout work', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const viewer = makeViewerHarness(undefined, { diagnostics: recorder.diagnostics });
+    const connect = viewer.elements.get('share-prompt-connect');
+    connect.click();
+    const socket = viewer.sockets[0];
+    socket.open();
+    const watchdogId = [...viewer.timers.keys()][0];
+    socket.receive(textPrompt('<p>Active prompt</p>'));
+
+    assert.equal(viewer.timers.size, 0, 'the first prompt clears the watchdog');
+    viewer.fireTimeout(watchdogId);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socket.closed, false);
+    assert.match(viewer.elements.get('prompter-content').innerHTML, /Active prompt/);
+    assert.deepEqual(recorder.calls, []);
+});
+
+test('Text viewer hashchange and pagehide make old watchdog callbacks harmless', async () => {
+    for (const lifecycle of ['hashchange', 'pagehide']) {
+        const recorder = makeDiagnosticRecorder();
+        const viewer = makeViewerHarness(undefined, { diagnostics: recorder.diagnostics });
+        const connect = viewer.elements.get('share-prompt-connect');
+        connect.click();
+        const staleWatchdog = [...viewer.timers.keys()][0];
+        const oldSocket = viewer.sockets[0];
+
+        if (lifecycle === 'hashchange') {
+            viewer.changeHash(`#lan=${'e'.repeat(64)}&endpoint=${encodeURIComponent('ws://192.168.1.53:8765')}`);
+            connect.click();
+            assert.equal(viewer.sockets.length, 2);
+        } else {
+            viewer.pagehide();
+        }
+
+        viewer.fireTimeout(staleWatchdog);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(oldSocket.closed, true);
+        if (lifecycle === 'hashchange') assert.equal(viewer.sockets[1].closed, false);
+        assert.equal(recorder.calls.some(({ reason }) => reason === 'timeout'), false,
+            `Text viewer ignores the stale ${lifecycle} timeout`);
+    }
 });
 
 test('Text viewer connects to a valid hashchange after loading without a fragment', () => {
@@ -518,6 +657,105 @@ test('Text controller opens then closes before authentication with a credential-
     await new Promise(resolve => setImmediate(resolve));
 
     assert.equal(elements.get('share-text-prompt-status').textContent, diagnosticMessage);
+});
+
+test('Text controller watchdog diagnoses a connection that never opens', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
+    harness.documentListeners.get('eclyrics-auth-changed')({
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+    });
+    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
+    harness.elements.get('share-text-prompt-credential').value = 'a'.repeat(64);
+
+    harness.elements.get('share-text-prompt-connect').click();
+    const [watchdogId] = harness.timers.keys();
+    assert.equal(harness.timers.get(watchdogId).delay, 15_000);
+    harness.fireTimeout(watchdogId);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(harness.sockets[0].closed, true);
+    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+        { phase: 'connecting', context: 'controller', reason: 'timeout' },
+    ]);
+    assert.equal(harness.elements.get('share-text-prompt-status').textContent, 'diagnosed timeout:connecting');
+});
+
+test('Text controller watchdog diagnoses an opened socket that never authenticates', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
+    harness.documentListeners.get('eclyrics-auth-changed')({
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+    });
+    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
+    harness.elements.get('share-text-prompt-credential').value = 'b'.repeat(64);
+
+    harness.elements.get('share-text-prompt-connect').click();
+    const initialWatchdog = [...harness.timers.keys()][0];
+    harness.sockets[0].open();
+    assert.equal(harness.timers.has(initialWatchdog), false, 'opening the socket replaces the no-open watchdog');
+    const authenticationWatchdog = [...harness.timers.keys()][0];
+    assert.equal(harness.timers.get(authenticationWatchdog).delay, 15_000);
+    harness.fireTimeout(authenticationWatchdog);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(harness.sockets[0].closed, true);
+    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+        { phase: 'opened', context: 'controller', reason: 'timeout' },
+    ]);
+    assert.equal(harness.elements.get('share-text-prompt-status').textContent, 'diagnosed timeout:opened');
+});
+
+test('Text controller clears its watchdog after authentication and helper errors', () => {
+    for (const response of [
+        { type: 'authenticated', active: false },
+        { type: 'error', message: 'The helper rejected the credential.' },
+    ]) {
+        const recorder = makeDiagnosticRecorder();
+        const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
+        harness.documentListeners.get('eclyrics-auth-changed')({
+            detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+        });
+        harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
+        harness.elements.get('share-text-prompt-credential').value = 'c'.repeat(64);
+        harness.elements.get('share-text-prompt-connect').click();
+        harness.sockets[0].open();
+        harness.sockets[0].receive(response);
+
+        assert.equal(harness.timers.size, 0, `${response.type} clears the authentication watchdog`);
+        assert.deepEqual(recorder.calls, [], `${response.type} is not diagnosed as a timeout`);
+    }
+});
+
+test('replacing the Text helper connection makes the previous watchdog harmless', async () => {
+    const recorder = makeDiagnosticRecorder();
+    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
+    harness.documentListeners.get('eclyrics-auth-changed')({
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+    });
+    const credential = 'd'.repeat(64);
+    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
+    harness.elements.get('share-text-prompt-credential').value = credential;
+    harness.elements.get('share-text-prompt-connect').click();
+    const staleWatchdog = [...harness.timers.keys()][0];
+    const firstSocket = harness.sockets[0];
+
+    harness.window.eclyricsPromptSharing.connect('192.168.1.51:8765', credential);
+    const currentWatchdog = [...harness.timers.keys()][0];
+    const currentSocket = harness.sockets[1];
+    assert.equal(firstSocket.closed, true);
+    assert.notEqual(staleWatchdog, currentWatchdog);
+
+    harness.fireTimeout(staleWatchdog);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(currentSocket.closed, false);
+    assert.deepEqual(recorder.calls, [], 'the cleared connection cannot publish a stale timeout diagnosis');
+
+    harness.fireTimeout(currentWatchdog);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
+        { phase: 'connecting', context: 'controller', reason: 'timeout' },
+    ]);
 });
 
 test('Text prompt updates cannot overwrite an active Image share', () => {

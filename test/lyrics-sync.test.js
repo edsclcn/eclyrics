@@ -38,11 +38,11 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
     const textPreviewCssToken = '20261114-sync-two-column-lineup';
     const textPromptShareToken = '20261207-text-prompt-share';
-    const lanPromptShareToken = '20261208-lna-diagnostics';
-    const promptSessionToken = '20261208-lna-diagnostics';
+    const lanPromptShareToken = '20261208-lna-connection-watchdog';
+    const promptSessionToken = '20261208-lna-connection-watchdog';
     const videoOutputShareToken = '20261208-video-share-asset-memory';
     const videoShareToken = '20261208-lan-video-share';
-    const desktopCacheToken = '20261208-desktop-cache-policy';
+    const desktopCacheToken = '20261208-lna-connection-watchdog';
     const videoBackgroundToken = '20261208-tauri-remote-video-assets';
     const videoPositionToken = '20261208-lan-video-share';
     const speedPresetToken = '20261114-number-speed-presets';
@@ -51,6 +51,8 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const prompter = read('public/prompter.html');
     const bootstrap = read('public/js/core/app-bootstrap.js');
     const sharePrompter = read('public/share-prompter.html');
+    const imageSharePrompter = read('public/share-image-prompter.html');
+    const videoSharePrompter = read('public/share-video-prompter.html');
 
     assert.match(shell, new RegExp(`assets/css/index\\.css\\?v=${textPreviewCssToken}`));
     assert.match(shell, new RegExp(`assets/css/video-lyrics\\.css\\?v=${videoBlankAdaptationToken}`));
@@ -62,6 +64,14 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
         'the app bootstrap loads the LAN prompt-sharing controller module with its cache token');
     assert.ok(sharePrompter.includes(`js/features/prompt-sharing/viewer.js?v=${lanPromptShareToken}`),
         'the share viewer loads its LAN module with its cache token');
+    assert.ok(sharePrompter.includes(`js/features/prompt-sharing/local-network-access.js?v=${lanPromptShareToken}`),
+        'the Text viewer loads the diagnostics module with the watchdog cache token');
+    assert.ok(imageSharePrompter.includes(`js/features/prompt-sharing/local-network-access.js?v=${lanPromptShareToken}`)
+        && imageSharePrompter.includes(`js/features/prompt-sharing/image-viewer.js?v=${lanPromptShareToken}`),
+    'the Image viewer loads watchdog diagnostics and viewer code with matching cache tokens');
+    assert.ok(videoSharePrompter.includes(`js/features/prompt-sharing/local-network-access.js?v=${lanPromptShareToken}`)
+        && videoSharePrompter.includes(`js/features/prompt-sharing/video-viewer.js?v=${lanPromptShareToken}`),
+    'the Video viewer loads watchdog diagnostics and viewer code with matching cache tokens');
     assert.ok(bootstrap.includes(`js/features/editor/textformatting.js?v=${textFormattingToken}`), 'Text formatting uses its restored lyric token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/index.js?v=${videoBlankAdaptationToken}`), 'Video UI uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/backgrounds.js?v=${videoBackgroundToken}`), 'Video background URL changes use the desktop media cache token');
