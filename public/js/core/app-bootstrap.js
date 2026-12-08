@@ -33,7 +33,7 @@
         'js/features/video-lyrics/stage.js?v=20261208-lan-video-share',
         'js/features/video-lyrics/output.js?v=20261208-video-share-asset-memory',
         'js/features/video-lyrics/local-media.js?v=20261003-video-lyrics-grid-upload',
-        'js/features/video-lyrics/backgrounds.js?v=20261017-sync-preview-refinement',
+        'js/features/video-lyrics/backgrounds.js?v=20261208-tauri-remote-video-assets',
         'js/features/editor/textformatting.js?v=20261017-lyric-sync',
         'js/features/prompt-sharing/session.js?v=20261208-lan-media-kind-guard',
     ];

@@ -35,7 +35,7 @@ function makeElement() {
     };
 }
 
-function makeViewerHarness(kind) {
+function makeViewerHarness(kind, hash, { fetchImpl } = {}) {
     const token = 'a'.repeat(64);
     const assetId = 'b'.repeat(64);
     const ids = kind === 'image'
@@ -48,6 +48,10 @@ function makeViewerHarness(kind) {
     const sockets = [];
     const appliedVideoStates = [];
     const playbackSyncs = [];
+    const videoStages = [];
+    const releasedFonts = [];
+    const registeredFonts = [];
+    const fetchCalls = [];
     let animationFrameId = 0;
 
     class MockWebSocket {
@@ -75,8 +79,10 @@ function makeViewerHarness(kind) {
         receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
     }
 
+    const defaultHash = `#lan=${token}&endpoint=${encodeURIComponent('ws://192.168.1.50:8765')}`;
+    const pageLocation = { hash: hash ?? defaultHash, href: `https://lyrics.example/share-${kind}-prompter.html` };
     const windowTarget = {
-        location: { hash: `#lan=${token}&endpoint=${encodeURIComponent('ws://192.168.1.50:8765')}` },
+        location: pageLocation,
         innerWidth: 1920,
         innerHeight: 1080,
         addEventListener(name, listener) { windowListeners.set(name, listener); },
@@ -84,18 +90,23 @@ function makeViewerHarness(kind) {
     if (kind === 'video') {
         windowTarget.eclyricsVideoStage = {
             validate: () => true,
-            create: () => ({
+            create: () => {
+                const videoStage = {
+                    destroyed: false,
                 update: async state => { appliedVideoStates.push(state); return true; },
                 syncPlayback: playback => playbackSyncs.push(playback),
                 play: async () => {},
-                destroy() {},
-            }),
+                    destroy() { this.destroyed = true; },
+                };
+                videoStages.push(videoStage);
+                return videoStage;
+            },
         };
         windowTarget.eclyricsVideoFonts = {
             allowedFamilies: ['Satoshi'],
             MAX_BYTES: 10 * 1024 * 1024,
-            register: async () => 'ECVideoFont_custom',
-            release() {},
+            register: async options => { registeredFonts.push(options); return { family: options.family }; },
+            release(family) { releasedFonts.push(family); },
         };
     }
     const window = new Proxy(windowTarget, {
@@ -127,7 +138,7 @@ function makeViewerHarness(kind) {
     const context = {
         window,
         document,
-        location: { ...windowTarget.location, href: 'https://lyrics.example/share-video-prompter.html' },
+        location: pageLocation,
         WebSocket: MockWebSocket,
         URL,
         URLSearchParams,
@@ -135,7 +146,12 @@ function makeViewerHarness(kind) {
         localStorage: storageProxy('localStorage'),
         sessionStorage: storageProxy('sessionStorage'),
         indexedDB: storageProxy('indexedDB'),
-        fetch: async () => ({ ok: false, status: 404, blob: async () => new Blob() }),
+        fetch: (...args) => {
+            fetchCalls.push(args);
+            return fetchImpl
+                ? fetchImpl(...args)
+                : Promise.resolve({ ok: false, status: 404, blob: async () => new Blob() });
+        },
         Blob,
         Date,
         setImmediate,
@@ -158,7 +174,34 @@ function makeViewerHarness(kind) {
         firebaseAccesses,
         appliedVideoStates,
         playbackSyncs,
+        videoStages,
+        releasedFonts,
+        registeredFonts,
+        fetchCalls,
+        windowTarget,
         windowListeners,
+        changeHash(nextHash) {
+            pageLocation.hash = nextHash;
+            windowListeners.get('hashchange')?.({});
+        },
+    };
+}
+
+function videoPrompt(revision, text, font = null) {
+    return {
+        type: 'prompt',
+        current: {
+            kind: 'video',
+            revision,
+            text,
+            settings: { fontFamily: font?.family || 'Satoshi', playbackRate: 1 },
+            effectiveFontSize: 48,
+            background: null,
+            mediaAssetId: null,
+            font,
+            fontAssetId: font ? 'd'.repeat(64) : null,
+            playback: { currentTime: 3, sentAt: 100, playing: false, playbackRate: 1 },
+        },
     };
 }
 
@@ -177,6 +220,66 @@ test('Image and Video viewers load without Firebase or persistent storage and co
         assert.deepEqual(viewer.storageAccesses, []);
         assert.deepEqual(viewer.firebaseAccesses, []);
     }
+});
+
+test('Image viewer restores Connect after loading without a fragment and renders the new share', () => {
+    const viewer = makeViewerHarness('image', '');
+    const connect = viewer.elements.get('image-share-connect');
+    const content = viewer.elements.get('image-share-content');
+    const nextToken = 'e'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.53:8765';
+
+    assert.equal(viewer.sockets.length, 0, 'an empty-fragment page does not connect automatically');
+    assert.equal(connect.hidden, true, 'an empty fragment hides Connect until a valid link arrives');
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(connect.hidden, false, 'a valid hashchange restores Connect');
+    assert.equal(connect.disabled, false);
+    assert.match(viewer.elements.get('image-share-status').textContent, /link changed/i);
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 1, 'the valid hashchange opens only one socket');
+    const socket = viewer.sockets[0];
+    assert.equal(socket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    socket.receive({
+        type: 'prompt',
+        current: {
+            kind: 'image',
+            mediaAssetId: viewer.assetId,
+            blank: false,
+            currentIndex: 0,
+            scrollTop: 0,
+            speed: 1,
+            playing: false,
+            revision: 1,
+        },
+    });
+    assert.equal(content.children.length, 1, 'the new share renders its image');
+    assert.equal(content.children[0].src, `http://192.168.1.53:8765/viewer/${nextToken}/media/${viewer.assetId}`);
+});
+
+test('Video viewer restores Connect after loading without a fragment and renders the new share', async () => {
+    const viewer = makeViewerHarness('video', '');
+    const connect = viewer.elements.get('video-share-connect');
+    const nextToken = 'e'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.53:8765';
+
+    assert.equal(viewer.sockets.length, 0, 'an empty-fragment page does not connect automatically');
+    assert.equal(connect.hidden, true, 'an empty fragment hides Connect until a valid link arrives');
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(connect.hidden, false, 'a valid hashchange restores Connect');
+    assert.equal(connect.disabled, false);
+    assert.match(viewer.elements.get('video-share-status').textContent, /link changed/i);
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 1, 'the valid hashchange opens only one socket');
+    const socket = viewer.sockets[0];
+    assert.equal(socket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    socket.receive(videoPrompt(1, 'Video prompt from the new link'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(viewer.appliedVideoStates.length, 1);
+    assert.equal(viewer.appliedVideoStates[0].text, 'Video prompt from the new link');
 });
 
 test('Image viewer applies typed media state and rejects out-of-range scroll updates', () => {
@@ -221,6 +324,85 @@ test('Image viewer applies typed media state and rejects out-of-range scroll upd
     assert.match(viewer.elements.get('image-share-status').textContent, /invalid Image prompt state/i);
     assert.equal(viewer.storageAccesses.length, 0);
     assert.equal(viewer.firebaseAccesses.length, 0);
+});
+
+test('Image viewer switches share links on hashchange, clears old media, and reconnects once', () => {
+    const viewer = makeViewerHarness('image');
+    const connect = viewer.elements.get('image-share-connect');
+    const content = viewer.elements.get('image-share-content');
+    const nextToken = 'c'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.52:9876';
+    const prompt = (assetId, revision) => ({
+        type: 'prompt',
+        current: {
+            kind: 'image',
+            mediaAssetId: assetId,
+            blank: false,
+            currentIndex: 0,
+            scrollTop: 0,
+            speed: 1.5,
+            playing: false,
+            revision,
+        },
+    });
+
+    assert.equal(viewer.sockets.length, 0, 'fresh-page valid link does not auto-connect');
+    connect.click();
+    const firstSocket = viewer.sockets[0];
+    firstSocket.receive(prompt(viewer.assetId, 1));
+    assert.equal(content.children.length, 1);
+
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(firstSocket.closed, true, 'switching links closes the prior socket');
+    assert.equal(content.children.length, 0, 'switching links clears the previous image');
+    assert.equal(connect.hidden, false);
+    assert.equal(connect.disabled, false);
+    firstSocket.receive(prompt('d'.repeat(64), 2));
+    assert.equal(content.children.length, 0, 'late old-share messages cannot restore the old image');
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 2, 'repeated clicks while connecting do not duplicate sockets');
+    const nextSocket = viewer.sockets[1];
+    assert.equal(nextSocket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    nextSocket.receive(prompt('d'.repeat(64), 1));
+    assert.equal(content.children.length, 1, 'the new share can render its own image');
+    assert.match(content.children[0].src, new RegExp(`${nextToken}/media/d{64}$`));
+});
+
+test('Image viewer disconnects and clears media when its fragment is removed or invalid', () => {
+    const viewer = makeViewerHarness('image');
+    const connect = viewer.elements.get('image-share-connect');
+    const content = viewer.elements.get('image-share-content');
+    connect.click();
+    const socket = viewer.sockets[0];
+    socket.receive({
+        type: 'prompt',
+        current: {
+            kind: 'image',
+            mediaAssetId: viewer.assetId,
+            blank: false,
+            currentIndex: 0,
+            scrollTop: 0,
+            speed: 1,
+            playing: false,
+            revision: 1,
+        },
+    });
+    assert.equal(content.children.length, 1);
+
+    viewer.changeHash('');
+    assert.equal(socket.closed, true);
+    assert.equal(content.children.length, 0);
+    assert.equal(connect.hidden, true);
+    assert.match(viewer.elements.get('image-share-status').textContent, /invalid/i);
+    socket.receive({ type: 'prompt', current: { kind: 'image' } });
+    assert.equal(content.children.length, 0, 'a removed fragment leaves the stage clear');
+
+    viewer.changeHash('#lan=bad&endpoint=ws%3A%2F%2F192.168.1.50%3A8765');
+    assert.equal(connect.hidden, true);
+    assert.match(viewer.elements.get('image-share-status').textContent, /invalid/i);
+    assert.equal(viewer.sockets.length, 1);
 });
 
 test('Video viewer syncs valid prompt and playback state and rejects over-limit text', async () => {
@@ -270,6 +452,88 @@ test('Video viewer syncs valid prompt and playback state and rejects over-limit 
     assert.match(viewer.elements.get('video-share-status').textContent, /invalid Video prompt state/i);
     assert.deepEqual(viewer.storageAccesses, []);
     assert.deepEqual(viewer.firebaseAccesses, []);
+});
+
+test('Video viewer switches links, recreates its stage, and releases the active custom font', async () => {
+    const fontFamily = `ECVideoFont_${'a'.repeat(32)}`;
+    const font = { family: fontFamily, name: 'Imported Display', category: 'Sans Serif' };
+    const viewer = makeViewerHarness('video', undefined, {
+        fetchImpl: async () => ({ ok: true, blob: async () => new Blob(['font-bytes']) }),
+    });
+    const connect = viewer.elements.get('video-share-connect');
+    const nextToken = 'c'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.52:9876';
+
+    assert.equal(viewer.sockets.length, 0, 'fresh-page valid link does not auto-connect');
+    connect.click();
+    const firstSocket = viewer.sockets[0];
+    firstSocket.receive(videoPrompt(1, 'First share', font));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(viewer.appliedVideoStates.length, 1);
+    assert.equal(viewer.registeredFonts.length, 1);
+    assert.equal(viewer.windowTarget.eclyricsPromptShareMediaOrigin, 'http://192.168.1.50:8765');
+
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(firstSocket.closed, true, 'switching links closes the old socket');
+    assert.equal(viewer.videoStages[0].destroyed, true, 'switching links destroys the old output stage');
+    assert.equal(viewer.videoStages.length, 2, 'switching links creates a fresh output stage');
+    assert.ok(viewer.releasedFonts.includes(fontFamily), 'the active imported font is released');
+    assert.equal(
+        viewer.windowTarget.eclyricsPromptShareMediaOrigin,
+        'http://192.168.1.52:9876',
+        'the current link replaces the old share media origin',
+    );
+    assert.equal(connect.hidden, false);
+    assert.equal(connect.disabled, false);
+
+    firstSocket.receive(videoPrompt(2, 'Late old-share state'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(viewer.appliedVideoStates.length, 1, 'late state from the old socket cannot update the new stage');
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 2, 'repeated clicks while connecting do not duplicate sockets');
+    const nextSocket = viewer.sockets[1];
+    assert.equal(nextSocket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    assert.equal(viewer.windowTarget.eclyricsPromptShareMediaOrigin, 'http://192.168.1.52:9876');
+    nextSocket.receive(videoPrompt(1, 'Second share'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(viewer.appliedVideoStates.length, 2);
+    assert.equal(viewer.appliedVideoStates[1].text, 'Second share');
+});
+
+test('Video viewer cancels pending font and rendering work when a valid fragment is removed', async () => {
+    const fontFamily = `ECVideoFont_${'b'.repeat(32)}`;
+    let resolveFetch;
+    const viewer = makeViewerHarness('video', undefined, {
+        fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; }),
+    });
+    const connect = viewer.elements.get('video-share-connect');
+    connect.click();
+    const socket = viewer.sockets[0];
+    socket.receive(videoPrompt(1, 'Pending custom font', {
+        family: fontFamily,
+        name: 'Pending Display',
+        category: 'Serif',
+    }));
+    assert.equal(viewer.fetchCalls.length, 1);
+
+    viewer.changeHash('');
+    assert.equal(socket.closed, true);
+    assert.equal(viewer.videoStages[0].destroyed, true);
+    assert.equal(viewer.videoStages.length, 1, 'an invalid link does not create a new output stage');
+    assert.equal(viewer.windowTarget.eclyricsPromptShareMediaOrigin, '');
+    assert.equal(connect.hidden, true);
+    assert.match(viewer.elements.get('video-share-status').textContent, /invalid/i);
+
+    resolveFetch({ ok: true, blob: async () => new Blob(['late-font-bytes']) });
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(viewer.releasedFonts.includes(fontFamily), 'a font that finishes after reset is released');
+    assert.equal(viewer.appliedVideoStates.length, 0, 'cancelled pending state never reaches the stage');
+    socket.receive(videoPrompt(2, 'Stale after clearing'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(viewer.appliedVideoStates.length, 0, 'stale socket events remain ignored after clearing');
 });
 
 test('Image and Video controllers bound shared asset types, sizes, and synchronized state', () => {

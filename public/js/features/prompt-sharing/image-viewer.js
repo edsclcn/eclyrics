@@ -176,6 +176,7 @@
     }
 
     function connect() {
+        if (socket && socket.readyState < WebSocket.CLOSING) return;
         if (!share) {
             try {
                 share = readShareLink();
@@ -184,8 +185,8 @@
                 return;
             }
         }
-        connectButton.disabled = true;
         setStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
+        connectButton.disabled = true;
         const connection = new WebSocket(`${share.endpoint}/viewer/${share.token}/ws`);
         socket = connection;
         connection.addEventListener('message', event => {
@@ -216,7 +217,33 @@
         });
     }
 
+    function onHashChange() {
+        const previous = socket;
+        socket = null;
+        previous?.close();
+        stopAnimation();
+        revision = -1;
+        image?.removeAttribute?.('src');
+        image = null;
+        imageAssetId = '';
+        scrollTop = 0;
+        speed = 0.5;
+        playing = false;
+        content.replaceChildren();
+        renderScroll();
+        connectButton.textContent = 'Connect';
+
+        try {
+            share = readShareLink();
+            setStatus('The Image prompt link changed. Connect to receive the current prompt.');
+        } catch (error) {
+            share = null;
+            setStatus(error.message, false);
+        }
+    }
+
     connectButton.addEventListener('click', connect);
+    window.addEventListener('hashchange', onHashChange);
     window.addEventListener('resize', fitStage);
     window.addEventListener('pagehide', () => {
         stopAnimation();

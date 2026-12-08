@@ -26,16 +26,22 @@ function makeElement() {
         disabled: false,
         value: '',
         textContent: '',
+        innerHTML: '',
         listeners,
-        style: {},
+        style: { removeProperty(name) { delete this[name]; } },
         classList: {
             toggle(name, value) { toggledClasses.set(name, value); },
+            remove(...names) { for (const name of names) toggledClasses.set(name, false); },
         },
         addEventListener(name, listener) { listeners.set(name, listener); },
         setAttribute() {},
         focus() {},
         select() {},
-        replaceChildren() {},
+        append(child) { this.innerHTML += child.textContent || child.innerHTML || ''; },
+        replaceChildren(...children) {
+            this.innerHTML = children.map(child => child.textContent || child.innerHTML || '').join('');
+            this.textContent = '';
+        },
         click() { listeners.get('click')?.({}); },
     };
 }
@@ -134,7 +140,7 @@ function makeControllerHarness() {
     };
 }
 
-function makeViewerHarness() {
+function makeViewerHarness(hash) {
     const token = 'a'.repeat(64);
     const credential = 'b'.repeat(64);
     const elements = new Map([
@@ -150,11 +156,13 @@ function makeViewerHarness() {
     const firebaseAccesses = [];
 
     class MockWebSocket {
+        static OPEN = 1;
         static CLOSING = 2;
 
         constructor(url) {
             this.url = url;
             this.readyState = 0;
+            this.closed = false;
             this.listeners = new Map();
             sockets.push(this);
         }
@@ -168,11 +176,25 @@ function makeViewerHarness() {
         emit(name, event = {}) {
             for (const listener of this.listeners.get(name) || []) listener(event);
         }
+
+        open() {
+            this.readyState = MockWebSocket.OPEN;
+            this.emit('open');
+        }
+
+        close() {
+            this.closed = true;
+            this.readyState = 3;
+            this.emit('close');
+        }
+
+        receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
     }
 
+    const initialHash = hash ?? `#lan=${token}&endpoint=${encodeURIComponent('ws://192.168.1.50:8765')}`;
     const window = new Proxy({
         location: {
-            hash: `#lan=${token}&endpoint=${encodeURIComponent('ws://192.168.1.50:8765')}`,
+            hash: initialHash,
         },
         addEventListener(name, listener) { windowListeners.set(name, listener); },
     }, {
@@ -187,7 +209,15 @@ function makeViewerHarness() {
     const document = {
         title: '',
         getElementById(id) { return elements.get(id) || null; },
+        createElement() { return makeElement(); },
+        createTextNode(textContent) { return { textContent }; },
     };
+    class MockDOMParser {
+        parseFromString(markup) {
+            const textContent = String(markup).replace(/<[^>]*>/g, '');
+            return { body: { childNodes: [{ nodeType: 3, textContent }] } };
+        }
+    }
     const firebase = new Proxy({}, {
         get(_target, key) {
             firebaseAccesses.push(String(key));
@@ -198,14 +228,47 @@ function makeViewerHarness() {
         window,
         document,
         WebSocket: MockWebSocket,
+        DOMParser: MockDOMParser,
+        Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
         URL,
         URLSearchParams,
+        performance: { now: () => 1 },
         firebase,
         localStorage: { setItem() { storageAccesses.push('global localStorage'); } },
         sessionStorage: { setItem() { storageAccesses.push('global sessionStorage'); } },
     }, { filename: 'viewer.js' });
 
-    return { token, credential, elements, sockets, windowListeners, storageAccesses, firebaseAccesses };
+    return {
+        token,
+        credential,
+        elements,
+        sockets,
+        windowListeners,
+        storageAccesses,
+        firebaseAccesses,
+        changeHash(nextHash) {
+            window.location.hash = nextHash;
+            windowListeners.get('hashchange')?.({});
+        },
+    };
+}
+
+function textPrompt(html) {
+    return {
+        type: 'prompt',
+        current: {
+            html,
+            currentIndex: 0,
+            top: 0,
+            fs: 48,
+            cw: 1_920,
+            ls: 'normal',
+            lh: '1.2em',
+            speed: 0.5,
+            playing: false,
+            theme: 'lyrics',
+        },
+    };
 }
 
 test('LAN viewer has no Firebase or persistent-storage path and connects only after a button gesture', () => {
@@ -228,6 +291,91 @@ test('LAN viewer has no Firebase or persistent-storage path and connects only af
     assert.equal(viewer.sockets[0].url.includes(viewer.credential), false);
     assert.deepEqual(viewer.storageAccesses, []);
     assert.deepEqual(viewer.firebaseAccesses, []);
+});
+
+test('Text viewer connects to a valid hashchange after loading without a fragment', () => {
+    const viewer = makeViewerHarness('');
+    const connect = viewer.elements.get('share-prompt-connect');
+    const content = viewer.elements.get('prompter-content');
+    const nextToken = 'e'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.53:8765';
+
+    assert.equal(viewer.sockets.length, 0, 'an empty-fragment page does not connect automatically');
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(connect.hidden, false, 'Connect is available for the valid fragment');
+    assert.equal(connect.disabled, false);
+    assert.equal(connect.textContent, 'Connect to prompt');
+    assert.match(viewer.elements.get('share-prompt-status-message').textContent, /link changed/i);
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 1, 'the valid hashchange opens only one socket');
+    const socket = viewer.sockets[0];
+    assert.equal(socket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    socket.open();
+    socket.receive(textPrompt('<p>Prompt from the new link</p>'));
+    assert.match(content.innerHTML, /Prompt from the new link/);
+});
+
+test('Text viewer switches LAN links on hashchange and reconnects once after a button gesture', () => {
+    const viewer = makeViewerHarness();
+    const content = viewer.elements.get('prompter-content');
+    const connect = viewer.elements.get('share-prompt-connect');
+    const firstSocketUrl = `ws://192.168.1.50:8765/viewer/${viewer.token}/ws`;
+    const nextToken = 'c'.repeat(64);
+    const nextEndpoint = 'ws://192.168.1.52:9876';
+
+    assert.equal(viewer.sockets.length, 0, 'fresh-page valid link does not auto-connect');
+    connect.click();
+    assert.equal(viewer.sockets.length, 1);
+    const firstSocket = viewer.sockets[0];
+    assert.equal(firstSocket.url, firstSocketUrl);
+    firstSocket.open();
+    firstSocket.receive(textPrompt('<p>First share lyrics</p>'));
+    assert.match(content.innerHTML, /First share lyrics/);
+
+    viewer.changeHash(`#lan=${nextToken}&endpoint=${encodeURIComponent(nextEndpoint)}`);
+    assert.equal(firstSocket.closed, true, 'switching links closes the previous socket');
+    assert.equal(content.innerHTML, '', 'switching links clears the previous lyric rendering');
+    assert.equal(connect.hidden, false, 'a valid new link restores Connect');
+    assert.equal(connect.disabled, false);
+    assert.equal(connect.textContent, 'Connect to prompt');
+
+    firstSocket.receive(textPrompt('<p>Late old-share lyrics</p>'));
+    assert.equal(content.innerHTML, '', 'late messages from the old socket are ignored');
+
+    connect.click();
+    connect.click();
+    assert.equal(viewer.sockets.length, 2, 'repeated clicks while connecting do not duplicate sockets');
+    const nextSocket = viewer.sockets[1];
+    assert.equal(nextSocket.url, `${nextEndpoint}/viewer/${nextToken}/ws`);
+    nextSocket.open();
+    nextSocket.receive(textPrompt('<p>Second share lyrics</p>'));
+    assert.match(content.innerHTML, /Second share lyrics/);
+});
+
+test('Text viewer clears the active share and hides Connect when the fragment is removed or invalid', () => {
+    const viewer = makeViewerHarness();
+    const content = viewer.elements.get('prompter-content');
+    const connect = viewer.elements.get('share-prompt-connect');
+    connect.click();
+    const socket = viewer.sockets[0];
+    socket.open();
+    socket.receive(textPrompt('<p>Visible lyrics</p>'));
+    assert.match(content.innerHTML, /Visible lyrics/);
+
+    viewer.changeHash('');
+    assert.equal(socket.closed, true);
+    assert.equal(content.innerHTML, '');
+    assert.equal(connect.hidden, true);
+    assert.equal(viewer.elements.get('share-prompt-status-message').textContent, 'This prompt link is invalid.');
+    socket.receive(textPrompt('<p>Stale lyrics</p>'));
+    assert.equal(content.innerHTML, '', 'removing the fragment prevents stale rendering');
+
+    viewer.changeHash('#lan=invalid&endpoint=ws%3A%2F%2F192.168.1.50%3A8765');
+    assert.equal(connect.hidden, true);
+    assert.equal(viewer.elements.get('share-prompt-status-message').textContent, 'This prompt link is invalid.');
+    assert.equal(viewer.sockets.length, 1, 'invalid fragment does not open another socket');
 });
 
 test('controller shares only token and private endpoint, publishes semantic state, and omits scroll frames while playing', () => {

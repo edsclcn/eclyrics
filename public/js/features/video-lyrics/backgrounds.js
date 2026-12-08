@@ -1,14 +1,19 @@
 (function () {
     const controller = window.eclyricsVideoLyrics;
     if (!controller) return;
+    const isTauri = window.eclyricsTauriBridge?.isTauri === true;
+    function builtInVideoUrl(filename, version) {
+        const path = `assets/videos/${filename}${version ? `?v=${version}` : ''}`;
+        return isTauri ? new URL(path, 'https://eclyrics.web.app/').href : path;
+    }
     const catalogue = [
-        { id: 'white-stars', version: '2', name: 'Background 1', description: 'White Stars', url: 'assets/videos/white-stars.mp4?v=2' },
-        { id: 'blue-weightless', version: '1', name: 'Background 2', description: 'Blue Weightless', url: 'assets/videos/blue-weightless.mp4' },
-        { id: 'green-lense-glare', version: '1', name: 'Background 3', description: 'Green Lens', url: 'assets/videos/green-lense-glare.mp4' },
-        { id: 'orange-hexagons', version: '1', name: 'Background 4', description: 'Orange Hexagons', url: 'assets/videos/orange-hexagons.mp4' },
-        { id: 'pink-hearts', version: '1', name: 'Background 5', description: 'Pink Hearts', url: 'assets/videos/pink-hearts.mp4' },
-        { id: 'purple-fiber', version: '1', name: 'Background 6', description: 'Purple Fiber', url: 'assets/videos/purple-fiber.mp4' },
-        { id: 'purple-lense-glare', version: '1', name: 'Background 7', description: 'Purple Lens Glare', url: 'assets/videos/purple-lense-glare.mp4' }
+        { id: 'white-stars', version: '2', name: 'Background 1', description: 'White Stars', url: builtInVideoUrl('white-stars.mp4', '2') },
+        { id: 'blue-weightless', version: '1', name: 'Background 2', description: 'Blue Weightless', url: builtInVideoUrl('blue-weightless.mp4') },
+        { id: 'green-lense-glare', version: '1', name: 'Background 3', description: 'Green Lens', url: builtInVideoUrl('green-lense-glare.mp4') },
+        { id: 'orange-hexagons', version: '1', name: 'Background 4', description: 'Orange Hexagons', url: builtInVideoUrl('orange-hexagons.mp4') },
+        { id: 'pink-hearts', version: '1', name: 'Background 5', description: 'Pink Hearts', url: builtInVideoUrl('pink-hearts.mp4') },
+        { id: 'purple-fiber', version: '1', name: 'Background 6', description: 'Purple Fiber', url: builtInVideoUrl('purple-fiber.mp4') },
+        { id: 'purple-lense-glare', version: '1', name: 'Background 7', description: 'Purple Lens Glare', url: builtInVideoUrl('purple-lense-glare.mp4') }
     ];
     const media = window.eclyricsVideoLocalMedia.create(), panel = controller.panel;
     let generation = 0, personalId = 0, wasActive = false, returnFocus;
@@ -112,6 +117,12 @@
         setCardBusy(activeSelectionButton, 'selectionBusy', true);
         status(`Loading ${entry.name}…`);
         try {
+            if (isTauri) {
+                if (selection !== generation) return;
+                controller.setBackground({ id: entry.id, version: entry.version, name: entry.name, url: entry.url });
+                status(`${entry.name} selected.`); if (close && dialog.open) dialog.close(); refresh();
+                return;
+            }
             const blob = await media.load(entry);
             await window.eclyricsVideoLocalMedia.probe(blob);
             if (selection !== generation) return;

@@ -9,9 +9,7 @@
     const connectButton = document.getElementById('share-prompt-connect');
     const stage = document.getElementById('bgPrompter');
     const content = document.getElementById('prompter-content');
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const shareToken = params.get('lan') || '';
-    const endpointValue = params.get('endpoint') || '';
+    let shareLink = null;
     let socket = null;
     let animationFrame = 0;
     let renderState = null;
@@ -177,25 +175,32 @@
         return isPrivateIpv4 ? `${url.protocol}//${url.host}` : null;
     }
 
+    function readShareLink() {
+        const params = new URLSearchParams(window.location.hash.slice(1));
+        const token = params.get('lan') || '';
+        if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('This prompt link is invalid.');
+        const endpoint = privateWebSocketEndpoint(params.get('endpoint') || '');
+        if (!endpoint) throw new Error('This prompt link has an invalid helper address. Ask the controller to create a new link.');
+        return { token, endpoint };
+    }
+
     function connect() {
         if (terminal || connecting || (socket && socket.readyState < WebSocket.CLOSING)) return;
-        if (!/^[0-9a-f]{64}$/.test(shareToken)) {
-            setStatus('This prompt link is invalid.');
-            connectButton.hidden = true;
-            return;
-        }
-        const endpoint = privateWebSocketEndpoint(endpointValue);
-        if (!endpoint) {
-            setStatus('This prompt link has an invalid helper address. Ask the controller to create a new link.');
-            connectButton.hidden = true;
-            return;
+        if (!shareLink) {
+            try {
+                shareLink = readShareLink();
+            } catch (error) {
+                setStatus(error.message);
+                connectButton.hidden = true;
+                return;
+            }
         }
 
         connecting = true;
         connectButton.disabled = true;
         connectButton.textContent = 'Connecting…';
         setStatus('Connecting to the controller PC… allow the browser local-network prompt if it appears.');
-        socket = new WebSocket(`${endpoint}/viewer/${encodeURIComponent(shareToken)}/ws`);
+        socket = new WebSocket(`${shareLink.endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
         const connection = socket;
         connection.addEventListener('open', () => {
             if (socket !== connection) return;
@@ -229,6 +234,36 @@
         });
     }
 
+    function onHashChange() {
+        const previous = socket;
+        socket = null;
+        previous?.close();
+        connecting = false;
+        terminal = false;
+        stopAnimation();
+        renderState = null;
+        content.replaceChildren();
+        content.style.removeProperty('fontSize');
+        content.style.removeProperty('width');
+        content.style.removeProperty('letterSpacing');
+        content.style.removeProperty('lineHeight');
+        content.style.top = '0px';
+        stage.classList.remove('lyricsPrompter', 'blackwhite');
+        connectButton.disabled = false;
+        connectButton.textContent = 'Connect to prompt';
+
+        try {
+            shareLink = readShareLink();
+            connectButton.hidden = false;
+            setStatus('The prompt link changed. Click Connect to prompt to receive the current lyrics.');
+        } catch (error) {
+            shareLink = null;
+            connectButton.hidden = true;
+            setStatus(error.message);
+        }
+    }
+
+    window.addEventListener('hashchange', onHashChange);
     connectButton.addEventListener('click', connect);
 
     window.addEventListener('pagehide', () => {

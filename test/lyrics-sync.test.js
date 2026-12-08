@@ -43,7 +43,7 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const videoOutputShareToken = '20261208-video-share-asset-memory';
     const videoShareToken = '20261208-lan-video-share';
     const desktopCacheToken = '20261208-desktop-cache-policy';
-    const previewToken = '20261017-sync-preview-refinement';
+    const videoBackgroundToken = '20261208-tauri-remote-video-assets';
     const videoPositionToken = '20261208-lan-video-share';
     const speedPresetToken = '20261114-number-speed-presets';
     const compactVideoRowToken = '20261017-sync-balanced-preview-rows';
@@ -64,7 +64,7 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
         'the share viewer loads its LAN module with its cache token');
     assert.ok(bootstrap.includes(`js/features/editor/textformatting.js?v=${textFormattingToken}`), 'Text formatting uses its restored lyric token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/index.js?v=${videoBlankAdaptationToken}`), 'Video UI uses the Blank and Adaptation token');
-    assert.ok(bootstrap.includes(`js/features/video-lyrics/backgrounds.js?v=${previewToken}`), 'Video backgrounds retain their preview refinement token');
+    assert.ok(bootstrap.includes(`js/features/video-lyrics/backgrounds.js?v=${videoBackgroundToken}`), 'Video background URL changes use the desktop media cache token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/model.js?v=${videoBlankAdaptationToken}`), 'Video model uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/stage.js?v=${videoPositionToken}`), 'Video output stage uses the position and speed token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/output.js?v=${videoOutputShareToken}`), 'Video output bridge uses the LAN asset memory token');

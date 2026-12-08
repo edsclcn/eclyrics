@@ -29,7 +29,8 @@
     let stage = null;
     let activeFontAssetId = null;
     let activeFontFamily = null;
-    const registeredFonts = new Map();
+    let desiredFontFamily = null;
+    let registeredFonts = new Map();
 
     function isPrivateIpv4(host) {
         const parts = host.split('.').map(Number);
@@ -146,7 +147,8 @@
     }
 
     async function ensureFont(assetId, descriptor) {
-        if (registeredFonts.has(assetId)) return registeredFonts.get(assetId);
+        const registry = registeredFonts;
+        if (registry.has(assetId)) return registry.get(assetId);
         const task = (async () => {
             const response = await fetch(mediaUrl(assetId), { mode: 'cors', cache: 'no-store' });
             if (!response.ok) throw new Error(`The shared custom font could not be loaded (${response.status}).`);
@@ -154,11 +156,11 @@
             if (!blob.size || blob.size > fonts.MAX_BYTES) throw new Error('The shared custom font exceeds the 10 MiB limit.');
             return fonts.register({ ...descriptor, blob });
         })();
-        registeredFonts.set(assetId, task);
+        registry.set(assetId, task);
         try {
             return await task;
         } catch (error) {
-            registeredFonts.delete(assetId);
+            registry.delete(assetId);
             throw error;
         }
     }
@@ -168,6 +170,7 @@
         if (!envelope) return false;
         if (envelope.stale) return true;
         const generation = ++updateGeneration;
+        desiredFontFamily = envelope.font?.family || null;
         if (envelope.fontAssetId) {
             try {
                 await ensureFont(envelope.fontAssetId, envelope.font);
@@ -200,6 +203,34 @@
         return true;
     }
 
+    function resetViewerForNewLink() {
+        ++updateGeneration;
+        const previous = socket;
+        socket = null;
+        previous?.close();
+        stage?.destroy();
+        stage = null;
+        startButton.hidden = true;
+        revision = -1;
+
+        const previousRegistry = registeredFonts;
+        registeredFonts = new Map();
+        const previousActiveFontFamily = activeFontFamily;
+        activeFontAssetId = null;
+        activeFontFamily = null;
+        desiredFontFamily = null;
+        if (previousActiveFontFamily) fonts.release(previousActiveFontFamily);
+        previousRegistry.forEach(pending => {
+            Promise.resolve(pending).then(font => {
+                if (font?.family && font.family !== desiredFontFamily && font.family !== activeFontFamily) {
+                    fonts.release(font.family);
+                }
+            }).catch(() => {});
+        });
+        share = null;
+        window.eclyricsPromptShareMediaOrigin = '';
+    }
+
     function showConnectionFailure(message) {
         if (socket) socket.close();
         socket = null;
@@ -207,6 +238,7 @@
     }
 
     function connect() {
+        if (socket && socket.readyState < WebSocket.CLOSING) return;
         if (!share) {
             try {
                 share = readShareLink();
@@ -216,8 +248,9 @@
                 return;
             }
         }
-        connectButton.disabled = true;
+        if (!stage) createStage();
         setStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
+        connectButton.disabled = true;
         const connection = new WebSocket(`${share.endpoint}/viewer/${share.token}/ws`);
         socket = connection;
         connection.addEventListener('message', event => {
@@ -256,6 +289,19 @@
         });
     }
 
+    function onHashChange() {
+        resetViewerForNewLink();
+        connectButton.textContent = 'Connect';
+        try {
+            share = readShareLink();
+            window.eclyricsPromptShareMediaOrigin = share.mediaOrigin;
+            createStage();
+            setStatus('The Video prompt link changed. Connect to receive the current prompt.');
+        } catch (error) {
+            setStatus(error.message, false);
+        }
+    }
+
     startButton.addEventListener('click', async () => {
         try {
             await stage.play();
@@ -266,6 +312,7 @@
         }
     });
     connectButton.addEventListener('click', connect);
+    window.addEventListener('hashchange', onHashChange);
     window.addEventListener('pagehide', () => {
         ++updateGeneration;
         socket?.close();

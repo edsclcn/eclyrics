@@ -26,11 +26,29 @@ desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.e
 ```
 
 It uploads the helper as a separate 14-day GitHub Actions artifact named
-`ec-lyrics-windows-lan-helper-<run_number>`. The Windows CI build and artifact
-remain unverified, so there is no verified review artifact available from this
-branch. The release workflow attaches the helper to a draft release; a public
-latest-download URL works only after a release containing the asset is
-published.
+`ec-lyrics-windows-lan-helper-<run_number>`. [Review run 1](https://github.com/edsclcn/eclyrics/actions/runs/48015032360)
+completed successfully and produced both the NSIS installer artifact
+`ec-lyrics-windows-review-1` and helper artifact
+`ec-lyrics-windows-lan-helper-1`. Both artifacts expire on 2026-12-22. This
+confirms the Windows build and upload only; Windows 10/11 installation and
+runtime checks remain pending. The release workflow attaches the helper to a
+draft release; the public latest-download URL works only after a release
+containing the asset is published.
+
+The current Firebase Hosting review preview is
+`https://eclyrics--codex-desktop-review-epwbuwzn.web.app` and expires on
+2026-12-22. This preview origin is not in the helper's default allowlist. To
+test sharing from this preview, start the extracted helper from PowerShell
+with the additional exact origin:
+
+```powershell
+.\eclyrics-lan-share-host.exe --allow-origin https://eclyrics--codex-desktop-review-epwbuwzn.web.app
+```
+
+The helper still allows `https://eclyrics.web.app` by default. With no `--bind`
+argument it listens on detected RFC1918 IPv4 interfaces at port `8765` and
+prints its per-process controller credential. The preview is temporary and is
+not the live production site.
 
 To build from source, install Rust and the `x86_64-pc-windows-msvc` target, then
 run from the repository root:
@@ -103,27 +121,41 @@ isolation and firewall rules may block devices that share a subnet.
 The viewer page is served from the website over HTTPS. Its WebSocket and media
 requests use unencrypted `ws://` and `http://` on the private network. Chrome or
 Edge may prompt for Local Network Access permission when the viewer connects.
-That browser permission behavior and Windows Firewall behavior have not been
-validated on Windows. If Windows Firewall asks, allow the helper on the
-**Private** profile only. Do not configure router port forwarding.
+One browser granted that permission once during the fresh-link Text smoke check
+below. Windows Firewall behavior and cross-device use have not been validated
+on Windows. If Windows Firewall asks, allow the helper on the **Private**
+profile only. Do not configure router port forwarding.
 
 ## Verification and deployment status
 
-Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
+Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed). These checks do not replace Windows runtime or two-device browser QA.
-The browser integration and helper are in the feature branch; Firebase
-Hosting has not been deployed. The Windows installer and helper builds remain
-unverified. No Windows 10/11 runtime or two-device browser QA has been
-completed. Do not treat the public release link as live or claim Windows
-sharing works until those checks and a release containing the helper are
-complete.
+The temporary Firebase Hosting preview at
+[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app)
+expires on 2026-12-22 and serves an earlier build from before the viewer
+hash-change fix. Production Hosting remains on the 2026-11-22 release at
+`https://eclyrics.web.app`. A redeploy was attempted, but
+Firebase CLI credentials had expired; `firebase login --reauth` is waiting for
+Google password entry in Brave. The redeploy remains pending. A manual browser
+check through the helper opened a fresh anonymous Text share link, received the
+initial prompt, then received a live state update. Local Network Access was
+approved once, and no Firestore traffic was observed. A manual hash-switch
+check used the old preview code; retest after the fixed viewer code is deployed.
+The successful fresh-link Text flow does not validate Image/Video browser
+sharing, Windows runtime, Windows Firewall, 1080p60 repaint, or cross-device
+Windows QA. The Windows installer and helper builds completed in CI, but no
+Windows 10/11 installation or runtime check has been completed. Do not treat
+the public release link as live; it works only after a release containing the
+helper is published.
 
-The checked-in `firestore.rules` matches `HEAD` and contains no `promptShares`
-rules. Production still has the previously deployed `promptShares` rules; a
-new deployment did not occur because Firebase CLI credentials are expired.
-Reauthenticate with `firebase login --reauth` before deploying rules. This LAN
-sharing flow does not use Firestore session data. Emulator-only Firebase
-wiring has been removed; the website uses its existing Firebase project
-configuration for account and lyric behavior.
+The checked-in `firestore.rules` has no `promptShares` match and was deployed
+successfully to `eclyrics-e8d68` on 2026-12-08 with
+`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
+The latest Firebase CLI deployment attempt reported expired credentials;
+reauthentication is pending. The rules successfully deployed on 2026-12-08
+remain unchanged. The LAN sharing flow does not read or write Firestore session
+data, so the rules deploy does not carry live prompt traffic. Emulator-only
+Firebase wiring has been removed; the website uses its existing Firebase
+project configuration for account and lyric behavior.

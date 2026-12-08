@@ -13,11 +13,19 @@ viewers do not sign in. The Tauri desktop app removes the share controls. The
 controller PC must run the separate Windows helper process while the link is
 active.
 
-The feature is implemented in the current branch, but it has not been deployed
-to Firebase Hosting. The Windows helper build, Windows 10/11 runtime, browser
-Local Network Access prompts, Windows Firewall behavior, and two-device browser
-flow remain unverified. See **Verification status** for local check results and
-the completed code-level checks.
+The feature is implemented in the current branch. A temporary Firebase Hosting
+review preview is available at
+[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app),
+active through 2026-12-22. Production Hosting remains on the 2026-11-22 release
+at `https://eclyrics.web.app`. The preview currently serves the earlier build
+from before the viewer hash-change fix. A redeploy was attempted, but Firebase
+CLI credentials expired; `firebase login --reauth` is waiting for Google
+password entry in Brave. The preview redeploy is pending. A manual fresh-link
+Text smoke check through the LAN helper passed with one-time Local Network
+Access approval; it does not validate the fixed hash-change behavior, Windows
+runtime, Windows Firewall, or cross-device Windows use. Image/Video browser
+sharing remains unverified. See **Verification status** for local checks and
+remaining runtime tests.
 
 ## How a share works
 
@@ -74,6 +82,23 @@ when the prompt changes. Custom video assets are limited to 64 MiB and custom
 fonts to 10 MiB. Supported video MIME types include MP4, Ogg, QuickTime, and
 WebM; the browser may still be unable to decode a particular file.
 
+The built-in ID/version and URL mappings must stay aligned in
+`public/js/features/video-lyrics/backgrounds.js`,
+`public/js/features/video-lyrics/output.js`,
+`public/js/features/prompt-sharing/video-viewer.js`, and the desktop stage
+allowlist in `public/js/features/video-lyrics/stage.js`. Current IDs use the
+`id:version` identity: `white-stars:2` maps to
+`assets/videos/white-stars.mp4?v=2`; the other six backgrounds are version `1`
+and currently use their `.mp4` paths without a query. The desktop stage accepts
+only its exact allowlisted path and query.
+
+The query version distinguishes a cache URL but does not preserve old bytes:
+Firebase Hosting serves the current object stored at the path regardless of
+the query string. When replacing a built-in video's bytes, publish a new
+versioned filename/path and update all four mappings together. Retain older
+versioned files while released desktop builds or active browser shares may
+still reference them, and publish a new asset before code that selects it.
+
 ## Network and transport
 
 With no arguments, the helper listens on detected RFC1918 IPv4 interfaces at
@@ -118,13 +143,16 @@ Firebase for the lyric library and account permissions. Emulator-only Firebase
 wiring has been removed; the website is back on its existing Firebase project
 configuration.
 
-The checked-in `firestore.rules` matches `HEAD` and contains no `promptShares`
-rules. Production still has the `promptShares` rules deployed to project
-`eclyrics-e8d68` on 2026-12-08 during an earlier design. The latest rules
-deployment attempt failed before any change because the Firebase CLI
-credentials are expired; reauthenticate with `firebase login --reauth` before
-deploying. Those production rules are not used by the LAN implementation. No
-Firebase Hosting or Auth deployment has been made for the current branch.
+The checked-in `firestore.rules` has no `promptShares` match and was deployed
+successfully to `eclyrics-e8d68` on 2026-12-08 with
+`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
+The latest Firebase CLI deployment attempt reported expired credentials;
+reauthentication is pending. The Firestore rules deployed successfully on
+2026-12-08 remain unchanged. The LAN implementation does not read or write
+Firestore session data. The temporary Hosting preview expires on 2026-12-22
+and still serves the earlier pre-hashchange build; production Hosting remains
+on the 2026-11-22 release. No Firebase Auth deployment was made for this
+branch.
 
 ## Helper distribution
 
@@ -162,15 +190,19 @@ for manual startup, build, and firewall steps.
 
 ## Verification status
 
-Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
+Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). The Windows CI installer and helper builds completed and their
-artifacts were uploaded. No Windows 10/11 install/runtime check or two-device
-browser QA is available. In particular,
-verify controller connect/create/update/revoke, two concurrent viewers and
-third-viewer rejection, Image changes, Video seeking/rate changes, custom
-media/fonts, disconnect behavior, browser local-network permission, and
-absence of Firebase/persistent storage in the viewer path. No emulator is
-needed to validate this LAN transport because it does not use Firestore session
-documents.
+passed). A manual browser check using the LAN helper opened a fresh anonymous
+Text share link, received the current prompt and a subsequent live state update,
+and granted Local Network Access once; no Firestore traffic was observed for
+the share. The manual hash-switch result came from an older preview deployment
+and needs to be repeated after the fixed viewer code is redeployed. The current
+preview redeploy is pending Firebase CLI reauthentication. These checks do not
+validate Windows 10/11 runtime, cross-device Windows use, Image/Video browser
+sharing, desktop Google sign-in/admin permissions, updater behavior, or covered
+1080p60 repaint. Verify controller reconnect/revoke, viewer limits, Image
+changes, Video seeking/rate changes, custom media/fonts, disconnect behavior,
+and browser local-network permission on supported Windows devices. No emulator
+is needed to validate this LAN transport because it does not use Firestore
+session documents.

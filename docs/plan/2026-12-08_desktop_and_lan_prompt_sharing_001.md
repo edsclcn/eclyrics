@@ -3,8 +3,10 @@
 ## Scope and decisions
 
 Repository: `eclyrics`, branch `codex/desktop-app-migration`, based on
-`976fb8f` (`origin/main`). The implementation is committed as `488ee83` and
-pushed to GitHub. It has not been deployed to Firebase Hosting or released.
+`976fb8f` (`origin/main`). The initial implementation is committed as `488ee83`
+and pushed to GitHub. A temporary Firebase Hosting preview is active through
+2026-12-22 but still serves the pre-hashchange build; production Hosting
+remains on the 2026-11-22 release. No desktop release has been published.
 
 - The desktop app uses Tauri 2 to load the existing `public/` UI and preserve
   existing Firebase account, lyrics, and admin behavior. Windows 10/11 x64 is
@@ -42,7 +44,37 @@ browser sharing controls.
 The desktop lyric library skips its existing browser cache when running under
 Tauri. Website lyric cache behavior remains unchanged; Firebase continues to
 provide lyrics and accounts. The optional update UI is wired to Tauri's updater,
-but no updater signing keys or published update have been configured.
+but no signed update has been built or published. Updater signing is now
+configured: the local private key is stored with mode `0600` at
+`~/.tauri/eclyrics-desktop-updater.key`, and the GitHub updater public-key
+variable and private-key secret are set. The desktop OAuth client ID remains
+absent from the local environment and the GitHub repository variable is not
+configured.
+
+The Tauri asset build stages `public/` into the ignored
+`desktop/desktop-frontend/` directory and omits only the seven built-in MP4
+backgrounds. The desktop resolves those exact allowlisted assets from
+`https://eclyrics.web.app/assets/videos/`; it does not use the built-in video
+Blob/IndexedDB save path. Built-in backgrounds need network access, and load
+errors ask the user to check the connection and choose the background again.
+Browser URLs and video caching remain unchanged; custom video and font handling
+remains session-only. The stage is 18.77 MiB and the rebuilt macOS `.app` is
+18.09 MiB, down from 82.67 MiB. All seven production asset URLs returned HTTP
+200 on 2026-12-08, which verifies file availability but not video playback.
+
+#### Built-in video URL retention and versioning
+
+The built-in background catalogue, desktop output map, browser-share map, and
+Tauri stage allowlist must agree on each stable ID/version and exact URL. For
+example, `white-stars:2` resolves to
+`https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2`; the other six
+built-ins are version `1` and currently use their `.mp4` paths without a query
+parameter. A query version differentiates the URL for caching, but Firebase
+Hosting still serves the single object stored at that path; it does not retain
+historical bytes by query string. When replacing a built-in video, publish a
+new versioned filename/path, update all mappings and the Tauri allowlist, and
+retain old versioned files while released desktop builds or active browser
+shares may still reference them. Publish the asset before code that selects it.
 
 ### Covered-window behavior
 
@@ -109,21 +141,26 @@ profile and do not configure router port forwarding.
 
 | Area | Branch implementation | Verification still required |
 | --- | --- | --- |
-| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. A macOS `.app` bundle built successfully at 82.67 MiB. The Windows installer and helper built and uploaded successfully in CI. | GUI/runtime, parity, output open/close/reopen; Windows installation and runtime. |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. The staged frontend is 18.77 MiB and the macOS `.app` is 18.09 MiB after excluding the seven built-in MP4s. CI run 1 built the earlier Windows installer and helper. | GUI/runtime, parity, output open/close/reopen; a new Windows build with this packaging change, its installer size, and Windows installation/runtime. |
+| Desktop built-in video assets | Tauri uses allowlisted HTTPS assets; browser video paths and cache are unchanged. Custom media/font handling remains session-only. | Test Tauri playback/seeking and connection-error retry on macOS and Windows. HTTP HEAD for all seven production URLs returned 200; this does not verify WebView playback. |
 | Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
 | Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
-| Text browser sharing | LAN helper and Text controller/viewer are implemented. | Windows firewall/LNA and two-device run for create/update/reconnect/revoke and viewer limits. |
+| Text browser sharing | A manual browser smoke check through the LAN helper opened a fresh anonymous share URL and received initial and subsequent live Text state. Local Network Access was granted once; no Firestore traffic was observed. | After preview redeploy, retest manual hash switching against the fixed viewer code; Windows 10/11 runtime, Windows Firewall, cross-device use, reconnect/revoke, and viewer limits. The current preview still serves an older build. |
 | Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
 | Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
 | Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
 
-Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
-`node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
+The initial implementation baseline passed `npm test` (195 passed, 0 failed,
+0 skipped) and `node scripts/check-javascript.js` (61 files passed). Latest
+local checks passed `npm test` (210 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (97 files passed), `cargo fmt --check`,
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
-passed). The macOS `.app` build succeeded at 82.67 MiB, but its GUI/runtime has
-not been validated. The Windows CI installer and helper builds succeeded and
-their artifacts were uploaded; Windows installation and runtime remain
-unverified.
+passed); this run includes the asset-staging and empty-fragment transition test
+cases. The macOS `.app` rebuild succeeded at 18.09 MiB, but GUI and video
+playback behavior have not been validated. CI run 1 built and uploaded the
+earlier Windows installer and helper, before asset staging changed. A new
+Windows build with the staged assets and its installer size are pending.
+Windows installation and runtime remain unverified.
 
 ## Build, release, and deployment state
 
@@ -134,23 +171,39 @@ completed successfully and uploaded both artifacts, which expire on
 2026-12-22 UTC. The run verifies compilation and upload, not installation or
 runtime. It does not deploy Hosting, deploy Firestore rules, or publish a
 release. The desktop OAuth client ID is optional for compilation but required
-to test sign-in.
+to test sign-in. It is absent from the local environment and the GitHub
+repository variable is not configured. The GitHub updater public-key variable
+and private-key secret are configured, but no signed release/update has been
+built or published.
 
 `.github/workflows/desktop-release.yml` runs from `main`, requires the Google
 desktop OAuth client ID and Tauri updater signing settings, builds the signed
-Windows installer, attaches the helper, and creates a draft release. No updater
-key is configured in the repository and no public desktop release has been
-created. The public helper URL only works after a release that includes the
-helper is published.
+Windows installer, attaches the helper, and creates a draft release. Updater
+signing is configured, but the required Google Desktop OAuth client ID is not
+configured locally or in GitHub. No signed desktop release/update has been
+built or published. The public helper URL only works after a release that
+includes the helper is published.
 
-Firebase Hosting has not been deployed for the current branch; the website
-viewer pages and controller code are not live from this work. The checked-in
-`firestore.rules` matches `HEAD` and contains no `promptShares` rules.
-Production still has the previously deployed `promptShares` rules in project
-`eclyrics-e8d68`; the latest rules deployment attempt failed before any change
-because Firebase CLI credentials are expired. Reauthenticate with
-`firebase login --reauth` before deploying rules. The LAN implementation does
-not use Firestore session data. No Firebase Auth deployment has been made. The
+The temporary Firebase Hosting preview at
+[`https://eclyrics--codex-desktop-review-epwbuwzn.web.app`](https://eclyrics--codex-desktop-review-epwbuwzn.web.app)
+expires on 2026-12-22 and still serves the earlier build from before the viewer
+hash-change fix. A preview redeploy was attempted, but Firebase CLI
+credentials had expired; `firebase login --reauth` is waiting for Google
+password entry in Brave, so the redeploy is pending. Production Hosting remains
+on the 2026-11-22 release. A manual fresh-link Text share and live state update
+passed through the LAN helper after one-time Local Network Access approval; no
+Firestore traffic was observed. The manual hash-switch check used the old
+preview code and needs a retest after the fixed viewer code is deployed. This
+does not validate Windows runtime or cross-device Windows use. CI run 1's
+Windows installer predates the desktop asset-staging change; its updated build
+and size are pending. The checked-in
+`firestore.rules` has no `promptShares` match and was deployed successfully to
+`eclyrics-e8d68` on 2026-12-08 using
+`firebase deploy --only firestore:rules --project eclyrics-e8d68 --non-interactive`.
+The latest Firebase CLI deployment attempt reported expired credentials;
+reauthentication is pending. The Firestore rules successfully deployed on
+2026-12-08 remain unchanged. The LAN implementation does not use Firestore
+session data. No Firebase Auth deployment has been made. The
 earlier Auth configuration attempt stopped at `TOS_REQUIRED` before changing
 Auth. The LAN path does not require a Firestore emulator; an emulator cannot
 replace a real two-device LAN/browser test. Emulator-only Firebase wiring has
@@ -158,8 +211,10 @@ been removed, restoring the website's existing Firebase project configuration.
 
 ## Execution checklist
 
-1. Completed: `npm test` passed with 195 passed, 0 failed, and 0 skipped. The
-   JavaScript scanner passed for 61 files. `cargo fmt --check` and
+1. Completed: initial baseline `npm test` passed with 195 passed, 0 failed, and
+   0 skipped; the JavaScript scanner passed for 61 files. The latest run passed
+   `npm test` with 210 passed, 0 failed, and 0 skipped, and the JavaScript
+   scanner passed for 97 files. `cargo fmt --check` and
    `cargo check --locked --offline` passed; `cargo test --locked --offline`
    passed 17/17.
 2. Completed: the implementation review was incorporated here; refresh this
@@ -168,9 +223,10 @@ been removed, restoring the website's existing Firebase project configuration.
    installer and helper in [Actions run 1](https://github.com/edsclcn/eclyrics/actions/runs/48015032360).
 4. Run Windows 10/11 desktop checks for Google sign-in, admin permissions,
    output parity, covered/minimized behavior, and resource use. Measure 1080p60.
-5. Run browser sharing on two devices on the intended LAN. Verify create,
-   immediate state, reconnect, revoke/stop, viewer limit, image/video changes,
-   custom media/fonts, and browser local-network permission.
+5. Retest hash switching against the fixed viewer code. Then run browser
+   sharing on two devices on the intended LAN. Verify create, immediate state,
+   reconnect, revoke/stop, viewer limit, image/video changes, custom
+   media/fonts, and browser local-network permission.
 6. Deploy Firebase Hosting when the website feature is ready for users. Do not
    publish the signed desktop release until Windows install/update testing and
    signing configuration are complete.

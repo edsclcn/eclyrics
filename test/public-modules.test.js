@@ -1248,13 +1248,13 @@ test('Video Lyrics background picker places seven presets and upload card in one
     const css = fs.readFileSync(path.join(repoRoot, 'public/assets/css/video-lyrics.css'), 'utf8');
 
     const expectedEntries = [
-        ["id: 'white-stars'", "name: 'Background 1'", "description: 'White Stars'", "url: 'assets/videos/white-stars.mp4?v=2'"],
-        ["id: 'blue-weightless'", "name: 'Background 2'", "description: 'Blue Weightless'", "url: 'assets/videos/blue-weightless.mp4'"],
-        ["id: 'green-lense-glare'", "name: 'Background 3'", "description: 'Green Lens'", "url: 'assets/videos/green-lense-glare.mp4'"],
-        ["id: 'orange-hexagons'", "name: 'Background 4'", "description: 'Orange Hexagons'", "url: 'assets/videos/orange-hexagons.mp4'"],
-        ["id: 'pink-hearts'", "name: 'Background 5'", "description: 'Pink Hearts'", "url: 'assets/videos/pink-hearts.mp4'"],
-        ["id: 'purple-fiber'", "name: 'Background 6'", "description: 'Purple Fiber'", "url: 'assets/videos/purple-fiber.mp4'"],
-        ["id: 'purple-lense-glare'", "name: 'Background 7'", "description: 'Purple Lens Glare'", "url: 'assets/videos/purple-lense-glare.mp4'"],
+        ["id: 'white-stars'", "name: 'Background 1'", "description: 'White Stars'"],
+        ["id: 'blue-weightless'", "name: 'Background 2'", "description: 'Blue Weightless'"],
+        ["id: 'green-lense-glare'", "name: 'Background 3'", "description: 'Green Lens'"],
+        ["id: 'orange-hexagons'", "name: 'Background 4'", "description: 'Orange Hexagons'"],
+        ["id: 'pink-hearts'", "name: 'Background 5'", "description: 'Pink Hearts'"],
+        ["id: 'purple-fiber'", "name: 'Background 6'", "description: 'Purple Fiber'"],
+        ["id: 'purple-lense-glare'", "name: 'Background 7'", "description: 'Purple Lens Glare'"],
     ];
     let previousIndex = -1;
     for (const fields of expectedEntries) {

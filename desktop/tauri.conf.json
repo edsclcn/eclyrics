@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run build:desktop-assets",
     "beforeBuildCommand": "npm run build:desktop-assets",
-    "frontendDist": "../public"
+    "frontendDist": "desktop-frontend"
   },
   "app": {
     "withGlobalTauri": true,
