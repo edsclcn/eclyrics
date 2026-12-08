@@ -99,21 +99,10 @@
                                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                                 </button>
                             </header>
-                            <p class="lineup-dialog__lede">Anyone with the link can view the current image prompt without signing in. The link stays active until you revoke it or stop the helper. Up to two viewers can connect.</p>
-                            <p class="lineup-dialog__lede">For this branch review, open the latest successful Windows review workflow run, download its <code>ec-lyrics-windows-lan-helper-*</code> artifact, and extract it. The helper is not attached to a public release yet.</p>
-                            <p class="lineup-dialog__lede"><a href="https://github.com/edsclcn/eclyrics/actions/workflows/desktop-review.yml" target="_blank" rel="noopener noreferrer">Open Windows review workflow artifacts</a></p>
-                            <p class="lineup-dialog__lede">Run <code>eclyrics-lan-share-host.exe</code> from the extracted folder, allow it through Windows Firewall on the Private network, then use a listed address and its one-time credential. The helper and viewers must be on the same local subnet.</p>
-                            <label class="admin-form-field" for="image-prompt-share-address">Helper private address
-                                <input type="text" id="image-prompt-share-address" inputmode="url" placeholder="192.168.1.50:8765" autocomplete="off">
-                            </label>
-                            <label class="admin-form-field" for="image-prompt-share-credential">One-time helper credential
-                                <input type="password" id="image-prompt-share-credential" maxlength="64" placeholder="Copy it from the helper’s startup window" autocomplete="off" spellcheck="false">
-                            </label>
+                            <p class="lineup-dialog__lede">Share the current Image prompt with up to two people. They can open the link in a browser without signing in.</p>
+                            <p class="lineup-dialog__lede">Connect both devices to the same Wi-Fi. Keep this tab open until you finish sharing.</p>
                             <div class="lineup-dialog__actions">
-                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-connect">
-                                    <i class="fa-solid fa-plug" aria-hidden="true"></i><span>Connect to helper</span>
-                                </button>
-                                <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-prompt-share-create" hidden>
+                                <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-prompt-share-create" disabled>
                                     <i class="fa-solid fa-link" aria-hidden="true"></i><span>Create link</span>
                                 </button>
                                 <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-copy" hidden>

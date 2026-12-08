@@ -275,8 +275,8 @@ test('shortcut help describes presets, Numpad remains a nudge, and changed entry
     assert.match(read('public/js/features/editor/workspace-tour.js'), /1–9: 1\.5–5\.5 by 0\.5; 0: 6\.0; playback state unchanged/);
 
     const token = '20261114-number-speed-presets';
-    const appBootstrapToken = '20261208-lna-connection-watchdog';
-    const imageShareToken = '20261208-lan-image-share';
+    const appBootstrapToken = '20261209-browser-share';
+    const imageShareToken = '20261209-browser-share';
     assert.match(read('public/index.html'), new RegExp(`js/core/app-bootstrap\\.js\\?v=${appBootstrapToken}`));
     assert.match(read('public/prompter.html'), new RegExp(`js/features/prompter/prompter-shortcuts\\.js\\?v=${token}`));
     assert.match(read('public/prompter.html'), new RegExp(`js/features/prompter/prompter\\.js\\?v=${token}`));

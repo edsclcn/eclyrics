@@ -84,12 +84,13 @@ class TestElement {
     scrollTo() {}
 }
 
-function makeEnvironment({ fixedTime = null } = {}) {
+function makeEnvironment({ fixedTime = null, fetchImpl } = {}) {
     const elements = new Map();
     const documentListeners = new Map();
     const windowListeners = new Map();
     const timeouts = new Map();
     const intervals = new Map();
+    const fetchCalls = [];
     let timerId = 0;
     let objectUrlId = 0;
     let clock = fixedTime ?? 10_000;
@@ -175,6 +176,20 @@ function makeEnvironment({ fixedTime = null } = {}) {
         Date: fixedTime === null ? Date : { now: () => clock },
         location: window.location,
         navigator: { clipboard: { writeText: async () => {} } },
+        fetch: async (...args) => {
+            fetchCalls.push(args);
+            return fetchImpl ? fetchImpl(...args) : {
+                ok: true,
+                status: 200,
+                async json() {
+                    return {
+                        endpoints: ['ws://192.168.1.50:8765'],
+                        ticket: 'a'.repeat(64),
+                        expiresInMs: 60_000,
+                    };
+                },
+            };
+        },
         performance: { now: () => clock },
         requestAnimationFrame: () => ++timerId,
         cancelAnimationFrame() {},
@@ -186,11 +201,11 @@ function makeEnvironment({ fixedTime = null } = {}) {
         console,
     };
     context.globalThis = context;
-    return { context, document, window, elements, timers, getElement };
+    return { context, document, window, elements, timers, fetchCalls, getElement };
 }
 
-function makeSharingApi({ uploadAsset } = {}) {
-    const state = { connected: false, signedIn: true, shareToken: '', activeKind: 'text', wsEndpoint: '' };
+function makeSharingApi({ uploadAsset, connectToShareService } = {}) {
+    const state = { connected: false, signedIn: true, shareToken: '', activeKind: null, wsEndpoint: '' };
     const uploads = [];
     const published = [];
     const connections = [];
@@ -198,17 +213,23 @@ function makeSharingApi({ uploadAsset } = {}) {
     let nextShareIndex = 0;
     let nextAssetIndex = 0;
     const api = {
-        async connectAndWait(address, credential) {
-            connections.push({ address, credential });
-            state.connected = true;
-            state.wsEndpoint = `ws://${address}`;
+        async connectToShareService() {
+            connections.push({});
+            if (connectToShareService) {
+                await connectToShareService({ state, attempt: connections.length });
+            } else {
+                state.connected = true;
+                state.wsEndpoint = 'ws://192.168.1.50:8765';
+            }
             return { ...state };
         },
         getShareState() { return { ...state }; },
-        async ensureShare() {
+        async ensureShare(kind) {
             if (state.shareToken) return state.shareToken;
             state.shareToken = String.fromCharCode('a'.charCodeAt(0) + nextShareIndex++).repeat(64);
-            state.activeKind = 'text';
+            state.activeKind = kind;
+            state.connected = true;
+            state.ready = false;
             return state.shareToken;
         },
         async uploadAsset(blob, role, mimeType) {
@@ -221,6 +242,7 @@ function makeSharingApi({ uploadAsset } = {}) {
         publishState(current) {
             published.push(current);
             state.activeKind = current.kind;
+            state.ready = true;
             state.lastState = current;
             return true;
         },
@@ -228,10 +250,20 @@ function makeSharingApi({ uploadAsset } = {}) {
         revoke() {
             if (state.shareToken) revokedTokens.push(state.shareToken);
             state.shareToken = '';
-            state.activeKind = 'text';
+            state.connected = false;
+            state.ready = false;
+            state.activeKind = null;
         },
     };
-    return { api, state, uploads, published, connections, revokedTokens };
+    return {
+        api,
+        state,
+        uploads,
+        published,
+        connections,
+        revokedTokens,
+        disconnect() { state.connected = false; },
+    };
 }
 
 function loadImageController(sharing) {
@@ -343,7 +375,7 @@ function installPromptSharingSession(env) {
     env.context.WebSocket = MockWebSocket;
     env.context.navigator.permissions = {
         async query(descriptor) {
-            assert.equal(descriptor.name, 'local-network');
+            assert.ok(['local-network', 'loopback-network'].includes(descriptor.name));
             return { state: 'granted' };
         },
     };
@@ -361,7 +393,7 @@ function installPromptSharingSession(env) {
     return { sockets, diagnosisCalls };
 }
 
-function loadControllerWithSession(kind) {
+async function loadControllerWithSession(kind) {
     const env = makeEnvironment({ fixedTime: 10_000 });
     const { sockets, diagnosisCalls } = installPromptSharingSession(env);
 
@@ -399,9 +431,12 @@ function loadControllerWithSession(kind) {
     env.document.dispatch('eclyrics-auth-changed', {
         detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
     });
+    if (kind === 'image') {
+        const input = findElements(env.getElement('image-lyrics-blocks'), element => element.tagName === 'INPUT' && element.type === 'file')[0];
+        input.onchange({ target: { files: [namedBlob('image', 'image/png', 'image.png')], value: '' } });
+    }
     env.getElement(`${kind}-lyrics-share`).click();
-    env.getElement(`${kind}-prompt-share-address`).value = '192.168.1.50:8765';
-    env.getElement(`${kind}-prompt-share-credential`).value = 'f'.repeat(64);
+    await flushAsync();
     return { env, sockets, diagnosisCalls };
 }
 
@@ -410,7 +445,6 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
     const env = loadImageController(sharing);
     const shareButton = env.getElement('image-lyrics-share');
     const shareDialog = env.getElement('image-prompt-share-dialog');
-    const connect = env.getElement('image-prompt-share-connect');
     const create = env.getElement('image-prompt-share-create');
     const link = env.getElement('image-prompt-share-link');
     const revoke = env.getElement('image-prompt-share-revoke');
@@ -424,12 +458,9 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
 
     shareButton.click();
     assert.equal(shareDialog.hidden, false);
-    env.getElement('image-prompt-share-address').value = '192.168.1.50:8765';
-    env.getElement('image-prompt-share-credential').value = 'c'.repeat(64);
-    connect.click();
     await flushAsync();
-    assert.equal(sharing.state.connected, true);
-    assert.deepEqual(sharing.connections, [{ address: '192.168.1.50:8765', credential: 'c'.repeat(64) }]);
+    assert.equal(sharing.state.connected, false);
+    assert.deepEqual(sharing.connections, [], 'opening Share does not create a room');
     assert.equal(create.disabled, false);
 
     create.click();
@@ -470,7 +501,7 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
 
     revoke.click();
     assert.deepEqual(sharing.revokedTokens, ['a'.repeat(64)]);
-    env.timers.runTimeouts();
+    env.document.dispatch('eclyrics-prompt-share-changed', { detail: { kind: 'image', message: 'Share link revoked.' } });
     assert.equal(sharing.state.shareToken, '');
     assert.equal(link.hidden, true);
     assert.match(env.getElement('image-prompt-share-status').textContent, /revoked/i);
@@ -503,16 +534,12 @@ test('Video controller uploads media and font, publishes playback updates, and c
     const env = loadVideoController(sharing, model, playback, { fonts: font });
     const shareButton = env.getElement('video-lyrics-share');
     const create = env.getElement('video-prompt-share-create');
-    const connect = env.getElement('video-prompt-share-connect');
     const revoke = env.getElement('video-prompt-share-revoke');
     const link = env.getElement('video-prompt-share-link');
 
     shareButton.click();
-    env.getElement('video-prompt-share-address').value = '192.168.1.50:8765';
-    env.getElement('video-prompt-share-credential').value = 'd'.repeat(64);
-    connect.click();
     await flushAsync();
-    assert.equal(sharing.state.connected, true);
+    assert.equal(sharing.state.connected, false);
     assert.equal(create.disabled, false);
 
     create.click();
@@ -560,7 +587,7 @@ test('Video controller uploads media and font, publishes playback updates, and c
 
     revoke.click();
     assert.deepEqual(sharing.revokedTokens, ['a'.repeat(64)]);
-    env.timers.runTimeouts(150);
+    env.document.dispatch('eclyrics-prompt-share-changed', { detail: { kind: 'video', message: 'Share link revoked.' } });
     assert.equal(sharing.state.shareToken, '');
     assert.equal(link.hidden, true);
     assert.match(env.getElement('video-prompt-share-status').textContent, /revoked/i);
@@ -590,9 +617,6 @@ test('Video controller discards a stale upload and publishes only the latest med
     const playback = { currentTime: 1, playing: false };
     const env = loadVideoController(sharing, model, playback);
     env.getElement('video-lyrics-share').click();
-    env.getElement('video-prompt-share-address').value = '192.168.1.50:8765';
-    env.getElement('video-prompt-share-credential').value = 'e'.repeat(64);
-    env.getElement('video-prompt-share-connect').click();
     await flushAsync();
     env.getElement('video-prompt-share-create').click();
     await flushAsync();
@@ -614,58 +638,4 @@ test('Video controller discards a stale upload and publishes only the latest med
     assert.equal(sharing.published.at(-1).background.name, 'new.mp4');
     assert.equal(sharing.published.some(state => state.mediaAssetId === 'a'.repeat(64)), false,
         'the stale upload address is never published to viewers');
-});
-
-test('Image and Video controllers surface the opened-before-auth credential diagnosis', async () => {
-    const expectedMessage = 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
-
-    for (const kind of ['image', 'video']) {
-        const { env, sockets, diagnosisCalls } = loadControllerWithSession(kind);
-        const connect = env.getElement(`${kind}-prompt-share-connect`);
-        assert.equal(connect.disabled, false, `${kind} Connect is available to the signed-in controller`);
-
-        connect.click();
-        assert.equal(sockets.length, 1, `${kind} creates its WebSocket synchronously from Connect`);
-        sockets[0].open();
-        assert.deepEqual(sockets[0].sent[0], { type: 'authenticate', credential: 'f'.repeat(64) });
-        sockets[0].close();
-        await flushAsync();
-
-        assert.equal(
-            env.getElement(`${kind}-prompt-share-status`).textContent,
-            expectedMessage,
-            `${kind} displays the credential diagnosis when the helper closes before authentication`,
-        );
-        assert.deepEqual(diagnosisCalls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
-            { phase: 'opened', context: 'controller', reason: 'connection' },
-        ]);
-    }
-});
-
-test('Image and Video connectAndWait diagnose no-open and no-auth watchdog timeouts', async () => {
-    for (const kind of ['image', 'video']) {
-        for (const phase of ['connecting', 'opened']) {
-            const { env, sockets, diagnosisCalls } = loadControllerWithSession(kind);
-            const connect = env.getElement(`${kind}-prompt-share-connect`);
-            connect.click();
-            assert.equal(sockets.length, 1, `${kind} creates a WebSocket through connectAndWait`);
-            if (phase === 'opened') sockets[0].open();
-
-            const watchdog = [...env.timers.timeouts.values()].find(timer => timer.delay === 15_000);
-            assert.ok(watchdog, `${kind} has the controller watchdog for ${phase}`);
-            env.timers.runTimeouts(15_000);
-            await flushAsync();
-
-            assert.equal(sockets[0].closed, true, `${kind} closes the timed-out connection`);
-            assert.deepEqual(diagnosisCalls.map(({ phase: failurePhase, context, reason }) => ({
-                phase: failurePhase,
-                context,
-                reason,
-            })), [{ phase, context: 'controller', reason: 'timeout' }]);
-            const status = env.getElement(`${kind}-prompt-share-status`).textContent;
-            assert.match(status, /before the timeout/i);
-            assert.match(status, phase === 'opened' ? /not authenticated/i : /did not open/i);
-            assert.equal(connect.disabled, false, `${kind} re-enables Connect for retry`);
-        }
-    }
 });

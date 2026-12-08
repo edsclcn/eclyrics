@@ -18,8 +18,9 @@ function loadDiagnostics(permissions, timers = { setTimeout, clearTimeout }) {
     return window.eclyricsLocalNetworkAccess;
 }
 
-test('LNA diagnostics query only the supported local-network permission states', async () => {
-    for (const state of ['granted', 'denied', 'prompt']) {
+test('network permission checks use separate loopback and Wi-Fi permission names', async () => {
+    for (const [target, expectedName] of [['local', 'local-network'], ['loopback', 'loopback-network']]) {
+      for (const state of ['granted', 'denied', 'prompt']) {
         const queries = [];
         const diagnostics = loadDiagnostics({
             async query(descriptor) {
@@ -28,11 +29,12 @@ test('LNA diagnostics query only the supported local-network permission states',
             },
         });
 
-        assert.equal(await diagnostics.queryPermissionState(), state);
+        assert.equal(await diagnostics.queryPermissionState(target), state);
         assert.equal(queries.length, 1);
-        assert.equal(queries[0].name, 'local-network');
+        assert.equal(queries[0].name, expectedName);
         assert.deepEqual(Object.keys(queries[0]), ['name']);
         assert.notEqual(queries[0].name, 'local-network-access');
+      }
     }
 });
 
@@ -43,51 +45,52 @@ test('unsupported, unrecognized, and rejected permission queries safely return u
     assert.equal(await loadDiagnostics({ query: async () => { throw new Error('unsupported descriptor'); } }).queryPermissionState(), 'unknown');
 });
 
-test('denied LNA guidance explains how to allow access and retry', async () => {
+test('denied Wi-Fi permission gives plain settings guidance', async () => {
     const diagnostics = loadDiagnostics({ query: async () => ({ state: 'denied' }) });
-    const message = await diagnostics.describeConnectionFailure({ phase: 'before-open', context: 'viewer' });
+    const message = diagnostics.deniedMessage('local');
 
-    assert.match(message, /local-network access is blocked/i);
-    assert.match(message, /Site settings/i);
-    assert.match(message, /Local network or Local network access to Allow/i);
-    assert.match(message, /reload, then reconnect/i);
+    assert.match(message, /blocked EC Lyrics from connecting to devices on this Wi-Fi network/i);
+    assert.match(message, /site settings from the address bar, allow access, then try again/i);
+    assert.doesNotMatch(message, /credential|subnet|private IP|helper address/i);
 });
 
-test('granted, prompt, and unknown LNA failures provide distinct next steps', async () => {
-    const granted = await loadDiagnostics({ query: async () => ({ state: 'granted' }) })
-        .describeConnectionFailure({ phase: 'before-open', context: 'viewer' });
-    const prompt = await loadDiagnostics({ query: async () => ({ state: 'prompt' }) })
-        .describeConnectionFailure({ phase: 'before-open', context: 'viewer' });
-    const unknown = await loadDiagnostics(undefined)
-        .describeConnectionFailure({ phase: 'before-open', context: 'viewer' });
+test('bootstrap failure identifies a blocked loopback prompt or an unavailable helper', async () => {
+    const denied = loadDiagnostics({ query: async descriptor => ({ state: descriptor.name === 'loopback-network' ? 'denied' : 'granted' }) });
+    const prompt = loadDiagnostics({ query: async () => ({ state: 'prompt' }) });
+    const unknown = loadDiagnostics(undefined);
 
-    assert.match(granted, /access is allowed/i);
-    assert.match(granted, /helper is running.*address and port.*same network.*firewall/i);
-    assert.match(prompt, /has not recorded a local-network permission decision/i);
-    assert.match(prompt, /if no prompt appeared.*Site settings/i);
-    assert.match(unknown, /could not report the local-network permission state/i);
-    assert.match(unknown, /allow it and retry/i);
-    assert.notEqual(granted, unknown);
+    const deniedMessage = await denied.describeBootstrapFailure();
+    const promptMessage = await prompt.describeBootstrapFailure();
+    const unknownMessage = await unknown.describeBootstrapFailure();
+    assert.match(deniedMessage, /blocked EC Lyrics from connecting to devices on this computer/i);
+    assert.match(deniedMessage, /site settings from the address bar, allow access, then try again/i);
+    assert.match(promptMessage, /could not be found on this computer.*Open EC Lyrics Share/i);
+    assert.match(promptMessage, /choose Allow/i);
+    assert.match(unknownMessage, /could not be found on this computer.*Open EC Lyrics Share/i);
+    for (const message of [deniedMessage, promptMessage, unknownMessage]) {
+        assert.doesNotMatch(message, /credential|subnet|private IP|manual address/i);
+    }
 });
 
-test('controller opened-before-auth diagnosis points to the helper credential', async () => {
+test('controller open-before-auth diagnosis uses simple retry guidance', async () => {
     const diagnostics = loadDiagnostics({ query: async () => ({ state: 'granted' }) });
     const message = await diagnostics.describeConnectionFailure({ phase: 'opened', context: 'controller' });
 
-    assert.match(message, /opened but closed before the controller credential was accepted/i);
-    assert.match(message, /64-character helper credential/i);
+    assert.match(message, /EC Lyrics Share closed the connection before it was ready/i);
+    assert.match(message, /Make sure it is open, then try again/i);
+    assert.doesNotMatch(message, /credential|address|subnet/i);
 });
 
 test('timeout diagnostics distinguish permission states, connection phases, and contexts', async () => {
     const expectedStateGuidance = {
-        denied: /local-network access is blocked/i,
-        granted: /browser reports local-network access is allowed/i,
-        prompt: /has not recorded a local-network permission decision/i,
-        unknown: /could not report the local-network permission state/i,
+        denied: /blocked EC Lyrics from connecting to devices on this Wi-Fi network/i,
+        granted: /Make sure both computers are on the same Wi-Fi and EC Lyrics Share is still open/i,
+        prompt: /browser may still need permission to connect to devices on this Wi-Fi/i,
+        unknown: /Make sure both computers are on the same Wi-Fi and EC Lyrics Share is still open/i,
     };
     const expectedPhaseGuidance = {
-        'before-open': /did not open before the timeout/i,
-        opened: /opened, but/i,
+        'before-open': /did not respond in time/i,
+        opened: /in time/i,
     };
 
     for (const permissionState of ['denied', 'granted', 'prompt', 'unknown']) {
@@ -99,16 +102,21 @@ test('timeout diagnostics distinguish permission states, connection phases, and 
                 const diagnostics = loadDiagnostics(permissions);
                 const message = await diagnostics.describeConnectionFailure({ phase, context, reason: 'timeout' });
 
-                assert.match(message, expectedStateGuidance[permissionState], `${permissionState}/${phase}/${context}`);
+                const stateGuidance = permissionState === 'denied' && context === 'controller'
+                    ? /blocked EC Lyrics from connecting to devices on this computer/i
+                    : context === 'controller' && ['granted', 'unknown'].includes(permissionState)
+                        ? /Make sure EC Lyrics Share is still open on this computer/i
+                        : permissionState === 'prompt' && context === 'controller'
+                            ? /permission to connect to EC Lyrics Share on this computer/i
+                    : expectedStateGuidance[permissionState];
+                assert.match(message, stateGuidance, `${permissionState}/${phase}/${context}`);
                 assert.match(message, expectedPhaseGuidance[phase], `${permissionState}/${phase}/${context}`);
                 if (permissionState === 'denied') assert.match(message, /Site settings/i);
-                if (permissionState === 'prompt') assert.match(message, /allow Local network/i);
-                if (permissionState === 'unknown') assert.match(message, /retry/i);
-                if (phase === 'opened' && context === 'controller') {
-                    assert.match(message, /controller was not authenticated/i);
-                }
+                if (permissionState === 'prompt') assert.match(message, /site settings from the address bar, allow access, then try again/i);
+                if (permissionState === 'unknown' && context === 'viewer') assert.match(message, /same Wi-Fi/i);
+                if (phase === 'opened' && context === 'controller') assert.match(message, /connection was not ready in time/i);
                 if (phase === 'opened' && context === 'viewer') {
-                    assert.match(message, /no prompt arrived/i);
+                    assert.match(message, /shared prompt did not arrive in time/i);
                 }
             }
         }
@@ -133,7 +141,7 @@ test('timeout diagnosis falls back to unknown when the permission query never se
     onTimeout();
     const message = await result;
 
-    assert.match(message, /could not report the local-network permission state/i);
+    assert.match(message, /Make sure both computers are on the same Wi-Fi/i);
     assert.equal(clearedTimer, 17);
 });
 
@@ -159,9 +167,8 @@ test('non-timeout close diagnosis bounds an unresolved permission query and uses
     onTimeout();
     const message = await diagnosis;
 
-    assert.match(message, /browser could not report the local-network permission state/i);
-    assert.match(message, /helper is running.*address and port.*same network.*firewall/i);
-    assert.match(message, /browser shows a local-network permission request, allow it and retry/i);
+    assert.match(message, /Could not connect to the computer sharing this prompt/i);
+    assert.match(message, /Make sure both computers are on the same Wi-Fi/i);
     assert.doesNotMatch(message, /timeout/i);
     assert.equal(clearedTimer, 23);
 });

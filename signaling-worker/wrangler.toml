@@ -1,0 +1,15 @@
+name = "eclyrics-prompt-signaling"
+main = "src/worker.js"
+compatibility_date = "2026-11-11"
+
+[vars]
+FIREBASE_PROJECT_ID = "eclyrics-e8d68"
+ALLOWED_ORIGINS = "https://eclyrics.web.app,https://eclyrics.firebaseapp.com"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "ShareRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ShareRoom"]

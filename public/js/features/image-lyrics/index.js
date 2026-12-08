@@ -11,8 +11,7 @@ const ids={play:'image-lyrics-play',prev:'image-lyrics-prev',next:'image-lyrics-
 const controls=Object.fromEntries(Object.entries(ids).map(([key,id])=>[key,$(id)]));
 const shareButton=$('image-lyrics-share'), shareDialog=$('image-prompt-share-dialog');
 const shareElements={
-    close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),address:$('image-prompt-share-address'),
-    credential:$('image-prompt-share-credential'),connect:$('image-prompt-share-connect'),create:$('image-prompt-share-create'),
+    close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),create:$('image-prompt-share-create'),
     copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status')
 };
 const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
@@ -52,36 +51,26 @@ function updateImageShareControls(){
     shareButton.disabled=nativeOutput||!imageShareSignedIn||!currentImageItem()?.blob;
     if(!shareDialog)return;
     const sharing=shareImageState(),remote=sharing?.remote||{};
-    const activeImage=Boolean(remote.shareToken&&remote.activeKind==='image');
-    const activeOther=Boolean(remote.shareToken&&!activeImage);
-    shareElements.connect.hidden=Boolean(remote.connected);
-    shareElements.connect.disabled=!imageShareSignedIn||Boolean(remote.connected);
-    shareElements.address.disabled=Boolean(remote.connected);
-    shareElements.credential.disabled=Boolean(remote.connected);
-    shareElements.create.hidden=!remote.connected||Boolean(remote.shareToken);
-    shareElements.create.disabled=!imageShareSignedIn||!remote.connected||Boolean(remote.shareToken)||!currentImageItem()?.blob;
+    const activeImage=remote.ready&&remote.activeKind==='image';
+    const activeOther=Boolean(remote.activeKind&&remote.activeKind!=='image');
+    if(!remote.shareToken&&imageShareToken){imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null}
+    shareElements.create.hidden=Boolean(activeImage||activeOther);
+    shareElements.create.disabled=!imageShareSignedIn||Boolean(remote.creating)||!currentImageItem()?.blob;
     shareElements.copy.hidden=!activeImage;
-    shareElements.copy.disabled=!activeImage;
     shareElements.revoke.hidden=!activeImage;
-    shareElements.revoke.disabled=!activeImage||!remote.connected;
     shareElements.link.hidden=!activeImage;
-    if(activeImage){
-        try{shareElements.link.value=sharing.api.createShareUrl('share-image-prompter.html')}catch{shareElements.link.value='';shareElements.link.hidden=true}
-    }
-    if(activeOther&&shareDialog.hidden===false){
-        shareElements.create.hidden=true;
-    }
+    const link=activeImage?sharing.api.createShareUrl('share-image-prompter.html'):'';
+    if(shareElements.link.value!==link)shareElements.link.value=link;
 }
 function openImageShareDialog(){
     if(!shareDialog)return;
     shareDialog.hidden=false;
+    const remote=shareImageState()?.remote;
     updateImageShareControls();
-    const sharing=shareImageState(),remote=sharing?.remote||{};
-    if(!imageShareSignedIn)shareStatus('Sign in with Google before sharing an Image prompt.',true);
-    else if(remote.shareToken&&remote.activeKind!=='image')shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog before starting an Image share.`,true);
-    else if(remote.shareToken)shareStatus('Image link active until revoked or the helper stops · up to two viewers can connect.');
-    else if(remote.connected)shareStatus('Helper connected. Choose Create link to share the current Image prompt.');
-    else shareStatus('Run the helper on this PC, enter its private address and one-time credential, then connect.');
+    if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the current link before sharing this prompt.');
+    else if(remote?.ready)shareStatus('Keep this tab open while people are viewing.');
+    else if(remote?.creating)shareStatus('Creating link…');
+    else shareStatus('');
 }
 function closeImageShareDialog(){shareDialog.hidden=true;shareButton?.focus()}
 function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
@@ -92,91 +81,55 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
     if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
     const generation=++imageShareGeneration,token=sharing.remote.shareToken;
     imageShareQueue=imageShareQueue.catch(()=>{}).then(async()=>{
-        if(generation!==imageShareGeneration)return;
+        if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
         let assetId=imageShareAssetId;
         if(snapshot.blob){
             if(!snapshot.mimeType){imageShareError('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
             if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.');return}
             if(imageShareToken!==token||snapshot.blob!==imageShareBlob){
-                shareStatus('Uploading the current image to the local helper…');
                 const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType);
-                if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('The helper returned an invalid image address.');
+                if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
+                if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('Could not share this image.');
                 imageShareToken=token;imageShareBlob=snapshot.blob;imageShareAssetId=result.assetId;assetId=result.assetId;
             }
         }
-        if(generation!==imageShareGeneration)return;
+        if(generation!==imageShareGeneration||sharing.api.getShareState().shareToken!==token)return;
         if(!assetId){imageShareError('Choose an image before creating a share link.');return}
         imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
         const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
         sharing.api.publishState(state);
         imageShareLastState={...snapshot};
         imageShareLastSentAt=Date.now();
-        shareStatus(`Image link active until revoked or the helper stops · up to two viewers can connect.`);
         updateImageShareControls();
-    }).catch(error=>imageShareError(error?.message||'Could not share the current image. Check the helper connection and try again.'));
+    }).catch(error=>{if(sharing.api.getShareState().shareToken===token)imageShareError(error?.message||'Could not share the current image.');});
     return imageShareQueue;
 }
 function queueImageSharePublish(force=false){
     updateImageShareControls();
     const sharing=shareImageState();
-    if(!sharing?.remote.shareToken||sharing.remote.activeKind!=='image')return Promise.resolve();
+    if(!sharing?.remote.ready||sharing.remote.activeKind!=='image')return Promise.resolve();
     return publishImageSnapshot(imageShareSnapshot(),false,force);
-}
-async function connectImageShare(){
-    const api=promptSharing();
-    if(!api){shareStatus('Image sharing is not available in this app build.',true);return}
-    shareElements.connect.disabled=true;
-    shareStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
-    try{
-        await api.connectAndWait(shareElements.address.value,shareElements.credential.value);
-        const remote=api.getShareState();
-        updateImageShareControls();
-        if(remote.shareToken&&remote.activeKind==='image'){
-            imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;
-            shareStatus('Reconnected to the active Image share. The link is still available.');
-            void publishImageSnapshot(imageShareSnapshot(),false,true);
-        }else if(remote.shareToken){
-            shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog before starting an Image share.`,true);
-        }else{
-            shareStatus('Helper connected. Choose Create link to share the current Image prompt.');
-        }
-    }catch(error){shareStatus(error?.message||'Could not connect to the helper. Check its address, credential, and browser local-network permission.',true)}
-    updateImageShareControls();
 }
 async function createImageShare(){
     const api=promptSharing(),remote=api?.getShareState?.(),snapshot=imageShareSnapshot();
-    if(!api||!remote?.connected){shareStatus('Connect to the helper before creating a link.',true);return}
+    if(!api||remote?.activeKind)return;
     if(!snapshot.blob){shareStatus('Choose an image before creating a share link.',true);return}
     if(!snapshot.mimeType){shareStatus('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
     if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){shareStatus('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.',true);return}
-    if(remote.shareToken&&remote.activeKind!=='image'){
-        shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog first.`,true);return;
-    }
-    let createdToken='';
+    let token;
+    shareStatus('Creating link…');
     try{
-        if(!remote.shareToken)createdToken=await api.ensureShare();
-        else if(remote.activeKind==='image'){
-            imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;
-            void publishImageSnapshot(snapshot,false,true);
-            return;
-        }
-        if(createdToken){imageShareToken=createdToken;imageShareBlob=null;imageShareAssetId='';imageShareLastState=null}
-        await publishImageSnapshot(imageShareSnapshot(),Boolean(createdToken),true);
+        token=await api.ensureShare('image');
+        await publishImageSnapshot(snapshot,true,true);
         const current=api.getShareState();
-        if(current.activeKind==='image'&&current.shareToken){
-            shareElements.link.value=api.createShareUrl('share-image-prompter.html');
-            shareElements.link.hidden=false;
-            shareStatus('Image link created. Copy it to share with up to two viewers.');
-        }else if(createdToken){
-            api.revoke();
-            shareStatus('The Image share could not be completed. The helper was asked to revoke the incomplete link.',true);
-        }
-        updateImageShareControls();
+        if(current.shareToken!==token||!current.ready)throw new Error('Could not create the Image link. Try again.');
+        shareStatus('Link ready. Keep this tab open while people are viewing.');
+        void queueImageSharePublish();
     }catch(error){
-        if(createdToken)api.revoke();
-        shareStatus(error?.message||'Could not create the Image share. Check the helper connection and try again.',true);
-        updateImageShareControls();
+        if(token)api.revoke(token);
+        shareStatus(error?.message||'Could not create the Image link. Try again.',true);
     }
+    updateImageShareControls();
 }
 async function copyImageShareLink(){
     try{await navigator.clipboard.writeText(shareElements.link.value);shareStatus('Image share link copied. Viewers do not need Google sign-in.')}
@@ -185,14 +138,7 @@ async function copyImageShareLink(){
 function revokeImageShare(){
     const api=promptSharing(),remote=api?.getShareState?.();
     if(!remote?.connected||remote.activeKind!=='image'||!remote.shareToken)return;
-    api.revoke();
-    shareStatus('Revoking the Image link…');
-    window.setTimeout(()=>{
-        const current=api.getShareState();
-        updateImageShareControls();
-        if(!current.shareToken){imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;shareStatus('Image share link revoked.')}
-        else shareStatus('Revoke request sent to the helper. Viewers disconnect after it confirms.');
-    },300);
+    api.revoke(remote.shareToken);
 }
 function revoke(b){if(b?.url)URL.revokeObjectURL(b.url)}
 function startTabRename(t,li,label){
@@ -350,7 +296,6 @@ else{
     shareButton?.addEventListener('click',openImageShareDialog);
     shareElements.close?.addEventListener('click',closeImageShareDialog);
     shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
-    shareElements.connect?.addEventListener('click',()=>void connectImageShare());
     shareElements.create?.addEventListener('click',()=>void createImageShare());
     shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
     shareElements.revoke?.addEventListener('click',revokeImageShare);
@@ -359,6 +304,10 @@ else{
         const user=event.detail?.user;
         imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
         updateImageShareControls();
+    });
+    document.addEventListener('eclyrics-prompt-share-changed',event=>{
+        updateImageShareControls();
+        if(event.detail?.kind==='image'&&event.detail.message)shareStatus(event.detail.message);
     });
     if(window.__eclyricsAuth?.ready){
         const user=window.__eclyricsAuth.user;

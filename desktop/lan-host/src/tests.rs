@@ -5,7 +5,11 @@ use std::{
     time::Duration,
 };
 
-use axum::body::Bytes;
+use axum::{
+    body::{Bytes, to_bytes},
+    extract::{ConnectInfo, State},
+    http::{HeaderMap, HeaderValue, header},
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -20,14 +24,15 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    AppState, AssetRole, DEFAULT_ALLOWED_ORIGIN, DEFAULT_PORT, Ipv4Subnet, MAX_FONT_ASSET_LENGTH,
-    MAX_MEDIA_ASSET_LENGTH, MAX_PROMPT_HTML_LENGTH, MEDIA_CHUNK_LENGTH, MediaAsset,
-    PrivateInterface, app_for_state, parse_args, parse_private_bind_address, random_token,
-    resolve_listeners,
+    AppState, AssetRole, BOOTSTRAP_HOST, BootstrapState, CONTROLLER_TICKET_LIFETIME,
+    DEFAULT_ALLOWED_ORIGIN, DEFAULT_PORT, Ipv4Subnet, MAX_BOOTSTRAP_BODY_LENGTH,
+    MAX_FONT_ASSET_LENGTH, MAX_MEDIA_ASSET_LENGTH, MAX_PENDING_CONTROLLER_TICKETS,
+    MAX_PROMPT_HTML_LENGTH, MEDIA_CHUNK_LENGTH, MediaAsset, PrivateInterface, app_for_state,
+    bootstrap_app, bootstrap_preflight, consume_controller_ticket, issue_controller_ticket,
+    parse_args, parse_private_bind_address, random_token, resolve_listeners,
 };
 
 const TEST_ORIGIN: &str = "https://lyrics.example";
-const TEST_CREDENTIAL: &str = "test-controller-credential";
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 type TestSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -170,29 +175,357 @@ fn random_token_is_64_lowercase_hex_characters() {
 
 fn test_state(local_subnet: Ipv4Subnet) -> AppState {
     AppState {
-        controller_secret: Arc::from(TEST_CREDENTIAL),
         allowed_origins: Arc::new(HashSet::from([TEST_ORIGIN.to_owned()])),
         session: Arc::new(Mutex::new(None)),
+        controller_tickets: Arc::new(Mutex::new(HashMap::new())),
         local_subnet,
     }
 }
 
-async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
+fn bootstrap_test_state() -> BootstrapState {
+    BootstrapState {
+        endpoints: Arc::new(vec!["ws://192.168.1.50:8765".to_owned()]),
+        controller: test_state(loopback_test_subnet()),
+    }
+}
+
+fn bootstrap_headers(origin: Option<&str>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8766"));
+    if let Some(origin) = origin {
+        headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+    }
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers
+}
+
+fn bootstrap_preflight_headers(origin: Option<&str>) -> HeaderMap {
+    let mut headers = bootstrap_headers(origin);
+    headers.insert(
+        header::ACCESS_CONTROL_REQUEST_METHOD,
+        HeaderValue::from_static("POST"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_REQUEST_HEADERS,
+        HeaderValue::from_static("content-type"),
+    );
+    headers
+}
+
+fn loopback_peer() -> ConnectInfo<SocketAddr> {
+    ConnectInfo("127.0.0.1:54321".parse().unwrap())
+}
+
+async fn bootstrap_request(
+    peer: SocketAddr,
+    state: BootstrapState,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    issue_controller_ticket(ConnectInfo(peer), State(state), headers, body).await
+}
+
+async fn bootstrap_preflight_request(
+    peer: SocketAddr,
+    state: BootstrapState,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    bootstrap_preflight(ConnectInfo(peer), State(state), headers).await
+}
+
+#[tokio::test]
+async fn bootstrap_issues_private_endpoints_and_a_no_store_one_use_ticket_to_the_allowed_origin() {
+    let state = bootstrap_test_state();
+    let response = bootstrap_request(
+        loopback_peer().0,
+        state.clone(),
+        bootstrap_headers(Some(TEST_ORIGIN)),
+        Bytes::from_static(b"{}"),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::PRAGMA], "no-cache");
+    assert_eq!(response.headers()[header::VARY], "Origin");
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        TEST_ORIGIN
+    );
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["endpoints"], json!(["ws://192.168.1.50:8765"]));
+    let ticket = payload["ticket"].as_str().expect("ticket is present");
+    assert_eq!(ticket.len(), 64);
+    assert!(
+        ticket
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    );
+    assert_eq!(
+        payload["expiresInMs"],
+        CONTROLLER_TICKET_LIFETIME.as_millis() as u64
+    );
+    assert!(consume_controller_ticket(
+        &state.controller.controller_tickets,
+        ticket
+    ));
+    assert!(
+        !consume_controller_ticket(&state.controller.controller_tickets, ticket),
+        "a ticket can be redeemed only once"
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_rejects_non_loopback_peers_wrong_hosts_and_untrusted_origins() {
+    let cases = [
+        ("192.168.1.20:54321", Some(TEST_ORIGIN), "127.0.0.1:8766"),
+        ("127.0.0.1:54321", Some(TEST_ORIGIN), "192.168.1.50:8766"),
+        (
+            "127.0.0.1:54321",
+            Some("https://lyrics.example.evil"),
+            "127.0.0.1:8766",
+        ),
+        ("127.0.0.1:54321", Some("null"), "127.0.0.1:8766"),
+        ("127.0.0.1:54321", None, "127.0.0.1:8766"),
+    ];
+
+    for (peer, origin, host) in cases {
+        let state = bootstrap_test_state();
+        let mut headers = bootstrap_headers(origin);
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        let response = bootstrap_request(
+            peer.parse().unwrap(),
+            state.clone(),
+            headers,
+            Bytes::from_static(b"{}"),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "peer={peer}, origin={origin:?}, host={host}"
+        );
+        assert!(
+            state
+                .controller
+                .controller_tickets
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_rejects_non_json_and_invalid_bodies_without_issuing_tickets() {
+    let invalid_requests = [
+        ("application/json", b"{ }".as_slice()),
+        ("application/json", b"[]".as_slice()),
+        ("application/json", b"{\"x\":1}".as_slice()),
+        ("text/plain", b"{}".as_slice()),
+        ("application/problem+json", b"{}".as_slice()),
+    ];
+    for (content_type, body) in invalid_requests {
+        let state = bootstrap_test_state();
+        let mut headers = bootstrap_headers(Some(TEST_ORIGIN));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(content_type).unwrap(),
+        );
+        let response = bootstrap_request(
+            loopback_peer().0,
+            state.clone(),
+            headers,
+            Bytes::copy_from_slice(body),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "content-type={content_type}, body={body:?}"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(
+            state
+                .controller
+                .controller_tickets
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(MAX_BOOTSTRAP_BODY_LENGTH, 2);
+}
+
+#[tokio::test]
+async fn bootstrap_preflight_is_exact_and_does_not_enable_wildcards_or_pna_headers() {
+    let response = bootstrap_preflight_request(
+        loopback_peer().0,
+        bootstrap_test_state(),
+        bootstrap_preflight_headers(Some(TEST_ORIGIN)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        TEST_ORIGIN
+    );
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_METHODS],
+        "POST"
+    );
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS],
+        "content-type"
+    );
+    assert_ne!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert_eq!(response.headers()[header::VARY], "Origin");
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+    );
+    assert!(
+        !response
+            .headers()
+            .contains_key("access-control-allow-private-network")
+    );
+
+    let invalid = [
+        ("https://lyrics.example.evil", "POST", "content-type"),
+        (TEST_ORIGIN, "PUT", "content-type"),
+        (TEST_ORIGIN, "POST", "content-type, authorization"),
+    ];
+    for (origin, method, request_headers) in invalid {
+        let mut headers = bootstrap_preflight_headers(Some(origin));
+        headers.insert(
+            header::ACCESS_CONTROL_REQUEST_METHOD,
+            HeaderValue::from_static(method),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            HeaderValue::from_static(request_headers),
+        );
+        let response =
+            bootstrap_preflight_request(loopback_peer().0, bootstrap_test_state(), headers).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "origin={origin}, method={method}, headers={request_headers}"
+        );
+    }
+
+    let mut wrong_host = bootstrap_preflight_headers(Some(TEST_ORIGIN));
+    wrong_host.insert(header::HOST, HeaderValue::from_static("192.168.1.50:8766"));
+    let response =
+        bootstrap_preflight_request(loopback_peer().0, bootstrap_test_state(), wrong_host).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = bootstrap_preflight_request(
+        "192.168.1.20:54321".parse().unwrap(),
+        bootstrap_test_state(),
+        bootstrap_preflight_headers(Some(TEST_ORIGIN)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn controller_tickets_expire_and_are_removed_on_redeem() {
+    let ticket = "a".repeat(64);
+    let tickets = Mutex::new(HashMap::from([(
+        ticket.clone(),
+        std::time::Instant::now() - Duration::from_secs(1),
+    )]));
+    assert!(!consume_controller_ticket(&tickets, &ticket));
+    assert!(tickets.lock().unwrap().is_empty());
+
+    let fresh = "b".repeat(64);
+    let tickets = Mutex::new(HashMap::from([(
+        fresh.clone(),
+        std::time::Instant::now() + Duration::from_secs(30),
+    )]));
+    assert!(consume_controller_ticket(&tickets, &fresh));
+    assert!(!consume_controller_ticket(&tickets, &fresh));
+}
+
+#[tokio::test]
+async fn bootstrap_bounds_pending_tickets() {
+    let state = bootstrap_test_state();
+    let now = std::time::Instant::now();
+    {
+        let mut tickets = state.controller.controller_tickets.lock().unwrap();
+        for index in 0..MAX_PENDING_CONTROLLER_TICKETS {
+            tickets.insert(format!("{index:064x}"), now + Duration::from_secs(30));
+        }
+    }
+    let response = bootstrap_request(
+        loopback_peer().0,
+        state.clone(),
+        bootstrap_headers(Some(TEST_ORIGIN)),
+        Bytes::from_static(b"{}"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        state.controller.controller_tickets.lock().unwrap().len(),
+        MAX_PENDING_CONTROLLER_TICKETS
+    );
+}
+
+async fn start_server() -> (String, String, tokio::task::JoinHandle<()>) {
     start_server_with_subnet(loopback_test_subnet()).await
 }
 
 async fn start_server_with_subnet(
     local_subnet: Ipv4Subnet,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let (address, task, _) = start_server_with_state(local_subnet).await;
-    (address, task)
+) -> (String, String, tokio::task::JoinHandle<()>) {
+    let (address, controller_address, task, _) = start_server_with_state(local_subnet).await;
+    (address, controller_address, task)
 }
 
 async fn start_server_with_state(
     local_subnet: Ipv4Subnet,
-) -> (String, tokio::task::JoinHandle<()>, AppState) {
+) -> (String, String, tokio::task::JoinHandle<()>, AppState) {
     let state = test_state(local_subnet);
     let app = app_for_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let bootstrap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let controller_address = bootstrap_listener.local_addr().unwrap();
+    let bootstrap = bootstrap_app(BootstrapState {
+        endpoints: Arc::new(vec![format!("ws://{address}")]),
+        controller: state.clone(),
+    });
+    let task = tokio::spawn(async move {
+        tokio::try_join!(
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>()
+            ),
+            axum::serve(
+                bootstrap_listener,
+                bootstrap.into_make_service_with_connect_info::<SocketAddr>(),
+            ),
+        )
+        .unwrap();
+    });
+    (
+        address.to_string(),
+        controller_address.to_string(),
+        task,
+        state,
+    )
+}
+
+async fn start_bootstrap_server(state: BootstrapState) -> (String, tokio::task::JoinHandle<()>) {
+    let app = bootstrap_app(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -203,7 +536,7 @@ async fn start_server_with_state(
         .await
         .unwrap();
     });
-    (address.to_string(), task, state)
+    (address.to_string(), task)
 }
 
 fn loopback_test_subnet() -> Ipv4Subnet {
@@ -226,6 +559,29 @@ async fn connect_controller(
     request
         .headers_mut()
         .insert(ORIGIN, origin.parse().unwrap());
+    connect_async(request).await
+}
+
+async fn connect_bootstrap_controller(
+    address: &str,
+    host: &str,
+    origin: &str,
+) -> Result<
+    (
+        TestSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let mut request = format!("ws://{address}/controller")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert(ORIGIN, origin.parse().unwrap());
+    request
+        .headers_mut()
+        .insert(header::HOST, host.parse().unwrap());
     connect_async(request).await
 }
 
@@ -278,16 +634,36 @@ async fn send_json(socket: &mut TestSocket, value: Value) {
 }
 
 async fn authenticated_controller(address: &str) -> TestSocket {
-    let (mut controller, _) = connect_controller(address, TEST_ORIGIN)
-        .await
-        .expect("controller with the exact allowed origin should connect");
-    send_json(
-        &mut controller,
-        json!({ "type": "authenticate", "credential": TEST_CREDENTIAL }),
+    let (controller, authenticated) = connect_and_authenticate_controller(address).await;
+    assert_eq!(authenticated["type"], "authenticated");
+    controller
+}
+
+async fn connect_and_authenticate_controller(address: &str) -> (TestSocket, Value) {
+    let response = http_request_with_body(
+        address,
+        "POST",
+        "/controller/bootstrap",
+        &[
+            ("Host", BOOTSTRAP_HOST),
+            ("Origin", TEST_ORIGIN),
+            ("Content-Type", "application/json"),
+        ],
+        "{}",
     )
     .await;
-    assert_eq!(receive_json(&mut controller).await["type"], "authenticated");
-    controller
+    assert_eq!(response.status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&response.body).unwrap();
+    let (mut controller, _) = connect_bootstrap_controller(address, BOOTSTRAP_HOST, TEST_ORIGIN)
+        .await
+        .expect("controller with the exact allowed Host and Origin should connect");
+    send_json(
+        &mut controller,
+        json!({ "type": "authenticate_ticket", "ticket": body["ticket"] }),
+    )
+    .await;
+    let authenticated = receive_json(&mut controller).await;
+    (controller, authenticated)
 }
 
 async fn create_share(controller: &mut TestSocket) -> String {
@@ -321,6 +697,17 @@ async fn http_request(
     path: &str,
     request_headers: &[(&str, &str)],
 ) -> HttpResponse {
+    http_request_with_body(address, method, path, request_headers, "").await
+}
+
+async fn http_request_with_body(
+    address: &str,
+    method: &str,
+    path: &str,
+    request_headers: &[(&str, &str)],
+    body: &str,
+) -> HttpResponse {
+    let body = body.to_owned();
     let address = address.to_owned();
     let method = method.to_owned();
     let path = path.to_owned();
@@ -333,12 +720,21 @@ async fn http_request(
         stream
             .set_read_timeout(Some(TIMEOUT))
             .expect("HTTP test client has a read timeout");
-        let mut request =
-            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        if !request_headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+        {
+            request.push_str("Host: 127.0.0.1\r\n");
+        }
+        if !body.is_empty() {
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
         for (name, value) in request_headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
         request.push_str("\r\n");
+        request.push_str(&body);
         stream
             .write_all(request.as_bytes())
             .expect("HTTP request is written");
@@ -457,17 +853,17 @@ fn seed_asset(state: &AppState, asset_id: &str, role: AssetRole, mime_type: &str
 }
 
 #[tokio::test]
-async fn both_websocket_routes_require_the_exact_allowed_origin_and_controller_credential() {
-    let (address, server) = start_server().await;
+async fn lan_listener_exposes_viewers_but_no_controller_route() {
+    let (address, controller_address, server) = start_server().await;
 
-    let denied_controller = connect_controller(&address, "https://lyrics.example.evil").await;
+    let denied_controller = connect_controller(&address, TEST_ORIGIN).await;
     assert!(matches!(
         denied_controller,
         Err(tokio_tungstenite::tungstenite::Error::Http(response))
-            if response.status() == StatusCode::FORBIDDEN
+            if response.status() == StatusCode::NOT_FOUND
     ));
 
-    let mut controller = authenticated_controller(&address).await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
 
     let denied_viewer =
@@ -478,16 +874,17 @@ async fn both_websocket_routes_require_the_exact_allowed_origin_and_controller_c
             if response.status() == StatusCode::FORBIDDEN
     ));
 
-    let mut wrong_credential = connect_controller(&address, TEST_ORIGIN)
-        .await
-        .expect("correct-origin controller handshake should succeed before auth");
+    let (mut wrong_ticket, _) =
+        connect_bootstrap_controller(&controller_address, BOOTSTRAP_HOST, TEST_ORIGIN)
+            .await
+            .expect("correct-origin controller handshake should succeed before auth");
     send_json(
-        &mut wrong_credential.0,
-        json!({ "type": "authenticate", "credential": "wrong-credential" }),
+        &mut wrong_ticket,
+        json!({ "type": "authenticate_ticket", "ticket": "a".repeat(64) }),
     )
     .await;
     assert!(matches!(
-        receive(&mut wrong_credential.0).await,
+        receive(&mut wrong_ticket).await,
         Some(Message::Close(_)) | None
     ));
 
@@ -495,19 +892,63 @@ async fn both_websocket_routes_require_the_exact_allowed_origin_and_controller_c
 }
 
 #[tokio::test]
-async fn controller_and_viewer_websockets_reject_peers_outside_the_listener_subnet() {
+async fn loopback_bootstrap_websocket_requires_exact_host_and_origin_and_redeems_ticket_once() {
+    let state = bootstrap_test_state();
+    let ticket = "d".repeat(64);
+    state.controller.controller_tickets.lock().unwrap().insert(
+        ticket.clone(),
+        std::time::Instant::now() + Duration::from_secs(30),
+    );
+    let (address, server) = start_bootstrap_server(state.clone()).await;
+    assert!(address.parse::<SocketAddr>().unwrap().ip().is_loopback());
+
+    let (mut controller, _) = connect_bootstrap_controller(&address, "127.0.0.1:8766", TEST_ORIGIN)
+        .await
+        .expect("loopback controller with exact Host and Origin should connect");
+    send_json(
+        &mut controller,
+        json!({ "type": "authenticate_ticket", "ticket": ticket }),
+    )
+    .await;
+    assert_eq!(receive_json(&mut controller).await["type"], "authenticated");
+
+    let (mut replay, _) = connect_bootstrap_controller(&address, "127.0.0.1:8766", TEST_ORIGIN)
+        .await
+        .expect("replay reaches the loopback WebSocket route");
+    send_json(
+        &mut replay,
+        json!({ "type": "authenticate_ticket", "ticket": ticket }),
+    )
+    .await;
+    assert!(matches!(
+        receive(&mut replay).await,
+        Some(Message::Close(_)) | None
+    ));
+
+    let wrong_host = connect_bootstrap_controller(&address, "192.168.1.50:8766", TEST_ORIGIN).await;
+    assert!(matches!(
+        wrong_host,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == StatusCode::FORBIDDEN
+    ));
+    let wrong_origin =
+        connect_bootstrap_controller(&address, "127.0.0.1:8766", "https://lyrics.example/").await;
+    assert!(matches!(
+        wrong_origin,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == StatusCode::FORBIDDEN
+    ));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn viewer_websocket_rejects_peers_outside_the_listener_subnet() {
     let local_subnet = Ipv4Subnet::new(
         "192.168.20.14".parse().unwrap(),
         "255.255.255.0".parse().unwrap(),
     );
-    let (address, server) = start_server_with_subnet(local_subnet).await;
-
-    let controller = connect_controller(&address, TEST_ORIGIN).await;
-    assert!(matches!(
-        controller,
-        Err(tokio_tungstenite::tungstenite::Error::Http(response))
-            if response.status() == StatusCode::FORBIDDEN
-    ));
+    let (address, _, server) = start_server_with_subnet(local_subnet).await;
 
     let viewer = connect_viewer_with_origin(&address, &"a".repeat(64), TEST_ORIGIN).await;
     assert!(matches!(
@@ -521,8 +962,8 @@ async fn controller_and_viewer_websockets_reject_peers_outside_the_listener_subn
 
 #[tokio::test]
 async fn typed_prompt_state_roundtrips_to_viewer_and_rejects_malformed_or_oversized_state() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let mut viewer = connect_viewer(&address, &token).await;
 
@@ -568,8 +1009,8 @@ async fn typed_prompt_state_roundtrips_to_viewer_and_rejects_malformed_or_oversi
 
 #[tokio::test]
 async fn viewer_limit_is_two_and_revoke_notifies_viewers_and_invalidates_token() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
 
     let mut first_viewer = connect_viewer(&address, &token).await;
@@ -597,8 +1038,8 @@ async fn viewer_limit_is_two_and_revoke_notifies_viewers_and_invalidates_token()
 
 #[tokio::test]
 async fn reconnect_restores_token_and_latest_typed_state_but_a_new_helper_does_not() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let latest_state = typed_prompt_state("<p>Latest state</p>".to_owned());
     send_json(
@@ -607,28 +1048,28 @@ async fn reconnect_restores_token_and_latest_typed_state_but_a_new_helper_does_n
     )
     .await;
 
+    let mut viewer = connect_viewer(&address, &token).await;
+    loop {
+        let snapshot = receive_json(&mut viewer).await;
+        if snapshot["current"] == latest_state {
+            break;
+        }
+    }
+
     controller
         .send(Message::Close(None))
         .await
         .expect("controller should disconnect without revoking the session");
     drop(controller);
 
-    let (mut reconnected, _) = connect_controller(&address, TEST_ORIGIN)
-        .await
-        .expect("controller should reconnect while the helper runs");
-    send_json(
-        &mut reconnected,
-        json!({ "type": "authenticate", "credential": TEST_CREDENTIAL }),
-    )
-    .await;
-    let restored = receive_json(&mut reconnected).await;
+    let (_reconnected, restored) = connect_and_authenticate_controller(&controller_address).await;
     assert_eq!(restored["type"], "authenticated");
     assert_eq!(restored["active"], true);
     assert_eq!(restored["token"], token);
     assert_eq!(restored["current"], latest_state);
     server.abort();
 
-    let (new_helper_address, new_helper) = start_server().await;
+    let (new_helper_address, _, new_helper) = start_server().await;
     let mut stale_link = connect_viewer(&new_helper_address, &token).await;
     assert_eq!(
         receive_json(&mut stale_link).await["type"],
@@ -640,8 +1081,8 @@ async fn reconnect_restores_token_and_latest_typed_state_but_a_new_helper_does_n
 
 #[tokio::test]
 async fn media_upload_enforces_mime_and_per_file_size_caps_before_accepting_chunks() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (_, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     create_share(&mut controller).await;
 
     let cases = [
@@ -668,8 +1109,8 @@ async fn media_upload_enforces_mime_and_per_file_size_caps_before_accepting_chun
 
 #[tokio::test]
 async fn media_upload_requires_ordered_chunks_and_the_declared_byte_length() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (_, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     create_share(&mut controller).await;
 
     let out_of_order_id = "a".repeat(64);
@@ -763,8 +1204,8 @@ async fn media_upload_requires_ordered_chunks_and_the_declared_byte_length() {
 
 #[tokio::test]
 async fn media_asset_replacement_keeps_old_bytes_until_state_commit_then_cleans_them_up() {
-    let (address, server) = start_server().await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server) = start_server().await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let mut viewer = connect_viewer(&address, &token).await;
     assert_eq!(receive_json(&mut viewer).await["type"], "prompt");
@@ -855,8 +1296,9 @@ async fn media_asset_replacement_keeps_old_bytes_until_state_commit_then_cleans_
 
 #[tokio::test]
 async fn typed_image_and_video_states_require_matching_uploaded_media_roles() {
-    let (address, server, state) = start_server_with_state(loopback_test_subnet()).await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server, state) =
+        start_server_with_state(loopback_test_subnet()).await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let mut viewer = connect_viewer(&address, &token).await;
     assert_eq!(receive_json(&mut viewer).await["type"], "prompt");
@@ -959,8 +1401,9 @@ async fn typed_image_and_video_states_require_matching_uploaded_media_roles() {
 
 #[tokio::test]
 async fn media_http_supports_authorized_get_head_ranges_and_cors_preflight() {
-    let (address, server, state) = start_server_with_state(loopback_test_subnet()).await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server, state) =
+        start_server_with_state(loopback_test_subnet()).await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let bytes = b"abcdef";
     let asset_id = "a".repeat(64);
@@ -1059,8 +1502,9 @@ async fn media_http_supports_authorized_get_head_ranges_and_cors_preflight() {
 
 #[tokio::test]
 async fn media_http_rejects_unknown_tokens_unapproved_origins_and_out_of_subnet_peers() {
-    let (address, server, state) = start_server_with_state(loopback_test_subnet()).await;
-    let mut controller = authenticated_controller(&address).await;
+    let (address, controller_address, server, state) =
+        start_server_with_state(loopback_test_subnet()).await;
+    let mut controller = authenticated_controller(&controller_address).await;
     let token = create_share(&mut controller).await;
     let asset_id = "a".repeat(64);
     seed_asset(&state, &asset_id, AssetRole::Media, "image/png", b"img");
@@ -1108,7 +1552,7 @@ async fn media_http_rejects_unknown_tokens_unapproved_origins_and_out_of_subnet_
         "192.168.20.14".parse().unwrap(),
         "255.255.255.0".parse().unwrap(),
     );
-    let (address, server) = start_server_with_subnet(outside_subnet).await;
+    let (address, _, server) = start_server_with_subnet(outside_subnet).await;
     let response = http_request(
         &address,
         "GET",

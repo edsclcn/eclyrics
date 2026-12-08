@@ -46,115 +46,30 @@ function makeElement() {
     };
 }
 
-function makeControllerHarness({ diagnostics } = {}) {
-    const ids = [
-        'share-text-prompt-btn',
-        'share-text-prompt-dialog',
-        'share-text-prompt-close',
-        'share-text-prompt-backdrop',
-        'share-text-prompt-address',
-        'share-text-prompt-credential',
-        'share-text-prompt-connect',
-        'share-text-prompt-create',
-        'share-text-prompt-copy',
-        'share-text-prompt-revoke',
-        'share-text-prompt-link',
-        'share-text-prompt-status',
-    ];
-    const elements = new Map(ids.map((id) => [id, makeElement()]));
+function makeControllerHarness(createHost) {
+    const elements = new Map();
     const documentListeners = new Map();
     const windowListeners = new Map();
-    const sockets = [];
-    const timers = new Map();
-    const timerHistory = new Map();
-    let nextTimerId = 1;
-
-    class MockWebSocket {
-        static OPEN = 1;
-        static CLOSING = 2;
-
-        constructor(url) {
-            this.url = url;
-            this.readyState = 0;
-            this.closed = false;
-            this.listeners = new Map();
-            this.sent = [];
-            sockets.push(this);
-        }
-
-        addEventListener(name, listener) {
-            const listeners = this.listeners.get(name) || [];
-            listeners.push(listener);
-            this.listeners.set(name, listeners);
-        }
-
-        emit(name, event = {}) {
-            for (const listener of this.listeners.get(name) || []) listener(event);
-        }
-
-        open() {
-            this.readyState = MockWebSocket.OPEN;
-            this.emit('open');
-        }
-
-        send(value) { this.sent.push(JSON.parse(value)); }
-        close() { this.closed = true; this.readyState = 3; }
-        receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
-    }
-
     const window = {
         location: { origin: 'https://app.example' },
+        eclyricsPromptShareEndpoint: 'https://signaling.example',
+        eclyricsPromptRTC: { createHost },
+        setTimeout, clearTimeout,
         addEventListener(name, listener) { windowListeners.set(name, listener); },
-        setTimeout(callback, delay = 0) {
-            const id = nextTimerId++;
-            const timer = { callback, delay };
-            timers.set(id, timer);
-            timerHistory.set(id, timer);
-            return id;
-        },
-        clearTimeout(id) { timers.delete(id); },
     };
-    if (diagnostics) window.eclyricsLocalNetworkAccess = diagnostics;
     const document = {
-        getElementById(id) { return elements.get(id) || null; },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, makeElement());
+            return elements.get(id);
+        },
         addEventListener(name, listener) { documentListeners.set(name, listener); },
+        dispatchEvent() {},
     };
-    const context = {
-        window,
-        document,
-        WebSocket: MockWebSocket,
-        URL,
-        URLSearchParams,
-        navigator: { clipboard: { writeText: async () => {} } },
-    };
-    vm.runInNewContext(controllerSource, context, { filename: 'session.js' });
-
-    return {
-        elements,
-        documentListeners,
-        sockets,
-        window,
-        timers,
-        timerHistory,
-        windowListeners,
-        publish: window.eclyricsPromptSharing.publishPrompterSync,
-        publishState: window.eclyricsPromptSharing.publishState,
-        getShareState: window.eclyricsPromptSharing.getShareState,
-        flushTimers() {
-            const pending = [...timers.values()];
-            timers.clear();
-            for (const timer of pending) timer.callback();
-        },
-        fireTimeout(id) {
-            const timer = timerHistory.get(id);
-            assert.ok(timer, `timeout ${id} exists in timer history`);
-            timers.delete(id);
-            timer.callback();
-        },
-    };
+    vm.runInNewContext(controllerSource, {window, document, URL, URLSearchParams, CustomEvent: class {}});
+    return {elements, documentListeners, windowListeners, window, publish: window.eclyricsPromptSharing.publishPrompterSync};
 }
 
-function makeViewerHarness(hash, { diagnostics } = {}) {
+function makeViewerHarness(hash, { diagnostics, rtcCalls, startTime = 10_000 } = {}) {
     const token = 'a'.repeat(64);
     const credential = 'b'.repeat(64);
     const elements = new Map([
@@ -169,6 +84,7 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
     const timers = new Map();
     const timerHistory = new Map();
     let nextTimerId = 1;
+    let clock = startTime;
     const storageAccesses = [];
     const firebaseAccesses = [];
 
@@ -216,7 +132,7 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
         addEventListener(name, listener) { windowListeners.set(name, listener); },
         setTimeout(callback, delay = 0) {
             const id = nextTimerId++;
-            const timer = { callback, delay };
+            const timer = { callback, delay, dueAt: clock + delay };
             timers.set(id, timer);
             timerHistory.set(id, timer);
             return id;
@@ -224,6 +140,18 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
         clearTimeout(id) { timers.delete(id); },
     };
     if (diagnostics) windowTarget.eclyricsLocalNetworkAccess = diagnostics;
+    if (rtcCalls) {
+        windowTarget.eclyricsPromptShareEndpoint = 'https://signaling.example';
+        windowTarget.eclyricsPromptRTC = {
+            connectViewer(options) {
+                rtcCalls.push(options);
+                return new MockWebSocket('rtc-facade');
+            },
+        };
+    }
+    class TestDate extends Date {
+        static now() { return clock; }
+    }
     const window = new Proxy(windowTarget, {
         get(target, key) {
             if (['localStorage', 'sessionStorage', 'indexedDB'].includes(key)) {
@@ -259,6 +187,7 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
         Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
         URL,
         URLSearchParams,
+        Date: TestDate,
         performance: { now: () => 1 },
         firebase,
         localStorage: { setItem() { storageAccesses.push('global localStorage'); } },
@@ -283,8 +212,11 @@ function makeViewerHarness(hash, { diagnostics } = {}) {
             const timer = timerHistory.get(id);
             assert.ok(timer, `timeout ${id} exists in timer history`);
             timers.delete(id);
+            clock = Math.max(clock, timer.dueAt);
             timer.callback();
         },
+        advanceTime(amount) { clock += amount; },
+        now() { return clock; },
         pagehide() { windowListeners.get('pagehide')?.({}); },
     };
 }
@@ -326,7 +258,9 @@ test('LAN viewer has no Firebase or persistent-storage path and connects only af
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)].map((match) => match[1]);
     assert.deepEqual(scripts, [
         'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog',
-        'js/features/prompt-sharing/viewer.js?v=20261208-lna-connection-watchdog',
+        'js/features/prompt-sharing/rtc-config.js?v=20261209-browser-sharing',
+        'js/features/prompt-sharing/rtc-transport.js?v=20261209-browser-sharing',
+        'js/features/prompt-sharing/viewer.js?v=20261209-browser-sharing',
     ]);
     assert.doesNotMatch(viewerSource, /\b(?:firebase|localStorage|sessionStorage|indexedDB|fetch)\b/i);
 
@@ -344,6 +278,20 @@ test('LAN viewer has no Firebase or persistent-storage path and connects only af
     assert.equal(viewer.sockets[0].url.includes(viewer.credential), false);
     assert.deepEqual(viewer.storageAccesses, []);
     assert.deepEqual(viewer.firebaseAccesses, []);
+});
+
+test('Browser viewer connects automatically using the configured service and closes on revoke', () => {
+    const rtcCalls = [];
+    const room = 'a'.repeat(64);
+    const viewerKey = 'b'.repeat(64);
+    const viewer = makeViewerHarness(`#room=${room}&key=${viewerKey}`, { rtcCalls });
+    assert.equal(rtcCalls.length, 1);
+    assert.equal(rtcCalls[0].endpoint, 'https://signaling.example');
+    assert.equal(rtcCalls[0].room, room);
+    assert.equal(rtcCalls[0].viewerKey, viewerKey);
+    viewer.sockets[0].receive({ type: 'revoked' });
+    assert.equal(viewer.sockets[0].closed, true);
+    assert.deepEqual(viewer.storageAccesses, []);
 });
 
 test('Text viewer opens its WebSocket synchronously while the permission query is pending', () => {
@@ -370,7 +318,7 @@ test('Text viewer times out before open, closes the socket, and allows retry', a
 
     connect.click();
     const [watchdogId] = viewer.timers.keys();
-    assert.equal(viewer.timers.get(watchdogId).delay, 15_000);
+    assert.equal(viewer.timers.get(watchdogId).delay, 12_000);
     viewer.fireTimeout(watchdogId);
     await new Promise(resolve => setImmediate(resolve));
 
@@ -423,11 +371,31 @@ test('Text prompt receipt clears the watchdog and prevents stale timeout work', 
     socket.receive(textPrompt('<p>Active prompt</p>'));
 
     assert.equal(viewer.timers.size, 0, 'the first prompt clears the watchdog');
+    viewer.advanceTime(45_000);
     viewer.fireTimeout(watchdogId);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(socket.closed, false);
     assert.match(viewer.elements.get('prompter-content').innerHTML, /Active prompt/);
     assert.deepEqual(recorder.calls, []);
+});
+
+test('Text viewer limits endpoint fallback to one 45-second connection deadline', async () => {
+    const endpoints = Array.from({ length: 16 }, (_, index) => `ws://192.168.1.${50 + index}:8765`);
+    const hash = `#lan=${'a'.repeat(64)}&${endpoints.map(endpoint => `endpoint=${encodeURIComponent(endpoint)}`).join('&')}`;
+    const viewer = makeViewerHarness(hash);
+
+    viewer.elements.get('share-prompt-connect').click();
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+        const timerId = [...viewer.timers.keys()][0];
+        assert.ok(timerId, `attempt ${attempt + 1} has a connection deadline timer`);
+        viewer.fireTimeout(timerId);
+        await new Promise(resolve => setImmediate(resolve));
+    }
+
+    assert.equal(viewer.now(), 52_000, 'the deadline ends within 45 seconds of the first attempt');
+    assert.equal(viewer.sockets.length, 16, 'fallback stops instead of starting another socket after the deadline');
+    assert.equal(viewer.sockets[15].closed, true, 'the last timed-out socket is closed');
+    assert.equal(viewer.elements.get('share-prompt-connect').disabled, false, 'the viewer can retry after timing out');
 });
 
 test('Text viewer hashchange and pagehide make old watchdog callbacks harmless', async () => {
@@ -541,284 +509,39 @@ test('Text viewer clears the active share and hides Connect when the fragment is
     assert.equal(viewer.sockets.length, 1, 'invalid fragment does not open another socket');
 });
 
-test('controller shares only token and private endpoint, publishes semantic state, and omits scroll frames while playing', () => {
-    const harness = makeControllerHarness();
-    const { elements, documentListeners, sockets, publish } = harness;
-    const credential = 'c'.repeat(64);
-    const token = 'd'.repeat(64);
+async function flushAsync(turns = 6) {
+    for (let index = 0; index < turns; index += 1) await new Promise(resolve => setImmediate(resolve));
+}
 
-    documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
-    });
-    elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    elements.get('share-text-prompt-credential').value = credential;
-
-    const prompt = {
-        currentIndex: 3,
-        top: 0,
-        fs: 102,
-        cw: 1444,
-        ls: 'normal',
-        lh: '1.2em',
-        speed: 0.5,
-        playing: false,
-        theme: 'lyrics',
-    };
-    const html = '<p><span class="r">First lyric</span></p>';
-    publish(prompt, html);
-
-    elements.get('share-text-prompt-connect').click();
-    assert.equal(sockets.length, 1);
-    const controllerSocket = sockets[0];
-    assert.equal(controllerSocket.url, 'ws://192.168.1.50:8765/controller');
-    controllerSocket.open();
-    assert.deepEqual(controllerSocket.sent[0], { type: 'authenticate', credential });
-
-    controllerSocket.receive({ type: 'authenticated', active: false });
-    elements.get('share-text-prompt-create').click();
-    assert.deepEqual(controllerSocket.sent.at(-1), { type: 'create' });
-    controllerSocket.receive({ type: 'created', token });
-
-    const shareUrl = new URL(elements.get('share-text-prompt-link').value);
-    const linkParams = new URLSearchParams(shareUrl.hash.slice(1));
-    assert.equal(shareUrl.pathname, '/share-prompter.html');
-    assert.deepEqual([...linkParams.keys()].sort(), ['endpoint', 'lan']);
-    assert.equal(linkParams.get('lan'), token);
-    assert.equal(linkParams.get('endpoint'), 'ws://192.168.1.50:8765');
-    assert.equal(elements.get('share-text-prompt-link').value.includes(credential), false);
-
-    harness.flushTimers();
-    const semanticState = {
-        html,
-        currentIndex: 3,
-        top: 0,
-        fs: 102,
-        cw: 1444,
-        ls: 'normal',
-        lh: '1.2em',
-        speed: 0.5,
-        playing: false,
-        theme: 'lyrics',
-    };
-    assert.deepEqual(controllerSocket.sent.at(-1), { type: 'update', current: semanticState });
-    const updatesBeforeScrollFrames = controllerSocket.sent.filter((message) => message.type === 'update').length;
-
-    publish({ ...prompt, playing: true }, html);
-    harness.flushTimers();
-    const updatesAfterPlayStarts = controllerSocket.sent.filter((message) => message.type === 'update').length;
-    assert.equal(updatesAfterPlayStarts, updatesBeforeScrollFrames + 1, 'play state is sent once');
-
-    publish({ ...prompt, playing: true, top: -0.25 }, html);
-    publish({ ...prompt, playing: true, top: -0.5 }, html);
-    publish({ ...prompt, playing: true, top: -0.75 }, html);
-    harness.flushTimers();
-    assert.equal(
-        controllerSocket.sent.filter((message) => message.type === 'update').length,
-        updatesAfterPlayStarts,
-        'frame-by-frame top changes while playing are rendered locally rather than broadcast',
-    );
-
-    publish({ ...prompt, playing: false, currentIndex: 4, top: -0.75 }, html);
-    harness.flushTimers();
-    assert.deepEqual(controllerSocket.sent.at(-1), {
-        type: 'update',
-        current: { ...semanticState, currentIndex: 4, top: -0.75 },
-    }, 'the controller publishes the current semantic position when paused');
-});
-
-test('Text controller opens then closes before authentication with a credential-specific diagnosis', async () => {
-    const diagnosticMessage = 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
-    let queryCount = 0;
-    const harness = makeControllerHarness({
-        diagnostics: {
-            queryPermissionState() {
-                queryCount += 1;
-                return Promise.resolve('granted');
-            },
-            describeConnectionFailure({ phase, context }) {
-                assert.equal(phase, 'opened');
-                assert.equal(context, 'controller');
-                return Promise.resolve(diagnosticMessage);
-            },
-        },
-    });
-    const { elements, documentListeners, sockets } = harness;
-    documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
-    });
-    elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    elements.get('share-text-prompt-credential').value = 'f'.repeat(64);
-
-    elements.get('share-text-prompt-connect').click();
-    assert.equal(sockets.length, 1, 'Connect constructs the WebSocket without waiting for permission diagnostics');
-    assert.equal(queryCount, 1);
-    sockets[0].open();
-    sockets[0].emit('close');
-    await new Promise(resolve => setImmediate(resolve));
-
-    assert.equal(elements.get('share-text-prompt-status').textContent, diagnosticMessage);
-});
-
-test('Text controller watchdog diagnoses a connection that never opens', async () => {
-    const recorder = makeDiagnosticRecorder();
-    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
+function signInAndOpenShare(harness) {
     harness.documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+        detail: { user: { uid: 'signed-in-controller', isAnonymous: false, getIdToken: async () => 'firebase-token' } },
     });
-    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    harness.elements.get('share-text-prompt-credential').value = 'a'.repeat(64);
+    harness.elements.get('share-text-prompt-btn').click();
+}
 
-    harness.elements.get('share-text-prompt-connect').click();
-    const [watchdogId] = harness.timers.keys();
-    assert.equal(harness.timers.get(watchdogId).delay, 15_000);
-    harness.fireTimeout(watchdogId);
-    await new Promise(resolve => setImmediate(resolve));
-
-    assert.equal(harness.sockets[0].closed, true);
-    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
-        { phase: 'connecting', context: 'controller', reason: 'timeout' },
-    ]);
-    assert.equal(harness.elements.get('share-text-prompt-status').textContent, 'diagnosed timeout:connecting');
-});
-
-test('Text controller watchdog diagnoses an opened socket that never authenticates', async () => {
-    const recorder = makeDiagnosticRecorder();
-    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
-    harness.documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
+test('Text creates an RTC link only after Create link and closes it on sign-out', async () => {
+    const calls = [];
+    const input = [];
+    let closed = false;
+    const harness = makeControllerHarness(async options => {
+        calls.push(options);
+        return {room:'a'.repeat(64),viewerKey:'b'.repeat(64),publish(value) {input.push(value);},close() {closed = true;}};
     });
-    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    harness.elements.get('share-text-prompt-credential').value = 'b'.repeat(64);
-
-    harness.elements.get('share-text-prompt-connect').click();
-    const initialWatchdog = [...harness.timers.keys()][0];
-    harness.sockets[0].open();
-    assert.equal(harness.timers.has(initialWatchdog), false, 'opening the socket replaces the no-open watchdog');
-    const authenticationWatchdog = [...harness.timers.keys()][0];
-    assert.equal(harness.timers.get(authenticationWatchdog).delay, 15_000);
-    harness.fireTimeout(authenticationWatchdog);
-    await new Promise(resolve => setImmediate(resolve));
-
-    assert.equal(harness.sockets[0].closed, true);
-    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
-        { phase: 'opened', context: 'controller', reason: 'timeout' },
-    ]);
-    assert.equal(harness.elements.get('share-text-prompt-status').textContent, 'diagnosed timeout:opened');
+    harness.publish({currentIndex:3,top:0,fs:102,cw:1444,ls:'normal',lh:'1.2em',speed:0.5,playing:false,theme:'lyrics'}, '<p>First lyric</p>');
+    signInAndOpenShare(harness);
+    assert.equal(calls.length, 0);
+    harness.elements.get('share-text-prompt-create').click();
+    await flushAsync();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].idToken, 'firebase-token');
+    assert.equal(input[0].html, '<p>First lyric</p>');
+    const link = new URL(harness.elements.get('share-text-prompt-link').value);
+    assert.equal(new URLSearchParams(link.hash.slice(1)).get('key'), 'b'.repeat(64));
+    assert.doesNotMatch(link.href, /firebase-token|signaling.example/);
+    harness.documentListeners.get('eclyrics-auth-changed')({detail: {user: null}});
+    assert.equal(closed, true);
 });
-
-test('Text controller clears its watchdog after authentication and helper errors', () => {
-    for (const response of [
-        { type: 'authenticated', active: false },
-        { type: 'error', message: 'The helper rejected the credential.' },
-    ]) {
-        const recorder = makeDiagnosticRecorder();
-        const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
-        harness.documentListeners.get('eclyrics-auth-changed')({
-            detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
-        });
-        harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-        harness.elements.get('share-text-prompt-credential').value = 'c'.repeat(64);
-        harness.elements.get('share-text-prompt-connect').click();
-        harness.sockets[0].open();
-        harness.sockets[0].receive(response);
-
-        assert.equal(harness.timers.size, 0, `${response.type} clears the authentication watchdog`);
-        assert.deepEqual(recorder.calls, [], `${response.type} is not diagnosed as a timeout`);
-    }
-});
-
-test('replacing the Text helper connection makes the previous watchdog harmless', async () => {
-    const recorder = makeDiagnosticRecorder();
-    const harness = makeControllerHarness({ diagnostics: recorder.diagnostics });
-    harness.documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
-    });
-    const credential = 'd'.repeat(64);
-    harness.elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    harness.elements.get('share-text-prompt-credential').value = credential;
-    harness.elements.get('share-text-prompt-connect').click();
-    const staleWatchdog = [...harness.timers.keys()][0];
-    const firstSocket = harness.sockets[0];
-
-    harness.window.eclyricsPromptSharing.connect('192.168.1.51:8765', credential);
-    const currentWatchdog = [...harness.timers.keys()][0];
-    const currentSocket = harness.sockets[1];
-    assert.equal(firstSocket.closed, true);
-    assert.notEqual(staleWatchdog, currentWatchdog);
-
-    harness.fireTimeout(staleWatchdog);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(currentSocket.closed, false);
-    assert.deepEqual(recorder.calls, [], 'the cleared connection cannot publish a stale timeout diagnosis');
-
-    harness.fireTimeout(currentWatchdog);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(recorder.calls.map(({ phase, context, reason }) => ({ phase, context, reason })), [
-        { phase: 'connecting', context: 'controller', reason: 'timeout' },
-    ]);
-});
-
-test('Text prompt updates cannot overwrite an active Image share', () => {
-    const harness = makeControllerHarness();
-    const { elements, documentListeners, sockets, publish, publishState, getShareState } = harness;
-    const credential = 'c'.repeat(64);
-    const token = 'd'.repeat(64);
-    const html = '<p>Text prompt</p>';
-
-    documentListeners.get('eclyrics-auth-changed')({
-        detail: { user: { uid: 'signed-in-controller', isAnonymous: false } },
-    });
-    elements.get('share-text-prompt-address').value = '192.168.1.50:8765';
-    elements.get('share-text-prompt-credential').value = credential;
-    publish({ currentIndex: 0, theme: 'lyrics' }, html);
-    elements.get('share-text-prompt-connect').click();
-    sockets[0].open();
-    sockets[0].receive({ type: 'authenticated', active: false });
-    elements.get('share-text-prompt-create').click();
-    sockets[0].receive({ type: 'created', token });
-    harness.flushTimers();
-
-    const imageState = {
-        kind: 'image',
-        mediaAssetId: 'e'.repeat(64),
-        blank: false,
-        currentIndex: 2,
-        scrollTop: 64,
-        speed: 1.5,
-        playing: true,
-        revision: 1,
-    };
-    publishState(imageState);
-    const updatesBeforeText = sockets[0].sent.filter(message => message.type === 'update').length;
-
-    publish({ currentIndex: 1, theme: 'bw' }, '<p>New Text prompt</p>');
-    harness.flushTimers();
-
-    assert.equal(getShareState().activeKind, 'image');
-    assert.equal(sockets[0].sent.filter(message => message.type === 'update').length, updatesBeforeText);
-    assert.deepEqual(sockets[0].sent.at(-1), { type: 'update', current: imageState });
-});
-
-test('Text sharing dialog explains the Windows helper and same-subnet setup', () => {
-    const textLyrics = read('public/modules/text-lyrics.html');
-    const download = /<a\b(?=[^>]*\bid="share-text-prompt-download-helper")(?=[^>]*\bhref="([^"]+)")[^>]*>([\s\S]*?)<\/a>/i.exec(textLyrics);
-
-    assert.ok(download, 'the Text share dialog has a helper download link');
-    assert.equal(
-        download[1],
-        'https://github.com/edsclcn/eclyrics/actions/workflows/desktop-review.yml',
-    );
-    assert.match(download[2], /Open Windows review workflow artifacts/);
-    assert.match(textLyrics, /the helper is not attached to a public release yet/i);
-    assert.match(textLyrics, /Share the Text prompt with devices on the same local subnet/i);
-    assert.match(textLyrics, /Run the Windows helper on this PC first/i);
-    assert.match(textLyrics, /If Windows Firewall asks, allow it on the Private network/i);
-    assert.match(textLyrics, /Choose the interface on the same subnet as the viewers/i);
-    assert.match(textLyrics, /per-process credential/i);
-    assert.match(textLyrics, /Viewers do not need Google sign-in; up to two can connect at once/i);
-    assert.match(textLyrics, /Revoke the link or stop the helper to end sharing/i);
-});
-
 test('Windows review and release workflows build and publish the helper at the linked artifact path', () => {
     const reviewWorkflow = read('.github/workflows/desktop-review.yml');
     const releaseWorkflow = read('.github/workflows/desktop-release.yml');

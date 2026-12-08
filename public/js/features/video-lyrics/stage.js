@@ -72,7 +72,7 @@
         probe.remove();
         return result;
     }
-    function create(host, onError = () => {}) {
+    function create(host, onError = () => {}, isSharedAssetUrl = () => false) {
         host.replaceChildren();
         const canvas = document.createElement('div'); canvas.className = 'video-stage-canvas';
         const lyric = document.createElement('div'); lyric.className = 'video-stage-lyric';
@@ -97,7 +97,28 @@
             let sharedMedia = false;
             let desktopBuiltIn = false;
             if (descriptor.blob instanceof Blob) { source = URL.createObjectURL(descriptor.blob); pendingUrl = source; }
-            else { try { const url = new URL(source, location.href); sharedMedia = descriptor.shared === true && typeof window.eclyricsPromptShareMediaOrigin === 'string' && url.origin === window.eclyricsPromptShareMediaOrigin; desktopBuiltIn = isTauri && url.origin === TAURI_VIDEO_ORIGIN && !url.username && !url.password && !url.hash && TAURI_VIDEO_ASSETS.has(`${url.pathname}${url.search}`); if ((url.origin !== location.origin && !sharedMedia && !desktopBuiltIn) || !['http:', 'https:'].includes(url.protocol)) throw new Error(); source = url.href; } catch { backgroundKey = null; onError('The video background source is invalid.'); return; } }
+            else {
+                try {
+                    const url = new URL(source, location.href);
+                    if (url.protocol === 'blob:') {
+                        if (descriptor.shared !== true || !isSharedAssetUrl(url.href, descriptor.sharedAssetId)) throw new Error();
+                    } else {
+                        sharedMedia = descriptor.shared === true
+                            && typeof window.eclyricsPromptShareMediaOrigin === 'string'
+                            && url.origin === window.eclyricsPromptShareMediaOrigin;
+                        desktopBuiltIn = isTauri && url.origin === TAURI_VIDEO_ORIGIN
+                            && !url.username && !url.password && !url.hash
+                            && TAURI_VIDEO_ASSETS.has(`${url.pathname}${url.search}`);
+                        if ((url.origin !== location.origin && !sharedMedia && !desktopBuiltIn)
+                            || !['http:', 'https:'].includes(url.protocol)) throw new Error();
+                    }
+                    source = url.href;
+                } catch {
+                    backgroundKey = null;
+                    onError('The video background source is invalid.');
+                    return;
+                }
+            }
             const video = document.createElement('video'); pendingVideo = video; video.playbackRate = latestPlaybackRate;
             if (sharedMedia) video.crossOrigin = 'anonymous';
             video.className = 'video-stage-video'; video.muted = true; video.loop = true; video.playsInline = true; video.preload = 'auto'; video.style.visibility = 'hidden'; canvas.prepend(video);

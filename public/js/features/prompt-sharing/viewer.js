@@ -2,7 +2,10 @@
     const MAX_PROMPT_HTML_LENGTH = 100_000;
     const STAGE_WIDTH = 1_920;
     const STAGE_HEIGHT = 1_080;
-    const VIEWER_CONNECT_TIMEOUT_MS = 15_000;
+    const FIRST_ENDPOINT_CONNECT_TIMEOUT_MS = 12_000;
+    const FALLBACK_ENDPOINT_CONNECT_TIMEOUT_MS = 2_000;
+    const VIEWER_CONNECT_DEADLINE_MS = 45_000;
+    const MAX_SHARE_ENDPOINTS = 16;
     const VALID_COLOR_CLASSES = new Set(['r', 'g', 'b', 'y', 'v', 'f', 'z', 'n', 'i', 'u']);
 
     const statusEl = document.getElementById('share-prompt-status');
@@ -32,11 +35,11 @@
             if (terminal || socket !== connection || activeConnectionInfo !== connectionInfo
                 || connectionAttempt !== connectionInfo.attempt || connectionInfo.phase === 'active') return;
 
+            if (tryNextEndpoint(connection, connectionInfo)) return;
             connectionInfo.timedOut = true;
-            showRetry('Connection timed out. Checking local-network access…');
             void reportConnectionFailure(connection, connectionInfo, 'timeout');
             if (connection.readyState < WebSocket.CLOSING) connection.close();
-        }, VIEWER_CONNECT_TIMEOUT_MS);
+        }, Math.max(0, Math.min(connectionInfo.endpointDeadlineAt, connectionInfo.deadlineAt) - Date.now()));
     }
 
     function setStatus(message) {
@@ -115,7 +118,7 @@
 
     function applyRenderState(current) {
         if (!validState(current)) {
-            stopViewer('The helper sent invalid prompt state. Ask the controller to reopen sharing.');
+            stopViewer('The shared prompt could not be displayed. Ask the person sharing it to create a new link.');
             return;
         }
         document.title = 'Shared Text Prompt';
@@ -184,10 +187,15 @@
 
     function reportConnectionFailure(connection, connectionInfo, reason = 'connection') {
         if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
+        if (shareLink?.room) {
+            const message = 'Could not connect. Keep the sharing tab open and check that both devices are on the same Wi-Fi.';
+            connectionFailed(connection, message);
+            return;
+        }
         const diagnostics = window.eclyricsLocalNetworkAccess;
         const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
             ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer', reason })
-            : Promise.resolve('Could not connect to the controller PC. Check the helper, same Wi-Fi, and firewall.');
+            : Promise.resolve('Could not connect to the computer sharing this prompt. Check that EC Lyrics Share is open and both computers use the same Wi-Fi.');
         connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
             if (activeConnectionInfo === connectionInfo && connectionAttempt === connectionInfo.attempt) {
                 connectionFailed(connection, message);
@@ -195,7 +203,7 @@
             return message;
         }).catch(() => {
             if (activeConnectionInfo === connectionInfo && connectionAttempt === connectionInfo.attempt) {
-                connectionFailed(connection, 'Could not confirm local-network permission. Check the helper PC, same Wi-Fi, and firewall.');
+                connectionFailed(connection, 'Could not connect to the computer sharing this prompt. Check that EC Lyrics Share is open and both computers use the same Wi-Fi.');
             }
         });
         return connectionInfo.failurePromise;
@@ -222,51 +230,92 @@
 
     function readShareLink() {
         const params = new URLSearchParams(window.location.hash.slice(1));
+        if (params.has('room') || params.has('key')) {
+            const room = params.get('room') || '';
+            const viewerKey = params.get('key') || '';
+            if (params.getAll('room').length !== 1 || params.getAll('key').length !== 1
+                || !/^[0-9a-f]{64}$/.test(room) || !/^[0-9a-f]{64}$/.test(viewerKey)) {
+                throw new Error('This Text prompt link is invalid.');
+            }
+            return { room, viewerKey };
+        }
         const token = params.get('lan') || '';
         if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('This prompt link is invalid.');
-        const endpoint = privateWebSocketEndpoint(params.get('endpoint') || '');
-        if (!endpoint) throw new Error('This prompt link has an invalid helper address. Ask the controller to create a new link.');
-        return { token, endpoint };
+        const endpointValues = params.getAll('endpoint');
+        if (!endpointValues.length || endpointValues.length > MAX_SHARE_ENDPOINTS) {
+            throw new Error('This prompt link is invalid. Ask the person sharing it to create a new link.');
+        }
+        const endpoints = [...new Set(endpointValues.map(privateWebSocketEndpoint))];
+        if (endpoints.some(endpoint => !endpoint)) {
+            throw new Error('This prompt link is invalid. Ask the person sharing it to create a new link.');
+        }
+        return { token, endpoints };
     }
 
-    function connect() {
-        if (terminal || connecting || (socket && socket.readyState < WebSocket.CLOSING)) return;
-        if (!shareLink) {
-            try {
-                shareLink = readShareLink();
-            } catch (error) {
-                setStatus(error.message);
-                connectButton.hidden = true;
-                return;
-            }
-        }
-
+    function tryNextEndpoint(connection, connectionInfo) {
+        if (connectionInfo.advancing || socket !== connection) return true;
+        if (shareLink.room) return false;
+        const nextEndpointIndex = connectionInfo.endpointIndex + 1;
+        if (nextEndpointIndex >= shareLink.endpoints.length || Date.now() >= connectionInfo.deadlineAt) return false;
+        connectionInfo.advancing = true;
+        clearConnectionWatchdog(connectionInfo);
         connecting = true;
-        connectButton.disabled = true;
-        connectButton.textContent = 'Connecting…';
-        setStatus('Connecting to the controller PC… allow the browser local-network prompt if it appears.');
-        const attempt = ++connectionAttempt;
-        const connectionInfo = { attempt, phase: 'connecting', failurePromise: null };
+        setStatus('Trying another connection…');
+        if (connection.readyState < WebSocket.CLOSING) connection.close();
+        openEndpoint(connectionInfo.attempt, nextEndpointIndex, connectionInfo.deadlineAt);
+        return true;
+    }
+
+    function openEndpoint(attempt, endpointIndex, deadlineAt) {
+        const endpoint = shareLink.endpoints?.[endpointIndex];
+        const endpointTimeoutMs = shareLink.room ? VIEWER_CONNECT_DEADLINE_MS : endpointIndex === 0
+            ? FIRST_ENDPOINT_CONNECT_TIMEOUT_MS
+            : FALLBACK_ENDPOINT_CONNECT_TIMEOUT_MS;
+        const connectionInfo = {
+            attempt,
+            endpointIndex,
+            endpoint,
+            deadlineAt,
+            endpointDeadlineAt: Math.min(deadlineAt, Date.now() + endpointTimeoutMs),
+            phase: 'connecting',
+            failurePromise: null,
+            advancing: false,
+        };
         activeConnectionInfo = connectionInfo;
-        const diagnostics = window.eclyricsLocalNetworkAccess;
-        const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
-            ? diagnostics.queryPermissionState()
-            : Promise.resolve('unknown');
-        const connection = new WebSocket(`${shareLink.endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
+        let connection;
+        try {
+            connection = shareLink.room
+                ? window.eclyricsPromptRTC.connectViewer({
+                    endpoint: window.eclyricsPromptShareEndpoint,
+                    room: shareLink.room,
+                    viewerKey: shareLink.viewerKey,
+                })
+                : new WebSocket(`${endpoint}/viewer/${encodeURIComponent(shareLink.token)}/ws`);
+        } catch {
+            showRetry('Could not connect to prompt sharing. Try again.');
+            return;
+        }
         socket = connection;
         startConnectionWatchdog(connection, connectionInfo);
-        void permissionProbe.then(permissionState => {
-            if (permissionState === 'denied' && activeConnectionInfo === connectionInfo
-                && connectionAttempt === attempt && connectionInfo.phase === 'connecting') {
-                statusMessageEl.textContent = typeof diagnostics?.deniedMessage === 'function'
-                    ? diagnostics.deniedMessage()
-                    : 'Local network access is denied. Allow it in this page’s Site settings, then reload and reconnect.';
-            }
-        });
+        if (!shareLink.room) {
+            const diagnostics = window.eclyricsLocalNetworkAccess;
+            const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
+                ? diagnostics.queryPermissionState('local')
+                : Promise.resolve('unknown');
+            void permissionProbe.then(permissionState => {
+                if (permissionState === 'denied' && activeConnectionInfo === connectionInfo
+                    && connectionAttempt === attempt && connectionInfo.phase === 'connecting') {
+                    statusMessageEl.textContent = typeof diagnostics?.deniedMessage === 'function'
+                        ? diagnostics.deniedMessage('local')
+                        : 'Your browser blocked EC Lyrics from connecting to devices on this Wi-Fi. Allow access in site settings, then retry.';
+                }
+            });
+        }
         connection.addEventListener('open', () => {
             if (socket !== connection) return;
             connectionInfo.phase = 'opened';
-            startConnectionWatchdog(connection, connectionInfo);
+            if (shareLink.room) clearConnectionWatchdog(connectionInfo);
+            else startConnectionWatchdog(connection, connectionInfo);
             connectButton.hidden = true;
             setStatus('Connected. Waiting for the shared prompt…');
         });
@@ -282,29 +331,57 @@
                 connecting = false;
                 connectionInfo.phase = 'active';
                 clearConnectionWatchdog(connectionInfo);
+                if (!shareLink.room) shareLink.endpoints = [endpoint, ...shareLink.endpoints.filter(candidate => candidate !== endpoint)];
                 applyRenderState(message.current);
             } else if (message.type === 'revoked') {
                 stopViewer('This prompt link was revoked.');
             } else if (message.type === 'full') {
-                stopViewer('This prompt already has two viewers.');
+                if (shareLink.room) connectionFailed(connection, 'This prompt already has two viewers. Try again when a viewer leaves.');
+                else stopViewer('This prompt already has two viewers.');
             } else if (message.type === 'unavailable') {
-                stopViewer('This prompt link is unavailable or the helper restarted.');
+                stopViewer('This prompt link has ended or the sharing tab was closed.');
             }
         });
         connection.addEventListener('close', () => {
             clearConnectionWatchdog(connectionInfo);
             if (socket !== connection) return;
             if (connectionInfo.phase === 'active') {
-                connectionFailed(connection, 'Disconnected from the controller PC. Check the same Wi-Fi and retry.');
-            } else {
-                void reportConnectionFailure(connection, connectionInfo);
+                connectionFailed(connection, 'Connection lost. Check that the sharing tab is still open, then try again.');
+            } else if (!tryNextEndpoint(connection, connectionInfo)) {
+                connectionInfo.timedOut = Date.now() >= connectionInfo.deadlineAt;
+                void reportConnectionFailure(connection, connectionInfo, connectionInfo.timedOut ? 'timeout' : 'connection');
             }
         });
         connection.addEventListener('error', () => {
             clearConnectionWatchdog(connectionInfo);
-            if (socket !== connection) return;
-            if (connectionInfo.phase !== 'active') void reportConnectionFailure(connection, connectionInfo);
+            if (socket !== connection || connectionInfo.phase === 'active') return;
+            if (!tryNextEndpoint(connection, connectionInfo)) {
+                connectionInfo.timedOut = Date.now() >= connectionInfo.deadlineAt;
+                void reportConnectionFailure(connection, connectionInfo, connectionInfo.timedOut ? 'timeout' : 'connection');
+            }
         });
+    }
+
+    function connect() {
+        if (terminal || connecting || (socket && socket.readyState < WebSocket.CLOSING)) return;
+        if (!shareLink) {
+            try {
+                shareLink = readShareLink();
+            } catch (error) {
+                setStatus(error.message);
+                connectButton.hidden = true;
+                return;
+            }
+        }
+
+        connecting = true;
+        const deadlineAt = Date.now() + VIEWER_CONNECT_DEADLINE_MS;
+        connectButton.disabled = true;
+        connectButton.textContent = 'Connecting…';
+        setStatus(shareLink.room
+            ? 'Connecting to the shared prompt…'
+            : 'Connecting to the computer sharing this prompt… allow access if your browser asks.');
+        openEndpoint(++connectionAttempt, 0, deadlineAt);
     }
 
     function onHashChange() {
@@ -331,7 +408,8 @@
         try {
             shareLink = readShareLink();
             connectButton.hidden = false;
-            setStatus('The prompt link changed. Click Connect to prompt to receive the current lyrics.');
+            if (shareLink.room) connect();
+            else setStatus('The prompt link changed. Click Connect to prompt to receive the current lyrics.');
         } catch (error) {
             shareLink = null;
             connectButton.hidden = true;
@@ -341,6 +419,9 @@
 
     window.addEventListener('hashchange', onHashChange);
     connectButton.addEventListener('click', connect);
+    const initialParams = new URLSearchParams(window.location.hash.slice(1));
+    if (initialParams.has('room') || initialParams.has('key')) connect();
+
 
     window.addEventListener('pagehide', () => {
         terminal = true;

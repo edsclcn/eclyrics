@@ -2177,6 +2177,12 @@ a:hover {
     padding-inline: 0.8rem;
 }
 
+#share-text-prompt-dialog [hidden],
+#image-prompt-share-dialog [hidden],
+#video-prompt-share-dialog [hidden] {
+    display: none !important;
+}
+
 .lineup-dialog__table-wrap {
     flex: 1 1 auto;
     min-height: 0;

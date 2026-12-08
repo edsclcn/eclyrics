@@ -2,21 +2,22 @@
     const KNOWN_STATES = new Set(['granted', 'denied', 'prompt']);
     const PERMISSION_QUERY_TIMEOUT_MS = 1_000;
 
-    async function queryPermissionState() {
+    async function queryPermissionState(target = 'local') {
         try {
             if (!navigator.permissions || typeof navigator.permissions.query !== 'function') return 'unknown';
-            const permission = await navigator.permissions.query({ name: 'local-network' });
+            const name = target === 'loopback' ? 'loopback-network' : 'local-network';
+            const permission = await navigator.permissions.query({ name });
             return KNOWN_STATES.has(permission?.state) ? permission.state : 'unknown';
         } catch {
             return 'unknown';
         }
     }
 
-    async function queryPermissionStateWithTimeout() {
+    async function queryPermissionStateWithTimeout(target) {
         let timer;
         try {
             return await Promise.race([
-                queryPermissionState(),
+                queryPermissionState(target),
                 new Promise(resolve => {
                     timer = window.setTimeout(() => resolve('unknown'), PERMISSION_QUERY_TIMEOUT_MS);
                 }),
@@ -26,67 +27,73 @@
         }
     }
 
-    function deniedMessage() {
-        return 'Your browser reports local-network access is blocked for this site. Open this page’s Site settings from the address bar, set Local network or Local network access to Allow, reload, then reconnect.';
+    function deniedMessage(target = 'local') {
+        const place = target === 'loopback' ? 'this computer' : 'this Wi-Fi network';
+        return `Your browser blocked EC Lyrics from connecting to devices on ${place}. Open the site settings from the address bar, allow access, then try again.`;
+    }
+
+    async function describeBootstrapFailure() {
+        const permissionState = await queryPermissionStateWithTimeout('loopback');
+        if (permissionState === 'denied') return deniedMessage('loopback');
+        return 'EC Lyrics Share could not be found on this computer. Open EC Lyrics Share, then try again. If your browser asks to connect to devices on this computer, choose Allow.';
     }
 
     function describeTimeout({ phase, context, permissionState }) {
+        const permissionTarget = context === 'controller' ? 'loopback' : 'local';
         const connectionMessage = context === 'controller'
             ? phase === 'opened'
-                ? 'The helper connection opened, but the controller was not authenticated before the timeout. Check the 64-character helper credential and helper output.'
-                : 'The helper connection did not open before the timeout.'
+                ? 'EC Lyrics Share opened, but the connection was not ready in time.'
+                : 'EC Lyrics Share did not respond in time.'
             : phase === 'opened'
-                ? 'The helper connection opened, but no prompt arrived before the timeout. Check that the share link is active and the helper is still running.'
-                : 'The helper connection did not open before the timeout.';
+                ? 'The shared prompt did not arrive in time. Ask the person sharing it to check that the link is active.'
+                : 'The computer sharing this prompt did not respond in time.';
 
-        if (permissionState === 'denied') return `${connectionMessage} ${deniedMessage()}`;
-        if (permissionState === 'granted') {
-            const nextStep = phase === 'opened'
-                ? context === 'controller'
-                    ? 'The browser reports local-network access is allowed, so verify the helper credential and inspect the helper output.'
-                    : 'The browser reports local-network access is allowed, so verify the share link and inspect the helper output.'
-                : 'The browser reports local-network access is allowed, but no connection opened. Check the helper address and port, same network, and firewall.';
-            return `${connectionMessage} ${nextStep}`;
-        }
+        if (permissionState === 'denied') return `${connectionMessage} ${deniedMessage(permissionTarget)}`;
         if (permissionState === 'prompt') {
-            return `${connectionMessage} The browser has not recorded a local-network permission decision. If no prompt appeared, open this page’s Site settings from the address bar and allow Local network or Local network access, then reconnect.`;
+            if (context === 'controller') {
+                return `${connectionMessage} Your browser may still need permission to connect to EC Lyrics Share on this computer. Open site settings from the address bar, allow access, then try again.`;
+            }
+            return `${connectionMessage} Your browser may still need permission to connect to devices on this Wi-Fi. Open site settings from the address bar, allow access, then try again.`;
         }
-        const nextStep = phase === 'opened'
-            ? context === 'controller'
-                ? 'Check the helper credential and output, and allow any browser local-network permission request before retrying.'
-                : 'Check that the share link is active and the helper is running, and allow any browser local-network permission request before retrying.'
-            : 'Check the helper address and port, same network, and firewall; allow any browser local-network permission request before retrying.';
-        return `${connectionMessage} The browser could not report the local-network permission state. ${nextStep}`;
+        if (context === 'controller') {
+            return `${connectionMessage} Make sure EC Lyrics Share is still open on this computer.`;
+        }
+        return `${connectionMessage} Make sure both computers are on the same Wi-Fi and EC Lyrics Share is still open.`;
     }
 
     async function describeConnectionFailure({ phase = 'before-open', context = 'viewer', reason = 'connection' } = {}) {
         const isTimeout = reason === 'timeout';
-        const permissionState = await queryPermissionStateWithTimeout();
+        const permissionTarget = context === 'controller' ? 'loopback' : 'local';
+        const permissionState = await queryPermissionStateWithTimeout(permissionTarget);
 
         if (isTimeout) return describeTimeout({ phase, context, permissionState });
 
         if (context === 'controller' && phase === 'opened') {
-            return 'The helper connection opened but closed before the controller credential was accepted. Check the 64-character helper credential and the helper output, then reconnect.';
+            return 'EC Lyrics Share closed the connection before it was ready. Make sure it is open, then try again.';
         }
         if (context === 'controller' && phase === 'authenticated') {
-            return 'The helper disconnected after accepting the controller credential. Check that it is still running, then reconnect; an existing link stays active until revoked or the helper stops.';
+            return 'EC Lyrics Share closed. The existing link stays active until you revoke it or close EC Lyrics Share.';
         }
         if (phase === 'opened') {
-            return 'The helper connection opened but did not provide the prompt. Check that the share link is active and the helper has not stopped.';
+            return 'The shared prompt did not arrive. Ask the person sharing it to check that the link is active and EC Lyrics Share is open.';
         }
-        if (permissionState === 'denied') return deniedMessage();
-        if (permissionState === 'granted') {
-            return 'The browser reports local-network access is allowed, but the helper could not be reached. Check that the helper is running, the address and port are correct, both devices are on the same network, and the firewall allows the helper.';
-        }
+        if (permissionState === 'denied') return deniedMessage(permissionTarget);
         if (permissionState === 'prompt') {
-            return 'The browser has not recorded a local-network permission decision. If no prompt appeared, open this page’s Site settings from the address bar and allow Local network or Local network access. Also check that the helper is running, the address and port are correct, both devices are on the same network, and the firewall allows the helper.';
+            if (context === 'controller') {
+                return 'Your browser may need permission to connect to EC Lyrics Share on this computer. If no prompt appeared, open site settings from the address bar, allow access, then try again.';
+            }
+            return 'Your browser may need permission to connect to devices on this Wi-Fi. If no prompt appeared, open site settings from the address bar, allow access, then try again.';
         }
-        return 'The browser could not report the local-network permission state. Check that the helper is running, the address and port are correct, both devices are on the same network, and the firewall allows the helper. If the browser shows a local-network permission request, allow it and retry.';
+        if (context === 'controller') {
+            return 'Could not connect to EC Lyrics Share on this computer. Make sure it is open, then try again.';
+        }
+        return 'Could not connect to the computer sharing this prompt. Make sure both computers are on the same Wi-Fi and EC Lyrics Share is open.';
     }
 
     window.eclyricsLocalNetworkAccess = Object.freeze({
         queryPermissionState,
         deniedMessage,
+        describeBootstrapFailure,
         describeConnectionFailure,
     });
 })();

@@ -14,9 +14,6 @@
     const shareElements = {
         close: document.getElementById('video-prompt-share-close'),
         backdrop: document.getElementById('video-prompt-share-backdrop'),
-        address: document.getElementById('video-prompt-share-address'),
-        credential: document.getElementById('video-prompt-share-credential'),
-        connect: document.getElementById('video-prompt-share-connect'),
         create: document.getElementById('video-prompt-share-create'),
         copy: document.getElementById('video-prompt-share-copy'),
         revoke: document.getElementById('video-prompt-share-revoke'),
@@ -39,14 +36,12 @@
     let shareToken = '';
     let shareRevision = Date.now();
     let shareAssets = { token: '', media: new Map(), fonts: new Map() };
-    let lastPublishedSharePayload = null;
     let pendingShareSnapshot = null;
     let sharePumpRunning = false;
     let sharePumpPromise = Promise.resolve();
     let shareLastSignature = '';
     let shareLastSentAt = 0;
     let shareLastError = '';
-    let sharePoll = 0;
     let sharePlaybackTick = 0;
 
     function promptSharing() { return window.eclyricsPromptSharing; }
@@ -60,7 +55,6 @@
     function resetShareAssets(token) {
         shareToken = token || '';
         shareAssets = { token: shareToken, media: new Map(), fonts: new Map() };
-        lastPublishedSharePayload = null;
         shareLastSignature = '';
         shareLastSentAt = 0;
         pendingShareSnapshot = null;
@@ -71,12 +65,13 @@
         if (!remote?.shareToken && shareToken) {
             shareEnabled = false;
             resetShareAssets('');
+            shareElements.link.value = '';
         }
         if (remote?.shareToken && remote.shareToken !== shareToken && remote.activeKind === 'video') {
             resetShareAssets(remote.shareToken);
             shareEnabled = true;
         }
-        if (remote?.shareToken && remote.activeKind !== 'text' && remote.activeKind !== 'video') {
+        if (remote?.shareToken && remote.activeKind !== 'video') {
             shareEnabled = false;
             pendingShareSnapshot = null;
         }
@@ -85,40 +80,26 @@
     function updateShareControls() {
         if (!shareButton || !shareDialog || useNativeOutput) return;
         const { sharing, remote } = currentShareState();
-        const activeVideo = Boolean(remote.shareToken && remote.activeKind === 'video');
-        const activeOther = Boolean(remote.shareToken && !activeVideo);
-        if (activeVideo) shareEnabled = true;
+        const activeVideo = remote.ready && remote.activeKind === 'video';
+        const activeOther = Boolean(remote.activeKind && remote.activeKind !== 'video');
         shareButton.disabled = !shareSignedIn;
-        shareElements.connect.hidden = Boolean(remote.connected);
-        shareElements.connect.disabled = !shareSignedIn || Boolean(remote.connected);
-        shareElements.address.disabled = Boolean(remote.connected);
-        shareElements.credential.disabled = Boolean(remote.connected);
-        shareElements.create.hidden = !remote.connected || Boolean(remote.shareToken);
-        shareElements.create.disabled = !shareSignedIn || !remote.connected || Boolean(remote.shareToken);
+        shareElements.create.hidden = Boolean(activeVideo || activeOther);
+        shareElements.create.disabled = !shareSignedIn || Boolean(remote.creating);
         shareElements.copy.hidden = !activeVideo;
-        shareElements.copy.disabled = !activeVideo;
         shareElements.revoke.hidden = !activeVideo;
-        shareElements.revoke.disabled = !activeVideo || !remote.connected;
         shareElements.link.hidden = !activeVideo;
-        if (activeVideo && sharing) {
-            try { shareElements.link.value = sharing.createShareUrl('share-video-prompter.html'); }
-            catch { shareElements.link.value = ''; shareElements.link.hidden = true; }
-        }
-        if (activeOther && shareDialog.hidden === false) {
-            shareElements.create.hidden = true;
-        }
+        const link = activeVideo ? sharing.createShareUrl('share-video-prompter.html') : '';
+        if (shareElements.link.value !== link) shareElements.link.value = link;
     }
     function openShareDialog() {
         if (!shareDialog) return;
         shareDialog.hidden = false;
-        updateShareControls();
         const { remote } = currentShareState();
-        if (!shareSignedIn) shareStatus('Sign in with Google before sharing a Video prompt.', true);
-        else if (remote.shareToken && remote.activeKind !== 'video') {
-            shareStatus(`The helper already has an active ${remote.activeKind || 'prompt'} share. Revoke it in that prompt’s dialog before starting a Video share.`, true);
-        } else if (remote.shareToken) shareStatus('Video link active until revoked or the helper stops · up to two viewers can connect.');
-        else if (remote.connected) shareStatus('Helper connected. Choose Create link to share the current Video prompt.');
-        else shareStatus('Run the helper on this PC, enter its private address and one-time credential, then connect.');
+        updateShareControls();
+        if (remote.activeKind && remote.activeKind !== 'video') shareStatus('Revoke the current link before sharing this prompt.');
+        else if (remote.ready) shareStatus('Keep this tab open while people are viewing.');
+        else if (remote.creating) shareStatus('Creating link…');
+        else shareStatus('');
     }
     function closeShareDialog() { shareDialog.hidden = true; shareButton?.focus(); }
 
@@ -159,13 +140,12 @@
     }
     async function uploadShareAsset(role, blob, mimeType) {
         const cache = role === 'font' ? shareAssets.fonts : shareAssets.media;
-        if (cache.has(blob)) return { assetId: cache.get(blob), uploaded: false };
+        if (cache.has(blob)) return cache.get(blob);
         const token = shareToken;
         const response = await promptSharing().uploadAsset(blob, role, mimeType);
-        if (!/^[0-9a-f]{64}$/.test(response?.assetId || '')) throw new Error('The helper returned an invalid media address.');
+        if (!/^[0-9a-f]{64}$/.test(response?.assetId || '')) throw new Error('Could not share this media file.');
         if (shareToken !== token || !shareEnabled) throw new Error('The share ended during media upload.');
-        cache.set(blob, response.assetId);
-        return { assetId: response.assetId, uploaded: true };
+        return response.assetId;
     }
 
     function isLatestShareSnapshot(signature, token) {
@@ -174,47 +154,12 @@
             && remote?.connected && remote.shareToken === token;
     }
 
-    function cleanupStaleShareAssets(snapshot, token, staleAssets) {
-        if (!staleAssets.length || !shareEnabled || shareToken !== token) return;
-        const remote = promptSharing()?.getShareState?.();
-        if (!remote?.connected || remote.shareToken !== token) return;
-        staleAssets.forEach(({ role, blob }) => {
-            (role === 'font' ? shareAssets.fonts : shareAssets.media).delete(blob);
-        });
-        if (!lastPublishedSharePayload) {
-            const settings = { ...snapshot.settings };
-            if (!window.eclyricsVideoFonts.allowedFamilies.includes(settings.fontFamily)) settings.fontFamily = 'Satoshi';
-            lastPublishedSharePayload = {
-                kind: 'video',
-                revision: Math.max(Date.now(), shareRevision + 1),
-                text: snapshot.text,
-                settings,
-                effectiveFontSize: settings.fontSize,
-                background: null,
-                mediaAssetId: null,
-                font: null,
-                fontAssetId: null,
-                playback: snapshot.playback,
-            };
-        }
-        promptSharing().publishState(lastPublishedSharePayload);
-        shareRevision = Math.max(shareRevision, lastPublishedSharePayload.revision);
-    }
-
-    function retainOnlyCurrentAsset(cache, blob) {
-        const assetId = blob instanceof Blob ? cache.get(blob) : null;
-        cache.clear();
-        if (assetId) cache.set(blob, assetId);
-    }
-
     async function publishShareSnapshot(snapshot) {
         const { sharing, remote } = currentShareState();
-        if (!sharing || !remote.shareToken || (!shareEnabled && remote.activeKind !== 'video')) return;
-        if (remote.activeKind !== 'video' && remote.activeKind !== 'text') return;
+        if (!sharing || !remote.shareToken || !shareEnabled || remote.activeKind !== 'video') return;
         if (shareAssets.token !== remote.shareToken) resetShareAssets(remote.shareToken);
         const token = remote.shareToken;
         const signature = shareSignature(snapshot);
-        const staleAssets = [];
         let background = null;
         let mediaAssetId = null;
         const source = snapshot.background;
@@ -227,11 +172,8 @@
                 if (!source.blob.size || source.blob.size > MAX_VIDEO_BYTES) throw new Error('Shared custom videos must be 64 MiB or smaller. The local prompter still works.');
                 const mimeType = backgroundMime(source);
                 if (!mimeType) throw new Error('This custom video format cannot be shared. Use MP4, WebM, or Ogg video.');
-                shareStatus('Uploading the custom Video background to the local helper…');
-                const uploaded = await uploadShareAsset('media', source.blob, mimeType);
-                mediaAssetId = uploaded.assetId;
-                if (uploaded.uploaded) staleAssets.push({ role: 'media', blob: source.blob });
-                if (!isLatestShareSnapshot(signature, token)) { cleanupStaleShareAssets(snapshot, token, staleAssets); return; }
+                mediaAssetId = await uploadShareAsset('media', source.blob, mimeType);
+                if (!isLatestShareSnapshot(signature, token)) return;
                 background = { kind: 'custom', id: source.id, version: source.version || '1', name: source.name || 'Custom video' };
             }
         }
@@ -242,15 +184,12 @@
             if (!(snapshot.font.blob instanceof Blob)) throw new Error('The selected custom font cannot be shared. Select it again and retry.');
             if (!snapshot.font.blob.size || snapshot.font.blob.size > 10 * 1024 * 1024) throw new Error('Shared custom fonts must be 10 MiB or smaller.');
             const mimeType = snapshot.font.blob.type || 'application/octet-stream';
-            shareStatus('Uploading the selected custom font to the local helper…');
-            const uploaded = await uploadShareAsset('font', snapshot.font.blob, mimeType);
-            fontAssetId = uploaded.assetId;
-            if (uploaded.uploaded) staleAssets.push({ role: 'font', blob: snapshot.font.blob });
-            if (!isLatestShareSnapshot(signature, token)) { cleanupStaleShareAssets(snapshot, token, staleAssets); return; }
+            fontAssetId = await uploadShareAsset('font', snapshot.font.blob, mimeType);
+            if (!isLatestShareSnapshot(signature, token)) return;
             font = { family: snapshot.font.family, name: snapshot.font.name, category: snapshot.font.category };
         }
 
-        if (!isLatestShareSnapshot(signature, token)) { cleanupStaleShareAssets(snapshot, token, staleAssets); return; }
+        if (!isLatestShareSnapshot(signature, token)) return;
         const latest = promptSharing()?.getShareState?.();
         if (!latest?.connected || latest.shareToken !== token) return;
         shareRevision = Math.max(Date.now(), shareRevision + 1);
@@ -267,12 +206,12 @@
             playback: snapshot.playback,
         };
         sharing.publishState(nextState);
-        lastPublishedSharePayload = nextState;
-        retainOnlyCurrentAsset(shareAssets.media, background?.kind === 'custom' ? source?.blob : null);
-        retainOnlyCurrentAsset(shareAssets.fonts, fontAssetId ? snapshot.font?.blob : null);
+        shareAssets.media.clear();
+        shareAssets.fonts.clear();
+        if (mediaAssetId) shareAssets.media.set(source.blob, mediaAssetId);
+        if (fontAssetId) shareAssets.fonts.set(snapshot.font.blob, fontAssetId);
         shareLastSentAt = Date.now();
         shareLastError = '';
-        shareStatus('Video link active until revoked or the helper stops · up to two viewers can connect.');
         updateShareControls();
     }
     function startSharePump() {
@@ -294,8 +233,8 @@
     function queueVideoShare(preview, effectiveFontSize, force = false) {
         if (useNativeOutput) return Promise.resolve();
         const { remote } = currentShareState();
-        if (!remote.shareToken || (remote.activeKind !== 'video' && !shareEnabled)) return Promise.resolve();
-        if (remote.activeKind === 'video') shareEnabled = true;
+        if (!remote.shareToken || remote.activeKind !== 'video') return Promise.resolve();
+        shareEnabled = true;
         if (remote.shareToken !== shareToken) resetShareAssets(remote.shareToken);
         const snapshot = makeShareSnapshot(preview, effectiveFontSize);
         const signature = shareSignature(snapshot);
@@ -306,63 +245,23 @@
         shareLastError = '';
         return startSharePump();
     }
-    async function connectVideoShare() {
-        const sharing = promptSharing();
-        if (!sharing) { shareStatus('Video sharing is not available in this app build.', true); return; }
-        shareElements.connect.disabled = true;
-        shareStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
-        try {
-            await sharing.connectAndWait(shareElements.address.value, shareElements.credential.value);
-            const remote = sharing.getShareState();
-            updateShareControls();
-            if (remote.shareToken && remote.activeKind === 'video') {
-                resetShareAssets(remote.shareToken);
-                shareEnabled = true;
-                shareStatus('Reconnected to the active Video share. The link is still available.');
-                const preview = payload(true);
-                const effective = Number.parseFloat(document.querySelector('#video-lyrics-preview-stage .video-stage-lyric')?.style.fontSize) || preview.settings.fontSize;
-                await queueVideoShare(preview, effective, true);
-            } else if (remote.shareToken) {
-                shareStatus(`The helper already has an active ${remote.activeKind || 'prompt'} share. Revoke it in that prompt’s dialog before starting a Video share.`, true);
-            } else {
-                shareStatus('Helper connected. Choose Create link to share the current Video prompt.');
-            }
-        } catch (error) {
-            shareStatus(error?.message || 'Could not connect to the helper. Check its address, credential, and browser local-network permission.', true);
-        }
-        updateShareControls();
-    }
     async function createVideoShare() {
         const sharing = promptSharing();
-        const remote = sharing?.getShareState?.();
-        if (!sharing || !remote?.connected) { shareStatus('Connect to the helper before creating a link.', true); return; }
-        if (remote.shareToken && remote.activeKind !== 'video') {
-            shareStatus(`The helper already has an active ${remote.activeKind || 'prompt'} share. Revoke it in that prompt’s dialog first.`, true);
-            return;
-        }
-        let createdToken = '';
+        if (!sharing || sharing.getShareState().activeKind) return;
+        let token;
+        shareStatus('Creating link…');
         try {
-            if (!remote.shareToken) createdToken = await sharing.ensureShare();
-            const current = sharing.getShareState();
-            if (current.shareToken !== (createdToken || remote.shareToken)) throw new Error('The helper share changed before the Video prompt could be sent.');
-            resetShareAssets(current.shareToken);
-            shareEnabled = true;
+            token = await sharing.ensureShare('video');
             const preview = payload(true);
             const effective = Number.parseFloat(document.querySelector('#video-lyrics-preview-stage .video-stage-lyric')?.style.fontSize) || preview.settings.fontSize;
             await queueVideoShare(preview, effective, true);
             if (shareLastError) throw new Error(shareLastError);
             const latest = sharing.getShareState();
-            if (latest.activeKind !== 'video' || !latest.shareToken) throw new Error('The helper did not accept the Video prompt.');
-            shareElements.link.value = sharing.createShareUrl('share-video-prompter.html');
-            shareElements.link.hidden = false;
-            shareStatus(createdToken ? 'Video link created. Copy it to share with up to two viewers.' : 'Video prompt updated for the active share link.');
+            if (latest.shareToken !== token || !latest.ready) throw new Error('Could not create the Video link. Try again.');
+            shareStatus('Link ready. Keep this tab open while people are viewing.');
         } catch (error) {
-            if (createdToken) {
-                sharing.revoke();
-                shareEnabled = false;
-                resetShareAssets('');
-            }
-            shareStatus(error?.message || 'Could not create the Video share. Check the helper connection and try again.', true);
+            if (token) sharing.revoke(token);
+            shareStatus(error?.message || 'Could not create the Video link. Try again.', true);
         }
         updateShareControls();
     }
@@ -374,22 +273,7 @@
         const sharing = promptSharing();
         const remote = sharing?.getShareState?.();
         if (!remote?.connected || remote.activeKind !== 'video' || !remote.shareToken) return;
-        shareEnabled = false;
-        pendingShareSnapshot = null;
-        sharing.revoke();
-        shareStatus('Revoking the Video link…');
-        const startedAt = Date.now();
-        const confirm = () => {
-            const current = sharing.getShareState();
-            updateShareControls();
-            if (!current.shareToken) {
-                resetShareAssets('');
-                shareEnabled = false;
-                shareStatus('Video share link revoked.');
-            } else if (Date.now() - startedAt < 5000) window.setTimeout(confirm, 150);
-            else shareStatus('Revoke request sent. Viewers disconnect when the helper confirms it.');
-        };
-        window.setTimeout(confirm, 150);
+        sharing.revoke(remote.shareToken);
     }
     function initVideoShare() {
         if (!shareButton || !shareDialog) return;
@@ -397,7 +281,6 @@
         shareButton.addEventListener('click', openShareDialog);
         shareElements.close?.addEventListener('click', closeShareDialog);
         shareElements.backdrop?.addEventListener('click', closeShareDialog);
-        shareElements.connect?.addEventListener('click', () => void connectVideoShare());
         shareElements.create?.addEventListener('click', () => void createVideoShare());
         shareElements.copy?.addEventListener('click', () => void copyVideoShareLink());
         shareElements.revoke?.addEventListener('click', revokeVideoShare);
@@ -407,22 +290,16 @@
             shareSignedIn = Boolean(user?.uid && !user.isAnonymous);
             updateShareControls();
         });
+        document.addEventListener('eclyrics-prompt-share-changed', event => {
+            updateShareControls();
+            if (event.detail?.kind === 'video' && event.detail.message) shareStatus(event.detail.message);
+        });
         if (window.__eclyricsAuth?.ready) {
             const user = window.__eclyricsAuth.user;
             shareSignedIn = Boolean(user?.uid && !user.isAnonymous);
         }
         shareButton.disabled = !shareSignedIn;
-        sharePoll = window.setInterval(() => {
-            if (!shareDialog.hidden) updateShareControls();
-        }, 500);
         sharePlaybackTick = window.setInterval(() => {
-            if (!shareEnabled) {
-                const remote = promptSharing()?.getShareState?.();
-                if (remote?.shareToken && remote.activeKind === 'video') {
-                    resetShareAssets(remote.shareToken);
-                    shareEnabled = true;
-                }
-            }
             if (!shareEnabled) return;
             const preview = payload(true);
             const effective = Number.parseFloat(document.querySelector('#video-lyrics-preview-stage .video-stage-lyric')?.style.fontSize) || preview.settings.fontSize;
@@ -484,5 +361,5 @@
     });
     const closedCheck = setInterval(() => { if (popup?.closed) { popup = null; ready = false; api.status('Video prompter closed.'); } }, 1000);
     initVideoShare();
-    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePoll); clearInterval(sharePlaybackTick); stage.destroy(); });
+    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePlaybackTick); stage.destroy(); });
 })();

@@ -10,12 +10,13 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, Path, State,
+        ConnectInfo, Path, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
 use if_addrs::{IfAddr, get_if_addrs};
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinSet};
 
 const DEFAULT_PORT: u16 = 8765;
+const BOOTSTRAP_PORT: u16 = 8766;
 const DEFAULT_ALLOWED_ORIGIN: &str = "https://eclyrics.web.app";
 const MAX_VIEWERS: usize = 2;
 const MAX_PROMPT_HTML_LENGTH: usize = 100_000;
@@ -37,13 +39,23 @@ const MAX_SESSION_TOTAL_ASSET_LENGTH: usize = MAX_SESSION_MEDIA_LENGTH + MAX_FON
 const MAX_ASSETS_PER_ROLE: usize = 2;
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROLLER_TICKET_LIFETIME: Duration = Duration::from_secs(60);
+const MAX_PENDING_CONTROLLER_TICKETS: usize = 64;
+const BOOTSTRAP_HOST: &str = "127.0.0.1:8766";
+const MAX_BOOTSTRAP_BODY_LENGTH: usize = 2;
 
 #[derive(Clone)]
 struct AppState {
-    controller_secret: Arc<str>,
     allowed_origins: Arc<HashSet<String>>,
     session: Arc<Mutex<Option<LiveSession>>>,
+    controller_tickets: Arc<Mutex<HashMap<String, Instant>>>,
     local_subnet: Ipv4Subnet,
+}
+
+#[derive(Clone)]
+struct BootstrapState {
+    endpoints: Arc<Vec<String>>,
+    controller: AppState,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,8 +264,8 @@ enum ServerEvent {
     rename_all_fields = "camelCase"
 )]
 enum ControllerMessage {
-    Authenticate {
-        credential: String,
+    AuthenticateTicket {
+        ticket: String,
     },
     Create,
     Update {
@@ -289,13 +301,13 @@ async fn run() -> Result<(), String> {
     let listeners = resolve_listeners(options.bind_address, &interfaces)?;
     let mut allowed_origin_list: Vec<String> = options.allowed_origins.iter().cloned().collect();
     allowed_origin_list.sort();
-    let controller_secret = random_token()?;
-    let controller_secret: Arc<str> = Arc::from(controller_secret.as_str());
     let allowed_origins = Arc::new(options.allowed_origins);
     let session = Arc::new(Mutex::new(None));
+    let controller_tickets = Arc::new(Mutex::new(HashMap::new()));
 
     let mut servers = JoinSet::new();
     let mut started_listeners = 0;
+    let mut endpoint_candidates = Vec::new();
     for listener_config in listeners {
         let listener = match tokio::net::TcpListener::bind(listener_config.address).await {
             Ok(listener) => listener,
@@ -321,10 +333,11 @@ async fn run() -> Result<(), String> {
             listener_config.subnet.display()
         );
         started_listeners += 1;
+        endpoint_candidates.push(format!("ws://{}", listener_config.address));
         let state = AppState {
-            controller_secret: controller_secret.clone(),
             allowed_origins: allowed_origins.clone(),
             session: session.clone(),
+            controller_tickets: controller_tickets.clone(),
             local_subnet: listener_config.subnet,
         };
         servers.spawn(async move {
@@ -339,17 +352,40 @@ async fn run() -> Result<(), String> {
         return Err("Could not listen on any detected RFC1918 IPv4 interface.".to_string());
     }
 
+    let bootstrap_address = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, BOOTSTRAP_PORT));
+    let bootstrap_listener = tokio::net::TcpListener::bind(bootstrap_address)
+        .await
+        .map_err(|error| {
+            format!("could not listen for browser connection on {bootstrap_address}: {error}")
+        })?;
+    let bootstrap_state = BootstrapState {
+        endpoints: Arc::new(endpoint_candidates),
+        controller: AppState {
+            allowed_origins: allowed_origins.clone(),
+            session,
+            controller_tickets,
+            // The bootstrap listener checks loopback directly; this subnet is
+            // not used to authorize its controller WebSocket.
+            local_subnet: Ipv4Subnet::new(Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)),
+        },
+    };
+    servers.spawn(async move {
+        axum::serve(
+            bootstrap_listener,
+            bootstrap_app(bootstrap_state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+
     println!(
         "Listening only on those private IPv4 interfaces; do not configure public port forwarding."
     );
+    println!("Browser connection is available on this computer.");
     println!(
         "Allowed controller origins: {}",
         allowed_origin_list.join(", ")
     );
-    println!(
-        "Controller credential (copy to the Text sharing dialog; per-process and not saved): {controller_secret}"
-    );
-    println!("Copy one listed private address and this credential into a prompt sharing dialog.");
+    println!("Open EC Lyrics in a browser on this computer to create a share link.");
     println!(
         "Keep this process running while viewers are connected. Ctrl+C stops the in-memory share."
     );
@@ -364,13 +400,232 @@ async fn run() -> Result<(), String> {
 
 fn app_for_state(state: AppState) -> Router {
     Router::new()
-        .route("/controller", get(controller_upgrade))
         .route("/viewer/{token}/ws", get(viewer_upgrade))
         .route(
             "/viewer/{token}/media/{asset_id}",
             get(get_media).head(head_media).options(media_preflight),
         )
         .with_state(state)
+}
+
+fn bootstrap_app(state: BootstrapState) -> Router {
+    Router::new()
+        .route("/controller", get(bootstrap_controller_upgrade))
+        .route(
+            "/controller/bootstrap",
+            post(issue_controller_ticket).options(bootstrap_preflight),
+        )
+        .layer(middleware::from_fn(add_no_store_header))
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BootstrapResponse {
+    endpoints: Vec<String>,
+    ticket: String,
+    expires_in_ms: u64,
+}
+
+async fn issue_controller_ticket(
+    ConnectInfo(remote_address): ConnectInfo<SocketAddr>,
+    State(state): State<BootstrapState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !remote_address.ip().is_loopback() || !has_expected_bootstrap_host(&headers) {
+        return bootstrap_response(
+            StatusCode::FORBIDDEN,
+            "Browser connection is not allowed.",
+            None,
+        );
+    }
+    let Some(origin) = allowed_bootstrap_origin(&headers, &state) else {
+        return bootstrap_response(
+            StatusCode::FORBIDDEN,
+            "Browser origin is not allowed.",
+            None,
+        );
+    };
+    if !valid_bootstrap_body(&headers, &body) {
+        return bootstrap_response(
+            StatusCode::BAD_REQUEST,
+            "The browser connection request is invalid.",
+            Some(&origin),
+        );
+    }
+
+    let ticket = match random_token() {
+        Ok(ticket) => ticket,
+        Err(_) => {
+            return bootstrap_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not prepare a browser connection.",
+                Some(&origin),
+            );
+        }
+    };
+    let now = Instant::now();
+    {
+        let mut tickets = state
+            .controller
+            .controller_tickets
+            .lock()
+            .expect("controller ticket mutex poisoned");
+        tickets.retain(|_, expires_at| *expires_at > now);
+        if tickets.len() >= MAX_PENDING_CONTROLLER_TICKETS {
+            return bootstrap_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many browser connections are waiting. Try again shortly.",
+                Some(&origin),
+            );
+        }
+        tickets.insert(ticket.clone(), now + CONTROLLER_TICKET_LIFETIME);
+    }
+
+    let payload = BootstrapResponse {
+        endpoints: state.endpoints.as_ref().clone(),
+        ticket,
+        expires_in_ms: CONTROLLER_TICKET_LIFETIME.as_millis() as u64,
+    };
+    let mut response = axum::Json(payload).into_response();
+    add_bootstrap_headers(response.headers_mut(), Some(&origin));
+    response
+}
+
+async fn bootstrap_preflight(
+    ConnectInfo(remote_address): ConnectInfo<SocketAddr>,
+    State(state): State<BootstrapState>,
+    headers: HeaderMap,
+) -> Response {
+    if !remote_address.ip().is_loopback() || !has_expected_bootstrap_host(&headers) {
+        return bootstrap_response(
+            StatusCode::FORBIDDEN,
+            "Browser connection is not allowed.",
+            None,
+        );
+    }
+    let Some(origin) = allowed_bootstrap_origin(&headers, &state) else {
+        return bootstrap_response(
+            StatusCode::FORBIDDEN,
+            "Browser origin is not allowed.",
+            None,
+        );
+    };
+    if headers
+        .get(header::ACCESS_CONTROL_REQUEST_METHOD)
+        .and_then(|value| value.to_str().ok())
+        != Some("POST")
+        || !requested_bootstrap_headers_are_allowed(&headers)
+    {
+        return bootstrap_response(
+            StatusCode::FORBIDDEN,
+            "Browser connection request is not allowed.",
+            Some(&origin),
+        );
+    }
+
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    add_bootstrap_headers(response.headers_mut(), Some(&origin));
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("POST"),
+    );
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type"),
+    );
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("60"),
+    );
+    response
+}
+
+async fn bootstrap_controller_upgrade(
+    ConnectInfo(remote_address): ConnectInfo<SocketAddr>,
+    State(state): State<BootstrapState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !remote_address.ip().is_loopback() || !has_expected_bootstrap_host(&headers) {
+        return (StatusCode::FORBIDDEN, "Browser connection is not allowed.").into_response();
+    }
+    if allowed_bootstrap_origin(&headers, &state).is_none() {
+        return (StatusCode::FORBIDDEN, "Browser origin is not allowed.").into_response();
+    }
+    upgrade
+        .max_message_size(MAX_CONTROLLER_MESSAGE_LENGTH)
+        .on_upgrade(move |socket| controller_socket(socket, state.controller))
+        .into_response()
+}
+
+fn valid_bootstrap_body(headers: &HeaderMap, body: &Bytes) -> bool {
+    body.len() == MAX_BOOTSTRAP_BODY_LENGTH
+        && body.as_ref() == b"{}"
+        && headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|content_type| {
+                content_type.trim().eq_ignore_ascii_case("application/json")
+            })
+}
+
+fn has_expected_bootstrap_host(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        == Some(BOOTSTRAP_HOST)
+}
+
+fn allowed_bootstrap_origin(headers: &HeaderMap, state: &BootstrapState) -> Option<String> {
+    let origin = headers.get(header::ORIGIN)?.to_str().ok()?;
+    state
+        .controller
+        .allowed_origins
+        .contains(origin)
+        .then(|| origin.to_owned())
+}
+
+fn requested_bootstrap_headers_are_allowed(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|requested| {
+            requested
+                .split(',')
+                .all(|header| header.trim().eq_ignore_ascii_case("content-type"))
+        })
+}
+
+fn bootstrap_response(status: StatusCode, message: &str, origin: Option<&str>) -> Response {
+    let mut response = (status, message.to_owned()).into_response();
+    add_bootstrap_headers(response.headers_mut(), origin);
+    response
+}
+
+fn add_bootstrap_headers(headers: &mut HeaderMap, origin: Option<&str>) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin
+        && let Ok(value) = HeaderValue::from_str(origin)
+    {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    }
+}
+
+async fn add_no_store_header(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<HostOptions, String> {
@@ -519,6 +774,21 @@ fn random_token() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+fn consume_controller_ticket(
+    controller_tickets: &Mutex<HashMap<String, Instant>>,
+    ticket: &str,
+) -> bool {
+    if ticket.len() != 64 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    let now = Instant::now();
+    let mut tickets = controller_tickets
+        .lock()
+        .expect("controller ticket mutex poisoned");
+    tickets.retain(|_, expires_at| *expires_at > now);
+    tickets.remove(ticket).is_some()
+}
+
 fn origin_is_allowed(headers: &HeaderMap, state: &AppState) -> bool {
     headers
         .get(header::ORIGIN)
@@ -526,37 +796,19 @@ fn origin_is_allowed(headers: &HeaderMap, state: &AppState) -> bool {
         .is_some_and(|origin| state.allowed_origins.contains(origin))
 }
 
-async fn controller_upgrade(
-    ConnectInfo(remote_address): ConnectInfo<SocketAddr>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    if !state.local_subnet.contains_socket(remote_address) {
-        return (
-            StatusCode::FORBIDDEN,
-            "Controller must be on this private subnet.",
-        )
-            .into_response();
-    }
-    if !origin_is_allowed(&headers, &state) {
-        return (StatusCode::FORBIDDEN, "Controller origin is not allowed.").into_response();
-    }
-    upgrade
-        .max_message_size(MAX_CONTROLLER_MESSAGE_LENGTH)
-        .on_upgrade(move |socket| controller_socket(socket, state))
-        .into_response()
-}
-
 async fn controller_socket(mut socket: WebSocket, state: AppState) {
-    let credential_message = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
-    let authenticated = matches!(
-        credential_message,
-        Ok(Some(Ok(Message::Text(ref text))))
-            if matches!(serde_json::from_str::<ControllerMessage>(text.as_str()),
-                Ok(ControllerMessage::Authenticate { credential })
-                    if credential.as_str() == state.controller_secret.as_ref())
-    );
+    let authentication_message = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let authenticated = match authentication_message {
+        Ok(Some(Ok(Message::Text(text)))) => {
+            match serde_json::from_str::<ControllerMessage>(text.as_str()) {
+                Ok(ControllerMessage::AuthenticateTicket { ticket }) => {
+                    consume_controller_ticket(&state.controller_tickets, &ticket)
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
     if !authenticated {
         let _ = socket.send(Message::Close(None)).await;
         return;
@@ -639,7 +891,7 @@ async fn controller_socket(mut socket: WebSocket, state: AppState) {
         };
 
         match command {
-            ControllerMessage::Authenticate { .. } => {
+            ControllerMessage::AuthenticateTicket { .. } => {
                 let _ = socket.send(Message::Close(None)).await;
                 break;
             }

@@ -10,7 +10,10 @@
     const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
     const FONT_FAMILY_PATTERN = /^ECVideoFont_[a-f0-9]{32}$/;
     const FONT_CATEGORIES = new Set(['Sans Serif', 'Serif', 'Cursive']);
-    const VIEWER_CONNECT_TIMEOUT_MS = 15_000;
+    const FIRST_ENDPOINT_CONNECT_TIMEOUT_MS = 12_000;
+    const FALLBACK_ENDPOINT_CONNECT_TIMEOUT_MS = 2_000;
+    const VIEWER_CONNECT_DEADLINE_MS = 45_000;
+    const MAX_SHARE_ENDPOINTS = 16;
     const BUILT_IN_BACKGROUNDS = new Map([
         ['white-stars:2', 'assets/videos/white-stars.mp4?v=2'],
         ['blue-weightless:1', 'assets/videos/blue-weightless.mp4'],
@@ -48,11 +51,11 @@
             if (socket !== connection || activeConnectionInfo !== connectionInfo
                 || connectionAttempt !== connectionInfo.attempt || connectionInfo.phase === 'active') return;
 
+            if (tryNextEndpoint(connection, connectionInfo)) return;
             connectionInfo.timedOut = true;
-            setStatus('Connection timed out. Checking local-network access…');
             void reportConnectionFailure(connection, connectionInfo, 'timeout');
             if (connection.readyState < WebSocket.CLOSING) connection.close();
-        }, VIEWER_CONNECT_TIMEOUT_MS);
+        }, Math.max(0, Math.min(connectionInfo.endpointDeadlineAt, connectionInfo.deadlineAt) - Date.now()));
     }
 
     function isPrivateIpv4(host) {
@@ -66,24 +69,36 @@
 
     function readShareLink() {
         const fragment = new URLSearchParams(location.hash.slice(1));
-        const token = fragment.get('lan') || '';
-        const endpoint = fragment.get('endpoint') || '';
-        if (!TOKEN_PATTERN.test(token)) throw new Error('This Video prompt link is invalid.');
-
-        let url;
-        try {
-            url = new URL(endpoint);
-        } catch {
-            throw new Error('This Video prompt link has an invalid helper address.');
+        if (fragment.has('room') || fragment.has('key')) {
+            const room = fragment.get('room') || '';
+            const viewerKey = fragment.get('key') || '';
+            if (fragment.getAll('room').length !== 1 || fragment.getAll('key').length !== 1
+                || !/^[0-9a-f]{64}$/.test(room) || !/^[0-9a-f]{64}$/.test(viewerKey)) {
+                throw new Error('This Video prompt link is invalid.');
+            }
+            return { room, viewerKey };
         }
-        if (url.protocol !== 'ws:' || !url.port || url.username || url.password
-            || url.pathname !== '/' || url.search || url.hash || !isPrivateIpv4(url.hostname)) {
-            throw new Error('This link must point to a private IPv4 helper address.');
+        const token = fragment.get('lan') || '';
+        const endpointValues = fragment.getAll('endpoint');
+        if (!TOKEN_PATTERN.test(token)) throw new Error('This Video prompt link is invalid.');
+        if (!endpointValues.length || endpointValues.length > MAX_SHARE_ENDPOINTS) {
+            throw new Error('This Video prompt link is invalid. Ask the person sharing it to create a new link.');
+        }
+        const endpoints = [...new Set(endpointValues.map(value => {
+            let url;
+            try { url = new URL(value); } catch { return null; }
+            if (url.protocol !== 'ws:' || !url.port || url.username || url.password
+                || url.pathname !== '/' || url.search || url.hash || !isPrivateIpv4(url.hostname)) return null;
+            return url.origin;
+        }))];
+        if (endpoints.some(endpoint => !endpoint)) {
+            throw new Error('This Video prompt link is invalid. Ask the person sharing it to create a new link.');
         }
         return {
             token,
-            endpoint: url.origin,
-            mediaOrigin: `http://${url.host}`,
+            endpoints,
+            endpoint: endpoints[0],
+            mediaOrigin: `http://${new URL(endpoints[0]).host}`,
         };
     }
 
@@ -95,6 +110,7 @@
     }
 
     function mediaUrl(assetId) {
+        if (share.room) return socket?.mediaUrl(assetId) || null;
         const url = new URL(share.mediaOrigin);
         url.pathname = `/viewer/${share.token}/media/${assetId}`;
         return url.href;
@@ -116,11 +132,14 @@
             };
         }
         if (current.background.kind !== 'custom' || !TOKEN_PATTERN.test(current.mediaAssetId || '')) return null;
+        const source = mediaUrl(current.mediaAssetId);
+        if (!source) return null;
         return {
             value: {
                 id: `shared-${current.mediaAssetId}`,
                 version: current.mediaAssetId,
-                url: mediaUrl(current.mediaAssetId),
+                url: source,
+                ...(share.room ? { sharedAssetId: current.mediaAssetId } : {}),
                 shared: true,
             },
             mediaAssetId: current.mediaAssetId,
@@ -173,7 +192,9 @@
         const registry = registeredFonts;
         if (registry.has(assetId)) return registry.get(assetId);
         const task = (async () => {
-            const response = await fetch(mediaUrl(assetId), { mode: 'cors', cache: 'no-store' });
+            const source = mediaUrl(assetId);
+            if (!source) throw new Error('The shared custom font could not be loaded.');
+            const response = await fetch(source, { mode: 'cors', cache: 'no-store' });
             if (!response.ok) throw new Error(`The shared custom font could not be loaded (${response.status}).`);
             const blob = await response.blob();
             if (!blob.size || blob.size > fonts.MAX_BYTES) throw new Error('The shared custom font exceeds the 10 MiB limit.');
@@ -257,21 +278,28 @@
         window.eclyricsPromptShareMediaOrigin = '';
     }
 
-    function showConnectionFailure(message) {
+    function showConnectionFailure(message, { ended = false } = {}) {
         clearConnectionWatchdog(activeConnectionInfo);
-        if (socket) socket.close();
+        const connection = socket;
         socket = null;
         ++connectionAttempt;
         activeConnectionInfo = null;
-        setStatus(message);
+        connection?.close();
+        if (ended) resetViewerForNewLink();
+        setStatus(message, !ended);
     }
 
     function reportConnectionFailure(connection, connectionInfo, reason = 'connection') {
         if (connectionInfo.failurePromise) return connectionInfo.failurePromise;
+        if (share?.room) {
+            const message = 'Could not connect. Keep the sharing tab open and check that both devices are on the same Wi-Fi.';
+            if (socket === connection) showConnectionFailure(message);
+            return;
+        }
         const diagnostics = window.eclyricsLocalNetworkAccess;
         const messagePromise = typeof diagnostics?.describeConnectionFailure === 'function'
             ? diagnostics.describeConnectionFailure({ phase: connectionInfo.phase, context: 'viewer', reason })
-            : Promise.resolve('Could not connect to the helper. Check that it is running, both devices are on the same Wi-Fi, and the firewall allows it.');
+            : Promise.resolve('Could not connect to the computer sharing this prompt. Check that EC Lyrics Share is open and both computers use the same Wi-Fi.');
         connectionInfo.failurePromise = Promise.resolve(messagePromise).then(message => {
             if (socket === connection && activeConnectionInfo === connectionInfo
                 && connectionAttempt === connectionInfo.attempt) showConnectionFailure(message);
@@ -279,7 +307,7 @@
         }).catch(() => {
             if (socket === connection && activeConnectionInfo === connectionInfo
                 && connectionAttempt === connectionInfo.attempt) {
-                showConnectionFailure('Could not confirm local-network permission. Check the helper, same Wi-Fi, and firewall.');
+                showConnectionFailure('Could not connect to the computer sharing this prompt. Check that EC Lyrics Share is open and both computers use the same Wi-Fi.');
             }
         });
         return connectionInfo.failurePromise;
@@ -291,7 +319,117 @@
         socket = null;
         activeConnectionInfo = null;
         ++connectionAttempt;
-        setStatus('Disconnected from the helper. Reconnect to receive the current Video prompt.');
+        setStatus('Connection lost. Check that the sharing tab is still open, then try again.');
+    }
+
+    function tryNextEndpoint(connection, connectionInfo) {
+        if (connectionInfo.advancing || socket !== connection) return true;
+        if (share.room) return false;
+        const nextEndpointIndex = connectionInfo.endpointIndex + 1;
+        if (nextEndpointIndex >= share.endpoints.length || Date.now() >= connectionInfo.deadlineAt) return false;
+        connectionInfo.advancing = true;
+        clearConnectionWatchdog(connectionInfo);
+        setStatus('Trying another connection…');
+        if (connection.readyState < WebSocket.CLOSING) connection.close();
+        openEndpoint(connectionInfo.attempt, nextEndpointIndex, connectionInfo.deadlineAt);
+        return true;
+    }
+
+    function openEndpoint(attempt, endpointIndex, deadlineAt) {
+        const endpoint = share.endpoints?.[endpointIndex];
+        const endpointTimeoutMs = share.room ? VIEWER_CONNECT_DEADLINE_MS : endpointIndex === 0
+            ? FIRST_ENDPOINT_CONNECT_TIMEOUT_MS
+            : FALLBACK_ENDPOINT_CONNECT_TIMEOUT_MS;
+        const connectionInfo = {
+            attempt,
+            endpointIndex,
+            endpoint,
+            deadlineAt,
+            endpointDeadlineAt: Math.min(deadlineAt, Date.now() + endpointTimeoutMs),
+            phase: 'connecting',
+            failurePromise: null,
+            advancing: false,
+        };
+        activeConnectionInfo = connectionInfo;
+        let connection;
+        try {
+            connection = share.room
+                ? window.eclyricsPromptRTC.connectViewer({
+                    endpoint: window.eclyricsPromptShareEndpoint,
+                    room: share.room,
+                    viewerKey: share.viewerKey,
+                })
+                : new WebSocket(`${endpoint}/viewer/${share.token}/ws`);
+        } catch {
+            showConnectionFailure('Could not connect to prompt sharing. Try again.');
+            return;
+        }
+        socket = connection;
+        startConnectionWatchdog(connection, connectionInfo);
+        if (!share.room) {
+            const diagnostics = window.eclyricsLocalNetworkAccess;
+            const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
+                ? diagnostics.queryPermissionState('local')
+                : Promise.resolve('unknown');
+            void permissionProbe.then(permissionState => {
+                if (permissionState === 'denied' && socket === connection
+                    && activeConnectionInfo === connectionInfo && connectionAttempt === attempt
+                    && connectionInfo.phase === 'connecting') {
+                    statusText.textContent = typeof diagnostics?.deniedMessage === 'function'
+                        ? diagnostics.deniedMessage('local')
+                        : 'Your browser blocked EC Lyrics from connecting to devices on this Wi-Fi. Allow access in site settings, then retry.';
+                }
+            });
+        }
+        connection.addEventListener('open', () => {
+            if (socket !== connection) return;
+            connectionInfo.phase = 'opened';
+            if (share.room) {
+                clearConnectionWatchdog(connectionInfo);
+                setStatus('Connected. Waiting for the shared prompt…', false);
+            } else startConnectionWatchdog(connection, connectionInfo);
+        });
+        connection.addEventListener('message', event => {
+            if (socket !== connection) return;
+            let message;
+            try { message = JSON.parse(event.data); } catch { return; }
+            if (message.type === 'prompt') {
+                connectionInfo.phase = 'active';
+                clearConnectionWatchdog(connectionInfo);
+                if (!share.room) {
+                    share.endpoint = endpoint;
+                    share.mediaOrigin = `http://${new URL(endpoint).host}`;
+                    share.endpoints = [endpoint, ...share.endpoints.filter(candidate => candidate !== endpoint)];
+                    window.eclyricsPromptShareMediaOrigin = share.mediaOrigin;
+                }
+                void applyState(message.current).then(applied => {
+                    if (!applied && socket === connection) showConnectionFailure('The shared Video prompt could not be displayed. Ask the person sharing it to create a new link.');
+                });
+            } else if (message.type === 'full') {
+                showConnectionFailure('Two viewers are already connected to this link.');
+            } else if (message.type === 'unavailable') {
+                showConnectionFailure('This prompt link has ended or the sharing tab was closed.', { ended: Boolean(share.room) });
+            } else if (message.type === 'revoked') {
+                showConnectionFailure('The person sharing this video ended the link.', { ended: Boolean(share.room) });
+            }
+        });
+        connection.addEventListener('close', () => {
+            clearConnectionWatchdog(connectionInfo);
+            if (socket !== connection) return;
+            if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
+            else if (!tryNextEndpoint(connection, connectionInfo)) {
+                connectionInfo.timedOut = Date.now() >= connectionInfo.deadlineAt;
+                void reportConnectionFailure(connection, connectionInfo, connectionInfo.timedOut ? 'timeout' : 'connection');
+            }
+        });
+        connection.addEventListener('error', () => {
+            clearConnectionWatchdog(connectionInfo);
+            if (socket !== connection || connectionInfo.phase === 'active') return;
+            if (!tryNextEndpoint(connection, connectionInfo)) {
+                connectionInfo.timedOut = Date.now() >= connectionInfo.deadlineAt;
+                void reportConnectionFailure(connection, connectionInfo, connectionInfo.timedOut ? 'timeout' : 'connection');
+            }
+        });
     }
 
     function connect() {
@@ -305,70 +443,25 @@
                 return;
             }
         }
+        if (share.room && revision !== -1) {
+            const currentShare = share;
+            resetViewerForNewLink();
+            share = currentShare;
+        }
         if (!stage) createStage();
-        setStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
+        setStatus(share.room
+            ? 'Connecting to the shared prompt…'
+            : 'Connecting to the computer sharing this prompt… allow access if your browser asks.');
         connectButton.disabled = true;
-        const attempt = ++connectionAttempt;
-        const connectionInfo = { attempt, phase: 'connecting', failurePromise: null };
-        activeConnectionInfo = connectionInfo;
-        const diagnostics = window.eclyricsLocalNetworkAccess;
-        const permissionProbe = typeof diagnostics?.queryPermissionState === 'function'
-            ? diagnostics.queryPermissionState()
-            : Promise.resolve('unknown');
-        const connection = new WebSocket(`${share.endpoint}/viewer/${share.token}/ws`);
-        socket = connection;
-        startConnectionWatchdog(connection, connectionInfo);
-        void permissionProbe.then(permissionState => {
-            if (permissionState === 'denied' && socket === connection
-                && activeConnectionInfo === connectionInfo && connectionAttempt === attempt
-                && connectionInfo.phase === 'connecting') {
-                statusText.textContent = typeof diagnostics?.deniedMessage === 'function'
-                    ? diagnostics.deniedMessage()
-                    : 'Local network access is denied. Allow it in this page’s Site settings, then reload and reconnect.';
-            }
-        });
-        connection.addEventListener('open', () => {
-            if (socket !== connection) return;
-            connectionInfo.phase = 'opened';
-            startConnectionWatchdog(connection, connectionInfo);
-        });
-        connection.addEventListener('message', event => {
-            if (socket !== connection) return;
-            let message;
-            try { message = JSON.parse(event.data); } catch { return; }
-            if (message.type === 'prompt') {
-                connectionInfo.phase = 'active';
-                clearConnectionWatchdog(connectionInfo);
-                void applyState(message.current).then(applied => {
-                    if (!applied && socket === connection) showConnectionFailure('The helper sent an invalid Video prompt state.');
-                });
-            } else if (message.type === 'full') {
-                showConnectionFailure('Two viewers are already connected to this share.');
-            } else if (message.type === 'unavailable') {
-                showConnectionFailure('This share link has been revoked or the helper has stopped.');
-            } else if (message.type === 'revoked') {
-                showConnectionFailure('The controller revoked this Video prompt link.');
-            }
-        });
-        connection.addEventListener('close', () => {
-            clearConnectionWatchdog(connectionInfo);
-            if (socket !== connection) return;
-            if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
-            else void reportConnectionFailure(connection, connectionInfo);
-        });
-        connection.addEventListener('error', () => {
-            clearConnectionWatchdog(connectionInfo);
-            if (socket !== connection) return;
-            if (connectionInfo.phase === 'active') handleActiveDisconnect(connection, connectionInfo);
-            else void reportConnectionFailure(connection, connectionInfo);
-        });
+        const deadlineAt = Date.now() + VIEWER_CONNECT_DEADLINE_MS;
+        openEndpoint(++connectionAttempt, 0, deadlineAt);
     }
 
     function createStage() {
         stage = renderer.create(document.getElementById('video-prompter-stage'), (message, needsPlay = false) => {
             startButton.hidden = !needsPlay;
             if (!needsPlay) setStatus(message, false);
-        });
+        }, (url, assetId) => Boolean(share?.room && socket?.mediaUrl(assetId) === url));
     }
 
     function onHashChange() {
@@ -378,7 +471,8 @@
             share = readShareLink();
             window.eclyricsPromptShareMediaOrigin = share.mediaOrigin;
             createStage();
-            setStatus('The Video prompt link changed. Connect to receive the current prompt.');
+            if (share.room) connect();
+            else setStatus('The Video prompt link changed. Connect to receive the current prompt.');
         } catch (error) {
             setStatus(error.message, false);
         }
@@ -409,6 +503,7 @@
     try {
         share = readShareLink();
         window.eclyricsPromptShareMediaOrigin = share.mediaOrigin;
+        if (share.room) connect();
     } catch (error) {
         setStatus(error.message, false);
     }

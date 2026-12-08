@@ -35,7 +35,7 @@ function makeElement() {
     };
 }
 
-function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
+function makeViewerHarness(kind, hash, { fetchImpl, diagnostics, startTime = 10_000 } = {}) {
     const token = 'a'.repeat(64);
     const assetId = 'b'.repeat(64);
     const ids = kind === 'image'
@@ -49,6 +49,7 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
     const timers = new Map();
     const timerHistory = new Map();
     let nextTimerId = 1;
+    let clock = startTime;
     const appliedVideoStates = [];
     const playbackSyncs = [];
     const videoStages = [];
@@ -93,7 +94,7 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
         addEventListener(name, listener) { windowListeners.set(name, listener); },
         setTimeout(callback, delay = 0) {
             const id = nextTimerId++;
-            const timer = { callback, delay };
+            const timer = { callback, delay, dueAt: clock + delay };
             timers.set(id, timer);
             timerHistory.set(id, timer);
             return id;
@@ -122,6 +123,9 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
             register: async options => { registeredFonts.push(options); return { family: options.family }; },
             release(family) { releasedFonts.push(family); },
         };
+    }
+    class TestDate extends Date {
+        static now() { return clock; }
     }
     const window = new Proxy(windowTarget, {
         get(target, key) {
@@ -167,7 +171,7 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
                 : Promise.resolve({ ok: false, status: 404, blob: async () => new Blob() });
         },
         Blob,
-        Date,
+        Date: TestDate,
         setImmediate,
         performance: { now: () => 100 },
         requestAnimationFrame: callback => { animationFrameId += 1; return animationFrameId; },
@@ -204,8 +208,11 @@ function makeViewerHarness(kind, hash, { fetchImpl, diagnostics } = {}) {
             const timer = timerHistory.get(id);
             assert.ok(timer, `timeout ${id} exists in timer history`);
             timers.delete(id);
+            clock = Math.max(clock, timer.dueAt);
             timer.callback();
         },
+        advanceTime(amount) { clock += amount; },
+        now() { return clock; },
         pagehide() { windowListeners.get('pagehide')?.({}); },
     };
 }
@@ -259,6 +266,42 @@ test('Image and Video viewers load without Firebase or persistent storage and co
     }
 });
 
+test('Image and Video viewers try the next shared address and load media from the connected computer', async () => {
+    const token = 'a'.repeat(64);
+    const endpoints = ['ws://192.168.1.50:8765', 'ws://10.0.0.2:8765'];
+    const hash = `#lan=${token}&${endpoints.map(endpoint => `endpoint=${encodeURIComponent(endpoint)}`).join('&')}`;
+    const font = { family: `ECVideoFont_${'a'.repeat(32)}`, name: 'Shared Font', category: 'Sans Serif' };
+
+    const image = makeViewerHarness('image', hash);
+    image.elements.get('image-share-connect').click();
+    image.sockets[0].emit('error');
+    assert.equal(image.sockets.length, 2);
+    image.sockets[1].open();
+    image.sockets[1].receive({
+        type: 'prompt',
+        current: {
+            kind: 'image', mediaAssetId: image.assetId, blank: false,
+            currentIndex: 0, scrollTop: 0, speed: 1, playing: false, revision: 1,
+        },
+    });
+    assert.equal(image.sockets[1].url, `ws://10.0.0.2:8765/viewer/${token}/ws`);
+    assert.equal(image.elements.get('image-share-content').children[0].src,
+        `http://10.0.0.2:8765/viewer/${token}/media/${image.assetId}`);
+
+    const video = makeViewerHarness('video', hash, {
+        fetchImpl: async () => ({ ok: true, blob: async () => new Blob(['shared-font']) }),
+    });
+    video.elements.get('video-share-connect').click();
+    video.sockets[0].emit('error');
+    assert.equal(video.sockets.length, 2);
+    video.sockets[1].open();
+    video.sockets[1].receive(videoPrompt(1, 'Shared video lyric', font));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(video.sockets[1].url, `ws://10.0.0.2:8765/viewer/${token}/ws`);
+    assert.equal(video.windowTarget.eclyricsPromptShareMediaOrigin, 'http://10.0.0.2:8765');
+    assert.equal(video.fetchCalls[0][0], `http://10.0.0.2:8765/viewer/${token}/media/${'d'.repeat(64)}`);
+});
+
 test('Image and Video viewers open WebSockets synchronously while permission queries are pending', () => {
     for (const kind of ['image', 'video']) {
         let queryCount = 0;
@@ -287,7 +330,7 @@ test('Image and Video viewers time out before open, close the socket, and allow 
 
         connect.click();
         const [watchdogId] = viewer.timers.keys();
-        assert.equal(viewer.timers.get(watchdogId).delay, 15_000);
+        assert.equal(viewer.timers.get(watchdogId).delay, 12_000);
         viewer.fireTimeout(watchdogId);
         await new Promise(resolve => setImmediate(resolve));
 
@@ -316,7 +359,7 @@ test('Image and Video viewers time out after open without a prompt, close, and a
         viewer.sockets[0].open();
         assert.equal(viewer.timers.has(beforeOpenWatchdog), false, `${kind} replaces the no-open watchdog`);
         const promptWatchdog = [...viewer.timers.keys()][0];
-        assert.equal(viewer.timers.get(promptWatchdog).delay, 15_000);
+        assert.equal(viewer.timers.get(promptWatchdog).delay, 12_000);
         viewer.fireTimeout(promptWatchdog);
         await new Promise(resolve => setImmediate(resolve));
 
@@ -356,12 +399,36 @@ test('Image and Video prompt receipt clears the watchdog and prevents stale time
         }
 
         assert.equal(viewer.timers.size, 0, `${kind} prompt receipt clears its watchdog`);
+        viewer.advanceTime(45_000);
         viewer.fireTimeout(watchdogId);
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(viewer.sockets[0].closed, false, `${kind} ignores the stale timeout after a prompt`);
         assert.deepEqual(recorder.calls, []);
         if (kind === 'image') assert.equal(viewer.elements.get('image-share-content').children.length, 1);
         else assert.equal(viewer.appliedVideoStates[0].text, 'Active prompt');
+    }
+});
+
+test('Image and Video endpoint fallback share a single 45-second connection deadline', async () => {
+    const endpoints = Array.from({ length: 16 }, (_, index) => `ws://192.168.1.${50 + index}:8765`);
+    const hash = `#lan=${'a'.repeat(64)}&${endpoints.map(endpoint => `endpoint=${encodeURIComponent(endpoint)}`).join('&')}`;
+
+    for (const kind of ['image', 'video']) {
+        const viewer = makeViewerHarness(kind, hash);
+        const connect = viewer.elements.get(kind === 'image' ? 'image-share-connect' : 'video-share-connect');
+        connect.click();
+
+        for (let attempt = 0; attempt < 16; attempt += 1) {
+            const timerId = [...viewer.timers.keys()][0];
+            assert.ok(timerId, `${kind} attempt ${attempt + 1} has a deadline timer`);
+            viewer.fireTimeout(timerId);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+
+        assert.equal(viewer.now(), 52_000, `${kind} fallback ends within 45 seconds of the first attempt`);
+        assert.equal(viewer.sockets.length, 16, `${kind} does not start another endpoint after the deadline`);
+        assert.equal(viewer.sockets[15].closed, true, `${kind} closes its final timed-out socket`);
+        assert.equal(connect.disabled, false, `${kind} allows another user-initiated attempt`);
     }
 });
 
@@ -493,7 +560,7 @@ test('Image viewer applies typed media state and rejects out-of-range scroll upd
             revision: 2,
         },
     });
-    assert.match(viewer.elements.get('image-share-status').textContent, /invalid Image prompt state/i);
+    assert.match(viewer.elements.get('image-share-status').textContent, /shared image could not be displayed/i);
     assert.equal(viewer.storageAccesses.length, 0);
     assert.equal(viewer.firebaseAccesses.length, 0);
 });
@@ -621,7 +688,7 @@ test('Video viewer syncs valid prompt and playback state and rejects over-limit 
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(viewer.appliedVideoStates.length, 1);
-    assert.match(viewer.elements.get('video-share-status').textContent, /invalid Video prompt state/i);
+    assert.match(viewer.elements.get('video-share-status').textContent, /shared Video prompt could not be displayed/i);
     assert.deepEqual(viewer.storageAccesses, []);
     assert.deepEqual(viewer.firebaseAccesses, []);
 });
