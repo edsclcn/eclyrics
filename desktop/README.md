@@ -93,13 +93,13 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The latest successful artifact publication is [review run 8](https://github.com/edsclcn/eclyrics/actions/runs/48073363319)
-on commit `246970c`. It uploaded installer artifact `ec-lyrics-windows-review-8`
-and helper artifact `ec-lyrics-windows-lan-helper-8`. The installer
-`EC Lyrics_0.1.0_x64-setup.exe` is 12,952,090 bytes, SHA256
-`15e9fdec9923129c357583137c4b16bf6dac9910d5a66a8ce6369da16bb749a2`; the
+sharing helper. The latest successful artifact publication is [review run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730)
+on commit `0c60eeb`. It uploaded installer artifact `ec-lyrics-windows-review-9`
+and helper artifact `ec-lyrics-windows-lan-helper-9`. The installer
+`EC Lyrics_0.1.0_x64-setup.exe` is 12,953,184 bytes, SHA256
+`5ac0978a1e61dcc20ec1cbaa348b0712e6eaa61b46ffdbae4b4de13558facf53`; the
 helper executable is 1,896,960 bytes, SHA256
-`82f188b6a2f0235573b35acf000fe65082a85e886bc16fb731b0c270252799c3`. Both
+`317f3ad9e1ba458324e35fc30904921e83ea80b529e42822b73572edcb7ffc65`. Both
 artifacts are unsigned and review-only; neither was run on Windows. Windows
 installation, runtime, and covered-output painting remain untested. Tauri's
 background-throttling policy is unsupported on Windows. The helper executable
@@ -197,7 +197,7 @@ The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
 directory. The latest local arm64 macOS `.app` measures 18.11 MiB, down from
 82.67 MiB, and has been restarted. This local preview build disabled updater
-artifact generation. Windows review run 8 produced a 12,952,090-byte installer and a 1,896,960-byte
+artifact generation. Windows review run 9 produced a 12,953,184-byte installer and a 1,896,960-byte
 helper; their SHA256 values are recorded above. Both are unsigned review
 artifacts and were not run on Windows. Windows runtime and covered-output
 painting remain untested.
@@ -242,8 +242,8 @@ CoreGraphics/AppKit previously observed the main
 window at `(95, 67)`, sized `1280×800` on the primary display. CUA still
 reports `cgWindowNotFound`, so the rendered app content was not inspected and
 sign-in or video playback was not validated. Windows review
-[run 8](https://github.com/edsclcn/eclyrics/actions/runs/48073363319) on commit
-`246970c` uploaded the unsigned review installer and helper; Windows runtime
+[run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730) on commit
+`0c60eeb` uploaded the unsigned review installer and helper; Windows runtime
 and covered-output painting remain untested. Tauri's background-throttling
 policy is unsupported on Windows. The desktop OAuth client ID remains absent
 locally and in GitHub, so desktop Google login and admin permissions have not
@@ -321,13 +321,13 @@ prompt receipt, so stale timeouts cannot affect a newer attempt. These
 diagnostics do not change the helper protocol, Firestore flow, or Firestore
 rules.
 
-The current Firebase Hosting preview is
-[`https://eclyrics--desktop-app-review-9f0egjhg.web.app`](https://eclyrics--desktop-app-review-9f0egjhg.web.app),
-expires 2026-12-15 at 13:44:22 UTC, and was deployed by [workflow run
-48073363312](https://github.com/edsclcn/eclyrics/actions/runs/48073363312) on
-commit `246970c`. The workflow deployed only the `desktop-app-review` Hosting
-channel; it did not deploy production Hosting or Firestore rules. Local and
-preview SHA256 values matched for Text `viewer.js`
+The current PR Firebase Hosting preview is
+[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app),
+expires 2026-12-15 at 14:22:30 UTC, and was deployed by [workflow run
+48080515534](https://github.com/edsclcn/eclyrics/actions/runs/48080515534) on
+commit `0c60eeb`. The PR workflow deployed only its temporary Hosting preview;
+it did not deploy production Hosting or Firestore rules. Local and preview
+SHA256 values matched for Text `viewer.js`
 (`c54a209ea385aaf2ba00e5035112e5a55be98b7a8faa80dedd5d1830a111d394`), Image
 `image-viewer.js` (`7b4be94a3cb1d210680a6479e74c225ae8668a972033418bcb2c8ff50955e80a`),
 Video `video-viewer.js`
@@ -360,8 +360,8 @@ Firestore rules deployment.
 Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin,
 and updater release/update remain open gates. Production Hosting remains on the
 2026-11-22 release at `https://eclyrics.web.app`; the preview workflow made no
-production Hosting or Firestore rules deployment. The current Windows artifacts are unsigned review build [run 8](https://github.com/edsclcn/eclyrics/actions/runs/48073363319)
-on commit `246970c`; neither artifact was run on Windows. Windows installation,
+production Hosting or Firestore rules deployment. The current Windows artifacts are unsigned review build [run 9](https://github.com/edsclcn/eclyrics/actions/runs/48079812730)
+on commit `0c60eeb`; neither artifact was run on Windows. Windows installation,
 runtime, and covered-output painting remain untested.
 
 `.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
