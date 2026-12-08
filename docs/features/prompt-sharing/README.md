@@ -45,16 +45,16 @@ The browser defaults to the local Worker at `http://127.0.0.1:8787` when the web
 
 ## Enable sharing on a branch preview
 
-1. Find the exact Firebase Hosting preview origin. For preview QA, set the Worker's `ALLOWED_ORIGINS` to that origin, or to a comma-separated list of exact preview origins. Keep the scheme and host, and omit paths, trailing slashes, and wildcards. The defaults in [wrangler.toml](../../../signaling-worker/wrangler.toml) list the production website origins, so override them for this preview deployment.
-2. Deploy the Worker from `signaling-worker/` using an authenticated Cloudflare account. Replace `https://YOUR-PREVIEW.web.app` with the actual preview origin. [Wrangler deploy reference](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deploy)
+1. Deploy the Worker from `signaling-worker/` using an authenticated Cloudflare account. It allows production origins from [wrangler.toml](../../../signaling-worker/wrangler.toml) and the project's `desktop-app-review` Firebase Hosting preview channel.
 
    ```sh
    npm ci
-   npm run deploy -- --var 'ALLOWED_ORIGINS:https://YOUR-PREVIEW.web.app'
+   npm run deploy
    ```
 
-3. In GitHub repository settings, set the Actions variable `EC_LYRICS_SHARE_ENDPOINT` to the deployed Worker's HTTPS origin. Use only the origin, with no path. Run a Firebase Hosting **branch preview** build after setting the variable. The workflow writes the endpoint into the website assets before deployment.
-4. Open the preview in Brave. Verify Google sign-in on the controller, then use a second device on the same Wi-Fi to check the viewer. Test Text updates, Image scrolling, Video with a custom background and font, two concurrent viewers, a third viewer being refused, and revocation. Create a fresh link and confirm that closing the controller tab also ends the share.
+2. In GitHub repository settings, set the Actions variable `EC_LYRICS_SHARE_ENDPOINT` to the deployed Worker's HTTPS origin. Use only the origin, with no path.
+3. Open the [branch preview workflow](../../../.github/workflows/firebase-hosting-preview.yml) in GitHub Actions, choose **Run workflow**, and use the branch `codex/desktop-app-migration`. The workflow stops if the endpoint variable is missing.
+4. Open the preview URL from the successful workflow run in Brave. Verify Google sign-in on the controller, then use a second device on the same Wi-Fi to check the viewer. Test Text updates, Image scrolling, Video with a custom background and font, two concurrent viewers, a third viewer being refused, and revocation. Create a fresh link and confirm that closing the controller tab also ends the share.
 
 The checkout contains the feature code and deployment configuration. A successful build or legacy helper test does not establish that the browser-only flow works on a hosted preview. Treat the two-device Brave check as pending until it has been run against the configured Worker.
 

@@ -1,6 +1,7 @@
 name: Deploy desktop branch to Firebase Hosting preview
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - codex/desktop-app-migration

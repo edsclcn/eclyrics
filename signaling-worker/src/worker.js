@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { isGoogleController } from './auth.js';
+import { isAllowedOrigin } from './origin.mjs';
 
 const ROOM_PATH = /^\/rooms\/([a-f0-9]{64})\/socket$/;
 const KEY = /^[a-f0-9]{64}$/;
@@ -51,8 +52,7 @@ export default {
     async fetch(request, env) {
         const origin = request.headers.get('Origin');
         const url = new URL(request.url);
-        const allowed = env.ALLOWED_ORIGINS.split(',').map(value => value.trim());
-        if (!origin || !allowed.includes(origin)) return new Response(null, { status: 403 });
+        if (!origin || !isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) return new Response(null, { status: 403 });
         const headers = corsHeaders(origin);
 
         if (!url.search && url.pathname === '/rooms' && request.method === 'OPTIONS') {
