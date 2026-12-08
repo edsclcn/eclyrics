@@ -93,15 +93,15 @@ OAuth or updater signing settings. Windows SmartScreen may warn when opening
 the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The [latest review run](https://github.com/edsclcn/eclyrics/actions/runs/48015032360)
-completed successfully and uploaded both as separate 14-day artifacts. They
-expire on 2026-12-22 UTC. The helper binary is at
+sharing helper. The current optimized build is [review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132)
+on commit `c3538dc`. It uploaded installer artifact
+`ec-lyrics-windows-review-3` and helper artifact
+`ec-lyrics-windows-lan-helper-3`; both expire on 2026-12-22 at 09:40 UTC. The
+installer `EC Lyrics_0.1.0_x64-setup.exe` is 12,950,006 bytes (about 12.35
+MiB). The helper ZIP is 777,590 bytes. The installer was downloaded and
+inspected without running it; neither artifact has been installed or exercised
+on Windows. The helper executable build path is
 `desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
-Run 1 predates the desktop video-asset packaging change described below; its
-installer does not contain that change. A new Windows installer build and its
-size are pending.
-The Windows installer and helper have not yet been installed or exercised on a
-Windows device.
 Installing the app from this artifact does not validate Google sign-in. The
 desktop OAuth client ID is absent from the local build environment and the
 GitHub repository variable is not configured.
@@ -124,7 +124,7 @@ current GitHub setting status is:
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Public Google Desktop OAuth client ID; not configured |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Configured from the generated updater key pair |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Configured from the generated updater key pair; local builds may use the key file path |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Optional password used when generating a protected private key; current status not verified |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
 
 For a local signed bundle, set `EC_LYRICS_TAURI_UPDATER_PUBKEY` and
 `TAURI_SIGNING_PRIVATE_KEY` in the build environment. A local build with no
@@ -191,7 +191,8 @@ The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 2026-12-08; that confirms asset availability, not playback in a Tauri window.
 The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
 directory. The macOS `.app` bundle measures 18.09 MiB, down from 82.67 MiB.
-The updated Windows installer has not yet been built, so its size is not known.
+The current optimized Windows installer is from review run 3 and measures
+12,950,006 bytes (about 12.35 MiB); it was inspected without being run.
 
 #### Built-in video URL retention and versioning
 
@@ -220,10 +221,10 @@ Current local checks passed: `npm test` (210 passed, 0 failed, 0 skipped),
 `cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
 passed).
 A macOS `.app` build succeeded at 18.09 MiB after the video asset staging
-change, but GUI/runtime behavior has not been validated. The Windows review
-workflow successfully built and uploaded the earlier installer and helper;
-the optimized installer still needs a new Windows build, and neither artifact
-has been installed or exercised on Windows. The desktop OAuth client ID is
+change, but GUI/runtime behavior has not been validated. Windows review run 3
+successfully built and uploaded the optimized installer and helper. The
+installer was downloaded and inspected without running it; Windows installation
+and runtime remain unverified. The desktop OAuth client ID is
 absent from the local build environment and GitHub. Updater signing is now
 configured locally and in GitHub, but no signed release or update has been
 built or published. Live Google/Firebase sign-in, Firebase admin permissions
@@ -300,9 +301,10 @@ manual hash-switch check used the old preview code; retest after the fixed
 viewer code is deployed. This Text smoke check does not validate Image/Video
 sharing, Windows runtime, or cross-device Windows behavior. Production Hosting
 remains on the 2026-11-22 release at `https://eclyrics.web.app`; no production
-Hosting deploy was made. The Windows review installer and helper were built and uploaded in
-[Actions run 1](https://github.com/edsclcn/eclyrics/actions/runs/48015032360),
-but Windows installation and runtime remain unverified.
+Hosting deploy was made. The optimized Windows installer and helper were built
+and uploaded in [review run 3](https://github.com/edsclcn/eclyrics/actions/runs/48030847132).
+The installer was inspected without running it; Windows installation and
+runtime remain unverified.
 
 The checked-in `firestore.rules` has no `promptShares` match and was deployed
 successfully to `eclyrics-e8d68` on 2026-12-08 with
