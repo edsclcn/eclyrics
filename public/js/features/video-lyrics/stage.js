@@ -69,7 +69,7 @@
         const scrim = document.createElement('div'); scrim.className = 'video-stage-scrim';
         lyric.append(line); canvas.append(scrim, lyric); host.append(canvas); host.classList.add('video-stage-host');
         const resize = new ResizeObserver(() => { const scale = Math.min(host.clientWidth / 1920, host.clientHeight / 1080); canvas.style.transform = `translate(-50%, -50%) scale(${scale})`; }); resize.observe(host);
-        let currentVideo = null, currentUrl = null, pendingVideo = null, pendingUrl = null, backgroundKey = null, mediaGeneration = 0, cueGeneration = 0, animation = null, outgoing = null, outgoingAnimation = null, lastText = null;
+        let currentVideo = null, currentUrl = null, pendingVideo = null, pendingUrl = null, backgroundKey = null, mediaGeneration = 0, cueGeneration = 0, animation = null, outgoing = null, outgoingAnimation = null, lastText = null, playbackAnchor = null;
         function setPlaybackRate(value) { if (currentVideo) currentVideo.playbackRate = value; if (pendingVideo) pendingVideo.playbackRate = value; }
         function positionLyric(element, settings) {
             element.style.left = '50%';
@@ -83,20 +83,46 @@
             backgroundKey = key; const generation = ++mediaGeneration; releasePending();
             if (!descriptor) { currentVideo?.pause(); currentVideo?.remove(); if (currentUrl) URL.revokeObjectURL(currentUrl); currentVideo = currentUrl = null; return; }
             let source = descriptor.url;
+            let sharedMedia = false;
             if (descriptor.blob instanceof Blob) { source = URL.createObjectURL(descriptor.blob); pendingUrl = source; }
-            else { try { const url = new URL(source, location.href); if (url.origin !== location.origin || !['http:', 'https:'].includes(url.protocol)) throw new Error(); source = url.href; } catch { backgroundKey = null; onError('The video background source is invalid.'); return; } }
+            else { try { const url = new URL(source, location.href); sharedMedia = descriptor.shared === true && typeof window.eclyricsPromptShareMediaOrigin === 'string' && url.origin === window.eclyricsPromptShareMediaOrigin; if ((url.origin !== location.origin && !sharedMedia) || !['http:', 'https:'].includes(url.protocol)) throw new Error(); source = url.href; } catch { backgroundKey = null; onError('The video background source is invalid.'); return; } }
             const video = document.createElement('video'); pendingVideo = video; video.playbackRate = latestPlaybackRate;
+            if (sharedMedia) video.crossOrigin = 'anonymous';
             video.className = 'video-stage-video'; video.muted = true; video.loop = true; video.playsInline = true; video.preload = 'auto'; video.style.visibility = 'hidden'; canvas.prepend(video);
             video.addEventListener('error', () => { if (generation !== mediaGeneration) return; backgroundKey = null; releasePending(); onError('This video could not play. Choose another background.'); });
             video.addEventListener('loadeddata', () => {
                 if (generation !== mediaGeneration) return;
                 currentVideo?.pause(); currentVideo?.remove(); if (currentUrl) URL.revokeObjectURL(currentUrl);
                 currentVideo = video; currentUrl = pendingUrl; pendingVideo = pendingUrl = null; video.style.visibility = '';
-                video.play().catch(() => onError('Video playback needs a click. Click the prompter to start the background.', true));
+                if (playbackAnchor) applyPlaybackAnchor(video, playbackAnchor);
+                else video.play().catch(() => onError('Video playback needs a click. Click the prompter to start the background.', true));
             }, { once: true });
             video.src = source;
         }
         let latestPlaybackRate = 1;
+        function applyPlaybackAnchor(video, anchor) {
+            video.playbackRate = anchor.playbackRate;
+            if (video.readyState >= 1 && Number.isFinite(anchor.currentTime)) {
+                let target = anchor.currentTime;
+                if (anchor.playing && Number.isFinite(anchor.sentAt)) target += Math.max(0, Date.now() - anchor.sentAt) / 1000 * anchor.playbackRate;
+                if (Number.isFinite(video.duration) && video.duration > 0) target %= video.duration;
+                try { if (Math.abs(video.currentTime - target) > 0.2) video.currentTime = target; } catch { /* The browser will apply the next time anchor after metadata loads. */ }
+            }
+            if (anchor.playing && video.paused) video.play().catch(() => onError('Video playback needs a click. Click the prompter to start the background.', true));
+            else if (!anchor.playing && !video.paused) video.pause();
+        }
+        function syncPlayback(anchor) {
+            if (!anchor || !Number.isFinite(anchor.currentTime) || anchor.currentTime < 0 || !Number.isFinite(anchor.playbackRate) || anchor.playbackRate < 0.5 || anchor.playbackRate > 2 || typeof anchor.playing !== 'boolean') return false;
+            playbackAnchor = {
+                currentTime: anchor.currentTime,
+                sentAt: Number.isFinite(anchor.sentAt) ? anchor.sentAt : Date.now(),
+                playing: anchor.playing,
+                playbackRate: anchor.playbackRate,
+            };
+            latestPlaybackRate = anchor.playbackRate;
+            if (currentVideo) applyPlaybackAnchor(currentVideo, playbackAnchor);
+            return true;
+        }
         async function update(payload) {
             const state = validate(payload); if (!state) return false;
             latestPlaybackRate = state.settings.playbackRate;
@@ -132,7 +158,7 @@
             if (state.text && duration) animation = lyric.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: 'ease-out' });
             return true;
         }
-        return { update, invalidate() { ++cueGeneration; }, play() { return currentVideo?.play(); }, destroy() { ++mediaGeneration; ++cueGeneration; resize.disconnect(); animation?.cancel(); outgoingAnimation?.cancel(); releasePending(); currentVideo?.pause(); if (currentUrl) URL.revokeObjectURL(currentUrl); host.replaceChildren(); } };
+        return { update, invalidate() { ++cueGeneration; }, play() { return currentVideo?.play(); }, syncPlayback, getPlaybackState() { return { currentTime: currentVideo?.currentTime || 0, playing: Boolean(currentVideo && !currentVideo.paused), playbackRate: currentVideo?.playbackRate || latestPlaybackRate }; }, destroy() { ++mediaGeneration; ++cueGeneration; playbackAnchor = null; resize.disconnect(); animation?.cancel(); outgoingAnimation?.cancel(); releasePending(); currentVideo?.pause(); if (currentUrl) URL.revokeObjectURL(currentUrl); host.replaceChildren(); } };
     }
     window.eclyricsVideoStage = { create, validate, CHANNEL };
 })();

@@ -221,6 +221,9 @@ function ingestPrompterSyncBroadcast(normalized) {
         (typeof normalized.currentIndex === 'number' && normalized.currentIndex !== prevIndex);
 
     const layoutChanged = previewSyncLayoutChanged(prev, normalized);
+    const shareStateChanged = !prev || contentChanged || layoutChanged ||
+        prev.speed !== normalized.speed || prev.playing !== normalized.playing ||
+        (normalized.playing !== true && prev.top !== normalized.top);
 
     if (!layoutChanged && !contentChanged && typeof normalized.top === 'number') {
         applyPreviewScrollTop(normalized.top);
@@ -229,6 +232,13 @@ function ingestPrompterSyncBroadcast(normalized) {
     }
 
     updatePreviewDockFromSync(normalized);
+
+    if (shareStateChanged) {
+        window.eclyricsPromptSharing?.publishPrompterSync(
+            lastPrompterSync,
+            getPrompterStageBlockHtml(),
+        );
+    }
 
     if (contentChanged && getLivePrompterTextarea()) {
         updateLiveViewfinder();
@@ -268,6 +278,11 @@ function getPrompterStageBlockHtml() {
     const key = lastPrompterSync.lineupKey;
     const idx = lastPrompterSync.currentIndex;
     if (typeof key !== 'string' || typeof idx !== 'number' || idx < 0) return null;
+    if (window.eclyricsTauriBridge?.isTauri) {
+        if (prompterBoundTabId == null || key !== getLineupKeyForTab(prompterBoundTabId)) return null;
+        const textarea = document.getElementById(`textarea-${prompterBoundTabId}-${idx + 1}`);
+        return textarea ? `\n${formatText(textarea.value)}` : null;
+    }
     try {
         const raw = localStorage.getItem(key);
         if (!raw) return null;
@@ -871,7 +886,9 @@ function pushLineupToOpenPrompter(tabId) {
     if (prompterBoundTabId != null && tabId !== prompterBoundTabId) return;
     const lineupKey = getLineupKeyForTab(tabId);
     const data = buildLineupForTab(tabId);
-    localStorage.setItem(lineupKey, JSON.stringify(data));
+    if (!window.eclyricsTauriBridge?.isTauri) {
+        localStorage.setItem(lineupKey, JSON.stringify(data));
+    }
     publishTextLineupProjection();
     postPrompterControl({ action: 'updateLineup', lineupKey, data });
 }
@@ -1006,6 +1023,12 @@ function handlePrompterWorkspaceShortcutMessage(event) {
 
 function initPrompterBroadcast() {
     window.addEventListener('message', handlePrompterWorkspaceShortcutMessage);
+
+    if (window.eclyricsTauriBridge?.isTauri) {
+        window.eclyricsTauriBridge.onTextOutputMessage((message) => {
+            handlePrompterWorkspaceShortcutMessage({ data: message, source: prompterPopupWindow });
+        });
+    }
 
     try {
         prompterBroadcast = new BroadcastChannel(PROMPTER_BC_NAME);
@@ -2388,7 +2411,10 @@ function sendPrompt(tabId, textId, options = {}) {
     }
 
     const lineupKey = `${SESSION_ID}-${tabId}`;
-    localStorage.setItem(lineupKey, JSON.stringify(data));
+    const tauriBridge = window.eclyricsTauriBridge;
+    if (!tauriBridge?.isTauri) {
+        localStorage.setItem(lineupKey, JSON.stringify(data));
+    }
 
     clearAllLiveBlocks();
 
@@ -2413,6 +2439,7 @@ function sendPrompt(tabId, textId, options = {}) {
         lineupKey,
         currentIndex: textId - 1,
     };
+    if (tauriBridge?.isTauri) payload.data = data;
 
     const targetOrigin =
         window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
@@ -2447,10 +2474,19 @@ function sendPrompt(tabId, textId, options = {}) {
     ].join(',');
 
     const url = `prompter.html?title=${encodeURIComponent(lineupKey)}&current=${textId - 1}`;
-    prompterPopupWindow = window.open(url, PROMPTER_WINDOW_NAME, popupFeatures);
+    prompterPopupWindow = tauriBridge?.isTauri
+        ? tauriBridge.openTextOutput(url, {
+            title: 'EC Lyrics Prompter',
+            width: PROMPTER_POPUP_W,
+            height: PROMPTER_POPUP_H,
+        })
+        : window.open(url, PROMPTER_WINDOW_NAME, popupFeatures);
     textNum[tabId.toString()][1] = prompterPopupWindow;
     if (prompterPopupWindow) publishTextLineupProjection();
     if (prompterPopupWindow) prompterPopupWindow.focus();
+    if (tauriBridge?.isTauri && prompterPopupWindow) {
+        prompterPopupWindow.postMessage(payload);
+    }
     openVideoPrompterWhenSyncIsEnabled();
     updatePreview();
     updatePreviewPrompterDock();

@@ -1,0 +1,176 @@
+# Windows desktop review build and browser LAN prompt sharing
+
+## Scope and decisions
+
+Repository: `eclyrics`, branch `codex/desktop-app-migration`, based on
+`976fb8f` (`origin/main`). The working tree contains uncommitted desktop and
+sharing changes; this plan describes that branch state and does not imply the
+changes have been deployed.
+
+- The desktop app uses Tauri 2 to load the existing `public/` UI and preserve
+  existing Firebase account, lyrics, and admin behavior. Windows 10/11 x64 is
+  first; Apple Silicon macOS follows later.
+- Desktop sign-in opens Google in the system browser and returns to the app.
+  The existing Google identity and Firebase account permissions remain the
+  source of user/admin identity.
+- Text, Image, and Video output windows are native Tauri windows. The target is
+  that a covered-but-not-minimized output continues to update smoothly at
+  1080p60; this behavior still requires Windows measurement.
+- Browser prompt sharing is LAN-only. Text, Image, and Video viewers open the
+  prompt page without Google sign-in. A link remains active until revoked or
+  the helper process stops. Each helper serves one active prompt and at most
+  two connected viewers; this limit is not exposed in the UI.
+- A small Rust helper on the controller PC carries share state and optional
+  media. This avoids Firestore reads/writes for live prompt sessions and media.
+  Existing browser lyric caching remains unchanged. The desktop lyric library
+  skips persistent cache reads and writes.
+- Same-subnet reachability is enforced; the helper cannot prove devices share
+  the same Wi-Fi SSID. The helper is manually started. It is not a cloud relay
+  or an automatically discovered background service.
+
+## Implemented design in the branch
+
+### Desktop host
+
+`desktop/` is a Tauri 2 shell around the existing site, not a React rewrite or
+replacement UI. The main window loads `public/index.html`. Text, Image, and
+Video prompt outputs open in separate native windows and receive controller
+updates using the existing app code and in-memory desktop bridges. Google
+sign-in uses a system-browser OAuth flow with PKCE/state/nonce checks and a
+loopback return before calling Firebase Authentication. The desktop app hides
+browser sharing controls.
+
+The desktop lyric library skips its existing browser cache when running under
+Tauri. Website lyric cache behavior remains unchanged; Firebase continues to
+provide lyrics and accounts. The optional update UI is wired to Tauri's updater,
+but no updater signing keys or published update have been configured.
+
+### Covered-window behavior
+
+Native Text, Image, and Video output windows request a pending exclusive Web
+Lock with a per-window name. If Web Locks are unavailable or the request fails,
+initialization continues with a warning. This is only a best-effort signal.
+
+On the desktop platforms in scope, Tauri's `backgroundThrottling` policy applies
+on macOS; Tauri documents Windows and Linux as unsupported. Windows WebView2 has
+its own controller visibility behavior through `IsVisible`. Neither this API
+nor a pending Web Lock proves that background timers keep running or that an
+occluded output will repaint. The user-linked [kstack issue
+#513](https://github.com/kstackhq/kstack/issues/513) is open research; its lone
+comment reports source inspection and explicitly contains no platform
+measurements. Verify the actual app on Windows 10/11 with a covered-but-visible
+output, then test minimized/hidden output separately. Measure state updates,
+visible stalls, CPU/memory, and 1080p60 before claiming that acceptance goal.
+
+### Browser LAN sharing
+
+The signed-in website controller connects to `eclyrics-lan-share-host` on the
+controller PC using a random per-process credential. The helper prints private
+IPv4 interface addresses and their subnets; with no arguments it binds those
+interfaces at port `8765` and allows `https://eclyrics.web.app`. The controller
+creates a random share token and a URL for the matching Text, Image, or Video
+viewer. The token and helper WebSocket endpoint are carried in the URL
+fragment. The viewer makes no Firebase calls and does not sign in.
+
+There is one active share per helper process. Starting a different prompt type
+requires revoking the active one first. The helper relays typed prompt state
+over WebSocket and holds the current state and binary assets in process memory.
+It accepts viewers only from the same subnet as the listener, checks an exact
+allowed `Origin`, and rejects a third concurrent viewer. Revocation tells the
+viewers to disconnect; process exit discards the session and the per-process
+credential.
+
+Text state is validated before broadcast; viewer markup is sanitized. The
+Image controller sends the active image and its prompt position/play state. The
+Video controller sends lyric text, rendering settings, and a playback time
+anchor/rate. Built-in videos are identified by website asset ID and version;
+custom videos and imported fonts are transferred to helper memory. The viewer
+may require a user gesture to start video playback due to browser autoplay
+rules.
+
+Media uploads use 128 KiB binary chunks with sequence numbers. One media asset
+is limited to 64 MiB and one custom font to 10 MiB. The per-session role
+ceilings are 128 MiB for media and 20 MiB for fonts, subject to a combined hard
+cap of 138 MiB; the role ceilings are not additive past the total cap. The
+helper allows two assets per role during replacement and abandons an upload
+idle for 30 seconds. After a new state references the replacement asset, stale
+assets are removed. Media routes require the token, allowed subnet, and exact
+origin; they support `GET`, `HEAD`, `OPTIONS`, and one byte range. Responses
+include exact-origin CORS headers, `Cache-Control: no-store`, and
+`X-Content-Type-Options: nosniff`.
+
+The website viewer is HTTPS, while helper WebSocket and media requests use
+`ws://` and `http://` on the private network. Chrome/Edge Local Network Access
+permission may be requested after the viewer clicks **Connect**. That browser
+behavior, Windows Firewall interaction, and cross-device use are unverified.
+The subnet rule is not an SSID check. Use the Windows Firewall **Private**
+profile and do not configure router port forwarding.
+
+## Acceptance and verification status
+
+| Area | Branch implementation | Verification still required |
+| --- | --- | --- |
+| Desktop app UI | Tauri loads the existing website; native Text/Image/Video outputs are implemented. A macOS `.app` bundle built successfully at 82.67 MiB. | GUI/runtime, parity, output open/close/reopen; Windows installer build and install. |
+| Google sign-in/admin | System browser OAuth and Firebase credential flow are implemented. | Configure `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID`; test return to app and admin/non-admin permissions on Windows. |
+| Covered output | Pending Web Lock requests are implemented as a best-effort workaround. | Windows 10/11 covered, minimized, and 1080p60 measurements. |
+| Text browser sharing | LAN helper and Text controller/viewer are implemented. | Windows firewall/LNA and two-device run for create/update/reconnect/revoke and viewer limits. |
+| Image browser sharing | Active image state and bounded binary transfer are implemented. | Two-device image changes with supported formats and size limits. |
+| Video browser sharing | Playback sync, built-in assets, custom media, and custom fonts are implemented. | Two-device play/pause/seek/rate, autoplay, and media/font cleanup. |
+| Data behavior | LAN share code does not use Firestore session data or persistent share/media cache. | Verify browser runtime privacy behavior; website lyric cache regression remains a separate check. |
+
+Current local checks passed: `npm test` (195 passed, 0 failed, 0 skipped),
+`node scripts/check-javascript.js` (61 files passed), `cargo fmt --check`,
+`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17
+passed). The macOS `.app` build succeeded at 82.67 MiB, but its GUI/runtime has
+not been validated. The Windows CI installer and helper remain unverified, and
+Windows behavior remains unverified.
+
+## Build, release, and deployment state
+
+`.github/workflows/desktop-review.yml` is configured to build an unsigned
+Windows x64 NSIS installer and the helper, then upload each as a 14-day Actions
+artifact. It does not deploy Hosting, deploy Firestore rules, or publish a
+release. The Windows installer and helper artifacts remain unverified. The
+desktop OAuth client ID is optional for compilation but required to test
+sign-in.
+
+`.github/workflows/desktop-release.yml` runs from `main`, requires the Google
+desktop OAuth client ID and Tauri updater signing settings, builds the signed
+Windows installer, attaches the helper, and creates a draft release. No updater
+key is configured in the repository and no public desktop release has been
+created. The public helper URL only works after a release that includes the
+helper is published.
+
+Firebase Hosting has not been deployed for the current branch; the website
+viewer pages and controller code are not live from this work. The checked-in
+`firestore.rules` matches `HEAD` and contains no `promptShares` rules.
+Production still has the previously deployed `promptShares` rules in project
+`eclyrics-e8d68`; the latest rules deployment attempt failed before any change
+because Firebase CLI credentials are expired. Reauthenticate with
+`firebase login --reauth` before deploying rules. The LAN implementation does
+not use Firestore session data. No Firebase Auth deployment has been made. The
+earlier Auth configuration attempt stopped at `TOS_REQUIRED` before changing
+Auth. The LAN path does not require a Firestore emulator; an emulator cannot
+replace a real two-device LAN/browser test. Emulator-only Firebase wiring has
+been removed, restoring the website's existing Firebase project configuration.
+
+## Execution checklist
+
+1. Completed: `npm test` passed with 195 passed, 0 failed, and 0 skipped. The
+   JavaScript scanner passed for 61 files. `cargo fmt --check` and
+   `cargo check --locked --offline` passed; `cargo test --locked --offline`
+   passed 17/17.
+2. Completed: the implementation review was incorporated here; refresh this
+   plan if later code changes alter the documented behavior.
+3. Push the feature branch and download the Windows review installer and helper
+   from their Actions artifacts.
+4. Run Windows 10/11 desktop checks for Google sign-in, admin permissions,
+   output parity, covered/minimized behavior, and resource use. Measure 1080p60.
+5. Run browser sharing on two devices on the intended LAN. Verify create,
+   immediate state, reconnect, revoke/stop, viewer limit, image/video changes,
+   custom media/fonts, and browser local-network permission.
+6. Deploy Firebase Hosting when the website feature is ready for users. Do not
+   publish the signed desktop release until Windows install/update testing and
+   signing configuration are complete.
+
+Firestore Emulator Suite is not required to validate this LAN sharing path.

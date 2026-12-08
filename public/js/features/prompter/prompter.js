@@ -209,7 +209,10 @@ const prompterContainer = document.getElementById("bgPrompter");
 const prompterContent = document.getElementById("prompter-content");
 let lineupKey = getUrlParameter('title');
 let data = null;
-if (lineupKey) {
+const tauriTextBridge = window.eclyricsTauriBridge?.isTauri && window.eclyricsTauriBridge.isTextOutput
+    ? window.eclyricsTauriBridge
+    : null;
+if (lineupKey && !tauriTextBridge) {
     const stored = localStorage.getItem(lineupKey);
     if (stored) {
         try {
@@ -401,6 +404,10 @@ function getPrompterTargetOrigin() {
 }
 
 function notifyOpenerWorkspaceShortcut(id, extra = {}) {
+    if (tauriTextBridge) {
+        tauriTextBridge.sendTextMessage({ type: 'eclyrics-workspace-shortcut', id, ...extra });
+        return;
+    }
     if (!window.opener) return;
     try {
         window.opener.postMessage({ type: 'eclyrics-workspace-shortcut', id, ...extra }, getPrompterTargetOrigin());
@@ -497,12 +504,12 @@ function initPrompterKeyboardShortcuts() {
     document.addEventListener('keydown', handleLocalPrompterShortcut, true);
 }
 
-window.addEventListener('message', (event) => {
-    const msg = event.data;
+function handlePrompterControllerMessage(msg, source, fromTauri = false) {
     if (!msg || typeof msg !== 'object') return;
+    const trustedTauriController = fromTauri && Boolean(tauriTextBridge);
 
     if (msg.type === 'eclyrics-prompter-key') {
-        if (!window.opener || event.source !== window.opener) return;
+        if (!trustedTauriController && (!window.opener || source !== window.opener)) return;
         const code = msg.code || '';
         const key = msg.key || '';
         const sc = getPrompterShortcutsApi();
@@ -513,7 +520,7 @@ window.addEventListener('message', (event) => {
     }
 
     if (msg.type === 'eclyrics-prompter-control') {
-        if (!window.opener || event.source !== window.opener) return;
+        if (!trustedTauriController && (!window.opener || source !== window.opener)) return;
         switch (msg.action) {
             case 'playPause':
                 playPauseScroll();
@@ -559,10 +566,12 @@ window.addEventListener('message', (event) => {
                     pendingSourceLineSeek = null;
                     sourceLineSeekVersion++;
                 }
-                try {
-                    localStorage.setItem(lineupKey, JSON.stringify(data));
-                } catch (e) {
-                    /* ignore */
+                if (!tauriTextBridge) {
+                    try {
+                        localStorage.setItem(lineupKey, JSON.stringify(data));
+                    } catch (e) {
+                        /* ignore */
+                    }
                 }
                 if (data[currentIndex] != null) {
                     if (scrollingNow) pauseScroll();
@@ -632,14 +641,23 @@ window.addEventListener('message', (event) => {
     }
 
     if (msg.type !== 'eclyrics-prompter-load') return;
-    if (window.opener && event.source !== window.opener) return;
+    if (!trustedTauriController && window.opener && source !== window.opener) return;
     const key = msg.lineupKey;
     const idx = parseInt(msg.currentIndex, 10);
     if (!key || Number.isNaN(idx)) return;
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
+    if (trustedTauriController) {
+        if (!Array.isArray(msg.data)) return;
+        data = msg.data;
+    } else {
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        try {
+            data = JSON.parse(raw);
+        } catch (e) {
+            return;
+        }
+    }
     lineupKey = key;
-    data = JSON.parse(raw);
     setText(idx, { broadcast: false });
     deferLoadedTextBroadcast();
     document.title = key;
@@ -651,7 +669,16 @@ window.addEventListener('message', (event) => {
     } catch (e) {
         /* file:// or older browsers */
     }
+}
+
+window.addEventListener('message', (event) => {
+    handlePrompterControllerMessage(event.data, event.source);
 });
+if (tauriTextBridge) {
+    tauriTextBridge.listenForTextCommands((message) => {
+        handlePrompterControllerMessage(message, null, true);
+    });
+}
 
 //Initial theme
 if (sessionStorage.getItem('prompterType') === 'LYRICS_PROMPTER') {

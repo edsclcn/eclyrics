@@ -1,6 +1,11 @@
 (function () {
     const renderer = window.eclyricsVideoStage, start = document.getElementById('video-prompter-start');
-    function send(message) { if (window.opener && !window.opener.closed) window.opener.postMessage({ channel: renderer.CHANNEL, ...message }, location.origin); }
+    const tauriBridge = window.eclyricsTauriBridge;
+    const useNativeOutput = Boolean(tauriBridge?.isTauri && tauriBridge.isVideoOutput);
+    function send(message) {
+        if (useNativeOutput) tauriBridge.sendVideoMessage(message);
+        else if (window.opener && !window.opener.closed) window.opener.postMessage({ channel: renderer.CHANNEL, ...message }, location.origin);
+    }
     const stage = renderer.create(document.getElementById('video-prompter-stage'), (message, needsPlay = false) => { start.hidden = !needsPlay; send({ type: 'error', message }); });
     let revision = -1, background = null;
     const pendingFonts = new Map(), pendingBackgrounds = new Map();
@@ -20,9 +25,7 @@
         }
         return true;
     }
-    window.addEventListener('message', async event => {
-        if (event.origin !== location.origin || event.source !== window.opener || event.data?.channel !== renderer.CHANNEL || event.data.type !== 'state') return;
-        const payload = event.data.payload;
+    async function handleState(payload) {
         if (!validEnvelope(payload)) return;
         const fonts = window.eclyricsVideoFonts, family = payload.settings.fontFamily;
         if (payload.font != null && !pendingFonts.has(family)) {
@@ -55,7 +58,17 @@
         stage.invalidate();
         const applied = await stage.update({ ...state, background });
         if (applied && state.revision === revision) send({ type: 'ack', revision: state.revision });
-    });
+    }
+    if (useNativeOutput) {
+        tauriBridge.listenForVideoCommands(message => {
+            if (message?.type === 'state') void handleState(message.payload);
+        });
+    } else {
+        window.addEventListener('message', event => {
+            if (event.origin !== location.origin || event.source !== window.opener || event.data?.channel !== renderer.CHANNEL || event.data.type !== 'state') return;
+            void handleState(event.data.payload);
+        });
+    }
     start.onclick = async () => { try { await stage.play(); start.hidden = true; send({ type: 'playback-started' }); } catch { send({ type: 'error', message: 'Video playback could not start. Choose another background.' }); } };
     function getFullscreenElement() {
         return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.mozFullscreenElement;

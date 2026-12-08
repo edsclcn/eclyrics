@@ -13,11 +13,24 @@
     let signInInProgress = false;
 
     function formatAuthError(err) {
-        if (!err || !err.code) return 'We couldn’t sign you in. Please try again or contact support.';
-        if (err.code === 'auth/unauthorized-domain') {
+        const errorCode = typeof err === 'string' ? err : err && (err.code || err.message);
+        if (errorCode === 'AUTH_CANCELLED' || (err && err.code === 'auth/popup-closed-by-user')) {
+            return 'Sign-in was cancelled. Try again when you are ready.';
+        }
+        if (errorCode === 'GOOGLE_DESKTOP_CLIENT_ID_MISSING') {
+            return 'Desktop Google sign-in is not configured for this build. Please contact support.';
+        }
+        if (errorCode === 'AUTH_CALLBACK_TIMEOUT') {
+            return 'Google sign-in timed out. Please try again.';
+        }
+        if (err && err.code === 'auth/unauthorized-domain') {
             return 'Sign-in is unavailable from this site. Please contact support.';
         }
         return 'We couldn’t sign you in. Please try again or contact support.';
+    }
+
+    function isTauriDesktop() {
+        return Boolean(window.__TAURI_INTERNALS__ && window.__TAURI__?.core?.invoke);
     }
 
     function shouldShowAuthGate() {
@@ -127,10 +140,16 @@
             let keepSignInPending = false;
             try {
                 await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
-                await auth.signInWithPopup(provider);
+                if (isTauriDesktop()) {
+                    const idToken = await window.__TAURI__.core.invoke('google_desktop_sign_in');
+                    const credential = firebase.auth.GoogleAuthProvider.credential(idToken);
+                    await auth.signInWithCredential(credential);
+                } else {
+                    await auth.signInWithPopup(provider);
+                }
                 if (authErrorEl) authErrorEl.textContent = '';
             } catch (err) {
-                if (err.code === 'auth/popup-blocked') {
+                if (!isTauriDesktop() && err && err.code === 'auth/popup-blocked') {
                     try {
                         keepSignInPending = true;
                         await auth.signInWithRedirect(provider);
@@ -140,7 +159,7 @@
                     }
                     return;
                 }
-                if (err.code === 'auth/popup-closed-by-user') {
+                if (err && err.code === 'auth/popup-closed-by-user') {
                     if (authErrorEl) authErrorEl.textContent = 'Sign-in was cancelled. Try again when you are ready.';
                     return;
                 }

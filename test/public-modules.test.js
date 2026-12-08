@@ -778,6 +778,8 @@ test('Video song selection uses the shared dialog once and leaves Text Lyrics in
         },
         eclyricsSongModel: { categoryToSlug: value => value.toLowerCase() },
         addEventListener(type, handler) { windowListeners[type] = handler; },
+        setInterval: () => 1,
+        clearInterval() {},
     };
     const setup = { window, document, BroadcastChannel: FakeBroadcastChannel, CustomEvent: class {}, requestAnimationFrame: callback => callback(), setTimeout, clearTimeout, ResizeObserver: class { observe() {} disconnect() {} }, innerWidth: 1024 };
     loadBrowserScript('public/js/features/editor/block-source.js', setup);

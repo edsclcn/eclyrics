@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <link rel="icon" type="image/png" href="assets/images/logo.png">
+    <link rel="stylesheet" href="assets/css/image-prompter.css">
+    <title>Shared Image Lyrics Prompt</title>
+    <style>
+        .image-share-viewer-status {
+            position: fixed;
+            z-index: 2;
+            right: 1rem;
+            bottom: 1rem;
+            left: 1rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 1rem;
+            padding: 0.8rem 1rem;
+            border: 1px solid #555;
+            border-radius: 0.75rem;
+            background: rgb(20 20 20 / 94%);
+            color: #fff;
+            font: 14px/1.4 system-ui, sans-serif;
+        }
+        .image-share-viewer-status[hidden] { display: none; }
+        .image-share-viewer-status p { margin: 0; }
+        .image-share-viewer-status button {
+            min-height: 2.5rem;
+            padding: 0.45rem 1rem;
+            border: 0;
+            border-radius: 0.5rem;
+            background: #59aef0;
+            color: #07111a;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .image-share-viewer-status button[hidden] { display: none; }
+        @media (max-width: 520px) {
+            .image-share-viewer-status { align-items: stretch; flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <main class="image-prompter-window" aria-label="Shared image lyrics prompt">
+        <div class="image-prompter-stage-frame">
+            <section class="image-prompter-stage" id="image-share-stage" aria-live="off">
+                <div class="image-prompter-content" id="image-share-content"></div>
+            </section>
+        </div>
+    </main>
+    <div class="image-share-viewer-status" id="image-share-status-panel" role="status" aria-live="polite">
+        <p id="image-share-status">Click Connect to receive the current Image prompt. Google sign-in is not required.</p>
+        <button type="button" id="image-share-connect">Connect</button>
+    </div>
+    <script defer src="js/features/prompt-sharing/image-viewer.js?v=20261208-lan-image"></script>
+</body>
+</html>

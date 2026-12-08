@@ -37,32 +37,41 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const textFormattingToken = '20261017-lyric-sync';
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
     const textPreviewCssToken = '20261114-sync-two-column-lineup';
-    const textPreviewHeadingToken = '20261114-text-preview-heading';
-    const textPreviewScriptToken = '20261114-text-preview-future-line-opacity';
+    const textPromptShareToken = '20261207-text-prompt-share';
+    const lanPromptShareToken = '20261208-lan-text-share';
+    const promptSessionToken = '20261208-lan-media-kind-guard';
+    const videoOutputShareToken = '20261208-video-share-asset-memory';
+    const videoShareToken = '20261208-lan-video-share';
+    const desktopCacheToken = '20261208-desktop-cache-policy';
     const previewToken = '20261017-sync-preview-refinement';
-    const videoPositionToken = '20261017-video-position-controls';
+    const videoPositionToken = '20261208-lan-video-share';
     const speedPresetToken = '20261114-number-speed-presets';
     const compactVideoRowToken = '20261017-sync-balanced-preview-rows';
     const shell = read('public/index.html');
     const prompter = read('public/prompter.html');
     const bootstrap = read('public/js/core/app-bootstrap.js');
+    const sharePrompter = read('public/share-prompter.html');
 
     assert.match(shell, new RegExp(`assets/css/index\\.css\\?v=${textPreviewCssToken}`));
     assert.match(shell, new RegExp(`assets/css/video-lyrics\\.css\\?v=${videoBlankAdaptationToken}`));
     assert.match(shell, new RegExp(`assets/css/video-prompter\\.css\\?v=${compactVideoRowToken}`));
-    assert.match(shell, new RegExp(`js/core/app-bootstrap\\.js\\?v=${speedPresetToken}`));
+    assert.match(shell, new RegExp(`js/core/app-bootstrap\\.js\\?v=${desktopCacheToken}`));
     assert.match(prompter, new RegExp(`js/features/prompter/prompter\\.js\\?v=${speedPresetToken}`));
-    assert.ok(bootstrap.includes(`js/features/editor/index.js?v=${textPreviewScriptToken}`), 'Text editor uses the future-line preview token');
+    assert.ok(bootstrap.includes(`js/features/editor/index.js?v=${textPromptShareToken}`), 'Text editor uses the prompt-share cache token');
+    assert.ok(bootstrap.includes(`js/features/prompt-sharing/session.js?v=${promptSessionToken}`),
+        'the app bootstrap loads the LAN prompt-sharing controller module with its cache token');
+    assert.ok(sharePrompter.includes(`js/features/prompt-sharing/viewer.js?v=${lanPromptShareToken}`),
+        'the share viewer loads its LAN module with its cache token');
     assert.ok(bootstrap.includes(`js/features/editor/textformatting.js?v=${textFormattingToken}`), 'Text formatting uses its restored lyric token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/index.js?v=${videoBlankAdaptationToken}`), 'Video UI uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/backgrounds.js?v=${previewToken}`), 'Video backgrounds retain their preview refinement token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/model.js?v=${videoBlankAdaptationToken}`), 'Video model uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/stage.js?v=${videoPositionToken}`), 'Video output stage uses the position and speed token');
-    assert.ok(bootstrap.includes(`js/features/video-lyrics/output.js?v=${videoBlankAdaptationToken}`), 'Video output bridge uses the Blank token');
-    assert.match(bootstrap, new RegExp(`cacheVersion: '${textPreviewHeadingToken}'`));
-    assert.equal((bootstrap.match(new RegExp(`cacheVersion: '${textPreviewHeadingToken}'`, 'g')) || []).length, 1,
-        'the Text fragment retains its preview-heading token');
-    assert.ok(bootstrap.includes(`file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '${videoBlankAdaptationToken}'`),
+    assert.ok(bootstrap.includes(`js/features/video-lyrics/output.js?v=${videoOutputShareToken}`), 'Video output bridge uses the LAN asset memory token');
+    assert.match(bootstrap, new RegExp(`cacheVersion: '${textPromptShareToken}'`));
+    assert.equal((bootstrap.match(new RegExp(`cacheVersion: '${textPromptShareToken}'`, 'g')) || []).length, 1,
+        'the Text fragment uses the prompt-share cache token');
+    assert.ok(bootstrap.includes(`file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '${videoShareToken}'`),
         'the lazy-loaded Video fragment uses the Blank and Adaptation token');
 });
 

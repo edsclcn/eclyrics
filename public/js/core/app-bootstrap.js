@@ -1,9 +1,9 @@
 (async function bootstrapApp() {
     const fragmentDefinitions = [
         { file: 'sign-in.html', mountId: 'auth-gate-mount', rootId: 'auth-gate' },
-        { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261114-text-preview-heading' },
-        { file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '20261114-number-speed-presets' },
-        { file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '20261114-video-blank-adaptation' },
+        { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261207-text-prompt-share' },
+        { file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '20261208-lan-image-share' },
+        { file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '20261208-lan-video-share' },
         { file: 'admin.html', panelId: 'panel-admin', overlayId: 'admin-delete-dialog' },
     ];
 
@@ -18,23 +18,24 @@
         'js/features/editor/smart-quotes.js',
         'js/library/song-model.js',
         'js/library/song-search.js',
-        'js/library/song-library.js',
+        'js/library/song-library.js?v=20261208-desktop-cache-policy',
         'js/features/admin/admin-panel.js',
         'js/features/prompter/prompter-shortcuts.js?v=20261114-number-speed-presets',
         'js/features/prompter/prompter-sync-guard.js',
         'js/features/editor/block-source.js?v=20261003-video-lyrics-grid-upload',
-        'js/features/editor/index.js?v=20261114-text-preview-future-line-opacity',
+        'js/features/editor/index.js?v=20261207-text-prompt-share',
         'js/features/editor/workspace-tour.js?v=20261114-number-speed-presets',
         'js/features/editor/port.js',
-        'js/features/image-lyrics/index.js?v=20261114-number-speed-presets',
-        'js/features/video-lyrics/fonts.js?v=20261003-video-lyrics-grid-upload',
+        'js/features/image-lyrics/index.js?v=20261208-lan-image-share',
+        'js/features/video-lyrics/fonts.js?v=20261208-video-share-font-release',
         'js/features/video-lyrics/model.js?v=20261114-video-blank-adaptation',
         'js/features/video-lyrics/index.js?v=20261114-video-blank-adaptation',
-        'js/features/video-lyrics/stage.js?v=20261017-video-position-controls',
-        'js/features/video-lyrics/output.js?v=20261114-video-blank-adaptation',
+        'js/features/video-lyrics/stage.js?v=20261208-lan-video-share',
+        'js/features/video-lyrics/output.js?v=20261208-video-share-asset-memory',
         'js/features/video-lyrics/local-media.js?v=20261003-video-lyrics-grid-upload',
         'js/features/video-lyrics/backgrounds.js?v=20261017-sync-preview-refinement',
         'js/features/editor/textformatting.js?v=20261017-lyric-sync',
+        'js/features/prompt-sharing/session.js?v=20261208-lan-media-kind-guard',
     ];
 
     const moduleUrl = (file, cacheVersion) => {

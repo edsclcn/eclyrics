@@ -18,6 +18,9 @@
                                 <div class="image-lyrics-toolbar-meta">
                                     <span class="image-lyrics-toolbar-label"><strong id="image-lyrics-selected-title">Block 1</strong></span>
                                     <p class="image-lyrics-hint">Add one image to each block. Drag an image onto a block or choose a file.</p>
+                                    <button type="button" class="btn-toolbar" id="image-lyrics-share" disabled>
+                                        <i class="fa-solid fa-share-nodes" aria-hidden="true"></i><span>Share current image</span>
+                                    </button>
                                 </div>
                             </header>
                         </div>
@@ -83,4 +86,45 @@
                             </article>
                         </section>
                     </div>
-                </section>\n
+                    <div class="lineup-dialog" id="image-prompt-share-dialog" hidden role="dialog" aria-modal="true"
+                        aria-labelledby="image-prompt-share-title">
+                        <div class="lineup-dialog__backdrop" id="image-prompt-share-backdrop" tabindex="-1"></div>
+                        <div class="lineup-dialog__card">
+                            <header class="lineup-dialog__head">
+                                <div>
+                                    <p class="lineup-dialog__eyebrow">Image prompt sharing</p>
+                                    <h3 id="image-prompt-share-title">Share the current image</h3>
+                                </div>
+                                <button type="button" class="lineup-dialog__close" id="image-prompt-share-close" aria-label="Close">
+                                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                                </button>
+                            </header>
+                            <p class="lineup-dialog__lede">Anyone with the link can view the current image prompt without signing in. The link stays active until you revoke it or stop the helper. Up to two viewers can connect.</p>
+                            <p class="lineup-dialog__lede">For this branch review, open the latest successful Windows review workflow run, download its <code>ec-lyrics-windows-lan-helper-*</code> artifact, and extract it. The helper is not attached to a public release yet.</p>
+                            <p class="lineup-dialog__lede"><a href="https://github.com/edsclcn/eclyrics/actions/workflows/desktop-review.yml" target="_blank" rel="noopener noreferrer">Open Windows review workflow artifacts</a></p>
+                            <p class="lineup-dialog__lede">Run <code>eclyrics-lan-share-host.exe</code> from the extracted folder, allow it through Windows Firewall on the Private network, then use a listed address and its one-time credential. The helper and viewers must be on the same local subnet.</p>
+                            <label class="admin-form-field" for="image-prompt-share-address">Helper private address
+                                <input type="text" id="image-prompt-share-address" inputmode="url" placeholder="192.168.1.50:8765" autocomplete="off">
+                            </label>
+                            <label class="admin-form-field" for="image-prompt-share-credential">One-time helper credential
+                                <input type="password" id="image-prompt-share-credential" maxlength="64" placeholder="Copy it from the helper’s startup window" autocomplete="off" spellcheck="false">
+                            </label>
+                            <div class="lineup-dialog__actions">
+                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-connect">
+                                    <i class="fa-solid fa-plug" aria-hidden="true"></i><span>Connect to helper</span>
+                                </button>
+                                <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-prompt-share-create" hidden>
+                                    <i class="fa-solid fa-link" aria-hidden="true"></i><span>Create link</span>
+                                </button>
+                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-copy" hidden>
+                                    <i class="fa-solid fa-copy" aria-hidden="true"></i><span>Copy link</span>
+                                </button>
+                                <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-revoke" hidden>
+                                    <i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>Revoke link</span>
+                                </button>
+                            </div>
+                            <input type="text" id="image-prompt-share-link" class="block-source-search" readonly hidden aria-label="Image share link">
+                            <p class="lineup-dialog__count" id="image-prompt-share-status" role="status" aria-live="polite"></p>
+                        </div>
+                    </div>
+                </section>

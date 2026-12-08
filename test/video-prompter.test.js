@@ -240,11 +240,11 @@ test('popup verifies source and origin, ignores stale revisions and acknowledges
     const send = (payload, overrides = {}) => listeners.message({ origin: location.origin, source: opener, data: { channel: 'video', type: 'state', payload }, ...overrides });
     await send(state(1, 'bad'), { origin: 'https://evil.org' }); await send(state(1, 'bad'), { source: {} }); assert.equal(updates.length, 0);
     const background = { id: 'ambient', url: 'https://example.org/ambient.mp4' };
-    const old = send(state(1, 'old', { background })), latest = send(state(2, 'new'));
+    send(state(1, 'old', { background })); send(state(2, 'new'));
     await new Promise(resolve => setImmediate(resolve));
-    pending[0](true); await old; assert.equal(messages.filter(m => m.type === 'ack').length, 0);
-    pending[1](true); await latest; assert.deepEqual(messages.filter(m => m.type === 'ack').map(m => m.revision), [2]);
-    assert.equal(updates[1].background, background); await send(state(1, 'stale')); assert.equal(updates.length, 2);
+    pending[0](true); await new Promise(resolve => setImmediate(resolve)); assert.equal(messages.filter(m => m.type === 'ack').length, 0);
+    pending[1](true); await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(messages.filter(m => m.type === 'ack').map(m => m.revision), [2]);
+    assert.equal(updates[1].background, background); send(state(1, 'stale')); await new Promise(resolve => setImmediate(resolve)); assert.equal(updates.length, 2);
 });
 
 test('invalid envelopes do not consume a revision or replace the current background', async () => {
@@ -287,11 +287,11 @@ test('a faster cue waits for an in-flight custom font and keeps its earlier back
     vm.runInNewContext(read('video-prompter/prompter.js'), { window, document: { getElementById: () => ({}), addEventListener() {} }, location: { origin: 'https://example.org', href: 'https://example.org/video-prompter.html' }, Blob, URL });
     const send = payload => listeners.message({ origin: 'https://example.org', source: opener, data: { channel: 'video', type: 'state', payload } });
     const background = { id: 'ambient', url: 'https://example.org/ambient.mp4' };
-    const first = send({ ...state(1, 'Old custom cue', { background }), font: custom, settings: { ...settings, fontFamily: custom.family } });
-    const second = send(state(2, 'Latest cue'));
+    send({ ...state(1, 'Old custom cue', { background }), font: custom, settings: { ...settings, fontFamily: custom.family } });
+    send(state(2, 'Latest cue'));
     await new Promise(resolve => setImmediate(resolve));
     finishFont();
-    await Promise.all([first, second]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(updates.at(-1).text, 'Latest cue');
     assert.equal(updates.at(-1).background.id, 'ambient');
 });

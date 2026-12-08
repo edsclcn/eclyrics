@@ -87,6 +87,11 @@
                                             <i class="fa-solid fa-display" aria-hidden="true"></i>
                                             <span class="preview-send-btn-label">Send to prompter</span>
                                         </button>
+                                        <button type="button" class="btn-toolbar" id="share-text-prompt-btn"
+                                            title="Create a view-only link for this Text prompt">
+                                            <i class="fa-solid fa-link" aria-hidden="true"></i>
+                                            <span>Share prompt</span>
+                                        </button>
                                         <span class="lyrics-sync-feedback" id="lyrics-sync-feedback" role="status" aria-live="polite" hidden></span>
                                         <div class="preview-toolbar-group" role="group" aria-label="Playback">
                                             <button type="button" class="preview-icon-btn" id="preview-btn-play"
@@ -209,6 +214,55 @@
                                     </table>
                                 </div>
                                 <p class="lineup-dialog__count" id="lineup-dialog-count" aria-live="polite"></p>
+                            </div>
+                        </div>
+                        <div class="lineup-dialog" id="share-text-prompt-dialog" hidden role="dialog" aria-modal="true"
+                            aria-labelledby="share-text-prompt-title">
+                            <div class="lineup-dialog__backdrop" id="share-text-prompt-backdrop" tabindex="-1"></div>
+                            <div class="lineup-dialog__card">
+                                <header class="lineup-dialog__head">
+                                    <div>
+                                        <p class="lineup-dialog__eyebrow">Text prompt sharing</p>
+                                        <h3 id="share-text-prompt-title">Share the current prompt</h3>
+                                    </div>
+                                    <button type="button" class="lineup-dialog__close" id="share-text-prompt-close"
+                                        aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                                </header>
+                                <p class="lineup-dialog__lede">Share the Text prompt with devices on the same local subnet. Run the Windows helper on this PC first.</p>
+                                <p class="lineup-dialog__lede">For this branch review, open the latest successful Windows review workflow run, download its <code>ec-lyrics-windows-lan-helper-*</code> artifact, and extract it. The helper is not attached to a public release yet.</p>
+                                <p class="lineup-dialog__lede"><a id="share-text-prompt-download-helper" href="https://github.com/edsclcn/eclyrics/actions/workflows/desktop-review.yml" target="_blank" rel="noopener noreferrer">Open Windows review workflow artifacts</a></p>
+                                <p class="lineup-dialog__lede"><strong>1.</strong> Run <code>eclyrics-lan-share-host.exe</code> from the extracted folder. If Windows Firewall asks, allow it on the Private network.</p>
+                                <p class="lineup-dialog__lede"><strong>2.</strong> Copy a listed private IP and port into Helper private address. Choose the interface on the same subnet as the viewers.</p>
+                                <p class="lineup-dialog__lede"><strong>3.</strong> Copy the helper’s per-process credential into One-time helper credential, then choose Connect to helper.</p>
+                                <p class="lineup-dialog__lede">Create a link after connecting. Viewers do not need Google sign-in; up to two can connect at once. Revoke the link or stop the helper to end sharing.</p>
+                                <label class="admin-form-field" for="share-text-prompt-address">Helper private address
+                                    <input type="text" id="share-text-prompt-address" inputmode="url"
+                                        placeholder="192.168.1.50:8765" aria-describedby="share-text-prompt-status">
+                                </label>
+                                <label class="admin-form-field" for="share-text-prompt-credential">One-time helper credential
+                                    <input type="password" id="share-text-prompt-credential" maxlength="64"
+                                        placeholder="Copy it from the helper’s startup window" aria-describedby="share-text-prompt-status">
+                                </label>
+                                <div class="lineup-dialog__actions">
+                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-connect">
+                                        <i class="fa-solid fa-plug" aria-hidden="true"></i>
+                                        <span>Connect to helper</span>
+                                    </button>
+                                    <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="share-text-prompt-create" hidden>
+                                        <i class="fa-solid fa-link" aria-hidden="true"></i>
+                                        <span>Create link</span>
+                                    </button>
+                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-copy" hidden>
+                                        <i class="fa-solid fa-copy" aria-hidden="true"></i>
+                                        <span>Copy link</span>
+                                    </button>
+                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-revoke" hidden>
+                                        <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
+                                        <span>Revoke link</span>
+                                    </button>
+                                </div>
+                                <input type="text" id="share-text-prompt-link" class="block-source-search" readonly hidden aria-label="Share link">
+                                <p class="lineup-dialog__count" id="share-text-prompt-status" role="status" aria-live="polite"></p>
                             </div>
                         </div>
                     </div>

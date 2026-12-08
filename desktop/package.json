@@ -1,0 +1,18 @@
+{
+  "name": "eclyrics-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "tauri",
+    "build:desktop-assets": "tauri icon ../public/assets/images/logo.png --output icons && esbuild frontend/desktop-updater.mjs --bundle --format=iife --minify --outfile=../public/js/core/desktop-updater.bundle.js"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-process": "^2.0.0",
+    "@tauri-apps/plugin-updater": "^2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "esbuild": "^0.27.0"
+  }
+}

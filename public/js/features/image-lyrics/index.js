@@ -6,9 +6,21 @@ const exportButton=$('image-lyrics-export'), importButton=$('image-lyrics-import
 const shortcutsButton=$('image-lyrics-shortcuts-help-btn'), shortcutsDialog=$('image-lyrics-shortcuts-dialog');
 const shortcutsClose=$('image-lyrics-shortcuts-dialog-close'), shortcutsBackdrop=$('image-lyrics-shortcuts-dialog-backdrop');
 const empty=$('image-lyrics-preview-empty'), stage=$('image-lyrics-preview-stage'), prefix='eclyrics-image-prompter-';
+const tauriBridge=window.eclyricsTauriBridge, nativeOutput=Boolean(tauriBridge?.isTauri);
 const ids={play:'image-lyrics-play',prev:'image-lyrics-prev',next:'image-lyrics-next',up:'image-lyrics-scroll-up',down:'image-lyrics-scroll-down',top:'image-lyrics-scroll-top',speed:'image-lyrics-speed'};
 const controls=Object.fromEntries(Object.entries(ids).map(([key,id])=>[key,$(id)]));
+const shareButton=$('image-lyrics-share'), shareDialog=$('image-prompt-share-dialog');
+const shareElements={
+    close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),address:$('image-prompt-share-address'),
+    credential:$('image-prompt-share-credential'),connect:$('image-prompt-share-connect'),create:$('image-prompt-share-create'),
+    copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status')
+};
+const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
+const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpeg','image/png','image/webp']);
 let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true, speed=.5, scrollTop=0;
+let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
+let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
+let imageShareTick=0;
 let pendingImageArrow='', pendingImageArrowAt=0;
 let pendingImageSendHold=null;
 const IMAGE_SEND_HOLD_MS=600, IMAGE_SEND_MOVE_TOLERANCE=8;
@@ -17,6 +29,171 @@ function resetImageArrow(){pendingImageArrow='';pendingImageArrowAt=0}
 const tab=()=>tabs.find(t=>t.id===active), block=()=>tab()?.blocks[selected];
 const lineup=()=>tab()?.blocks.flatMap((b,i)=>b.file?[{name:b.file.name,type:b.file.type,blob:b.file,blockIndex:i}]:[])||[];
 function status(text,error=false){let e=$('image-lyrics-status');if(!text&&!e)return;if(!e){e=document.createElement('p');e.id='image-lyrics-status';e.className='image-lyrics-hint image-lyrics-status';e.setAttribute('role','status');e.setAttribute('aria-live','polite');document.querySelector('.image-lyrics-toolbar-meta')?.append(e)}e.textContent=text;e.classList.toggle('is-error',error)}
+function promptSharing(){return window.eclyricsPromptSharing}
+function shareStatus(text,error=false){if(!shareElements.status)return;shareElements.status.textContent=text;shareElements.status.setAttribute('aria-live',error?'assertive':'polite');shareElements.status.classList.toggle('is-error',error);shareElements.status.style.color=error?'var(--danger, #e11d48)':''}
+function imageShareError(text){shareStatus(text,true);status(text,true)}
+function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
+function imageShareSnapshot(){
+    const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));
+    return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
+}
+function sharedRasterMime(type,name=''){
+    const value=String(type||'').split(';',1)[0].trim().toLowerCase();
+    if(value)return RASTER_MIME_TYPES.has(value)?value:'';
+    const extension=String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
+    return ({avif:'image/avif',bmp:'image/bmp',gif:'image/gif',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'})[extension]||'';
+}
+function shareImageState(){
+    const api=promptSharing(),remote=api?.getShareState?.();
+    return api&&remote?{api,remote}:null;
+}
+function updateImageShareControls(){
+    if(!shareButton)return;
+    shareButton.disabled=nativeOutput||!imageShareSignedIn||!currentImageItem()?.blob;
+    if(!shareDialog)return;
+    const sharing=shareImageState(),remote=sharing?.remote||{};
+    const activeImage=Boolean(remote.shareToken&&remote.activeKind==='image');
+    const activeOther=Boolean(remote.shareToken&&!activeImage);
+    shareElements.connect.hidden=Boolean(remote.connected);
+    shareElements.connect.disabled=!imageShareSignedIn||Boolean(remote.connected);
+    shareElements.address.disabled=Boolean(remote.connected);
+    shareElements.credential.disabled=Boolean(remote.connected);
+    shareElements.create.hidden=!remote.connected||Boolean(remote.shareToken);
+    shareElements.create.disabled=!imageShareSignedIn||!remote.connected||Boolean(remote.shareToken)||!currentImageItem()?.blob;
+    shareElements.copy.hidden=!activeImage;
+    shareElements.copy.disabled=!activeImage;
+    shareElements.revoke.hidden=!activeImage;
+    shareElements.revoke.disabled=!activeImage||!remote.connected;
+    shareElements.link.hidden=!activeImage;
+    if(activeImage){
+        try{shareElements.link.value=sharing.api.createShareUrl('share-image-prompter.html')}catch{shareElements.link.value='';shareElements.link.hidden=true}
+    }
+    if(activeOther&&shareDialog.hidden===false){
+        shareElements.create.hidden=true;
+    }
+}
+function openImageShareDialog(){
+    if(!shareDialog)return;
+    shareDialog.hidden=false;
+    updateImageShareControls();
+    const sharing=shareImageState(),remote=sharing?.remote||{};
+    if(!imageShareSignedIn)shareStatus('Sign in with Google before sharing an Image prompt.',true);
+    else if(remote.shareToken&&remote.activeKind!=='image')shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog before starting an Image share.`,true);
+    else if(remote.shareToken)shareStatus('Image link active until revoked or the helper stops · up to two viewers can connect.');
+    else if(remote.connected)shareStatus('Helper connected. Choose Create link to share the current Image prompt.');
+    else shareStatus('Run the helper on this PC, enter its private address and one-time credential, then connect.');
+}
+function closeImageShareDialog(){shareDialog.hidden=true;shareButton?.focus()}
+function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
+    const sharing=shareImageState();
+    if(!sharing?.remote.shareToken||(!allowPendingShare&&sharing.remote.activeKind!=='image'))return Promise.resolve();
+    const key=snapshot.blob;
+    const previous=imageShareLastState;
+    if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
+    const generation=++imageShareGeneration,token=sharing.remote.shareToken;
+    imageShareQueue=imageShareQueue.catch(()=>{}).then(async()=>{
+        if(generation!==imageShareGeneration)return;
+        let assetId=imageShareAssetId;
+        if(snapshot.blob){
+            if(!snapshot.mimeType){imageShareError('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
+            if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.');return}
+            if(imageShareToken!==token||snapshot.blob!==imageShareBlob){
+                shareStatus('Uploading the current image to the local helper…');
+                const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType);
+                if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('The helper returned an invalid image address.');
+                imageShareToken=token;imageShareBlob=snapshot.blob;imageShareAssetId=result.assetId;assetId=result.assetId;
+            }
+        }
+        if(generation!==imageShareGeneration)return;
+        if(!assetId){imageShareError('Choose an image before creating a share link.');return}
+        imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
+        const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
+        sharing.api.publishState(state);
+        imageShareLastState={...snapshot};
+        imageShareLastSentAt=Date.now();
+        shareStatus(`Image link active until revoked or the helper stops · up to two viewers can connect.`);
+        updateImageShareControls();
+    }).catch(error=>imageShareError(error?.message||'Could not share the current image. Check the helper connection and try again.'));
+    return imageShareQueue;
+}
+function queueImageSharePublish(force=false){
+    updateImageShareControls();
+    const sharing=shareImageState();
+    if(!sharing?.remote.shareToken||sharing.remote.activeKind!=='image')return Promise.resolve();
+    return publishImageSnapshot(imageShareSnapshot(),false,force);
+}
+async function connectImageShare(){
+    const api=promptSharing();
+    if(!api){shareStatus('Image sharing is not available in this app build.',true);return}
+    shareElements.connect.disabled=true;
+    shareStatus('Connecting to the helper… allow the browser’s local-network prompt if it appears.');
+    try{
+        await api.connectAndWait(shareElements.address.value,shareElements.credential.value);
+        const remote=api.getShareState();
+        updateImageShareControls();
+        if(remote.shareToken&&remote.activeKind==='image'){
+            imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;
+            shareStatus('Reconnected to the active Image share. The link is still available.');
+            void publishImageSnapshot(imageShareSnapshot(),false,true);
+        }else if(remote.shareToken){
+            shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog before starting an Image share.`,true);
+        }else{
+            shareStatus('Helper connected. Choose Create link to share the current Image prompt.');
+        }
+    }catch(error){shareStatus(error?.message||'Could not connect to the helper. Check its address, credential, and browser local-network permission.',true)}
+    updateImageShareControls();
+}
+async function createImageShare(){
+    const api=promptSharing(),remote=api?.getShareState?.(),snapshot=imageShareSnapshot();
+    if(!api||!remote?.connected){shareStatus('Connect to the helper before creating a link.',true);return}
+    if(!snapshot.blob){shareStatus('Choose an image before creating a share link.',true);return}
+    if(!snapshot.mimeType){shareStatus('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
+    if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){shareStatus('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.',true);return}
+    if(remote.shareToken&&remote.activeKind!=='image'){
+        shareStatus(`The helper already has an active ${remote.activeKind||'prompt'} share. Revoke it in that prompt’s dialog first.`,true);return;
+    }
+    let createdToken='';
+    try{
+        if(!remote.shareToken)createdToken=await api.ensureShare();
+        else if(remote.activeKind==='image'){
+            imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;
+            void publishImageSnapshot(snapshot,false,true);
+            return;
+        }
+        if(createdToken){imageShareToken=createdToken;imageShareBlob=null;imageShareAssetId='';imageShareLastState=null}
+        await publishImageSnapshot(imageShareSnapshot(),Boolean(createdToken),true);
+        const current=api.getShareState();
+        if(current.activeKind==='image'&&current.shareToken){
+            shareElements.link.value=api.createShareUrl('share-image-prompter.html');
+            shareElements.link.hidden=false;
+            shareStatus('Image link created. Copy it to share with up to two viewers.');
+        }else if(createdToken){
+            api.revoke();
+            shareStatus('The Image share could not be completed. The helper was asked to revoke the incomplete link.',true);
+        }
+        updateImageShareControls();
+    }catch(error){
+        if(createdToken)api.revoke();
+        shareStatus(error?.message||'Could not create the Image share. Check the helper connection and try again.',true);
+        updateImageShareControls();
+    }
+}
+async function copyImageShareLink(){
+    try{await navigator.clipboard.writeText(shareElements.link.value);shareStatus('Image share link copied. Viewers do not need Google sign-in.')}
+    catch{shareElements.link.focus();shareElements.link.select();shareStatus('Copy was blocked. Select and copy the link above.',true)}
+}
+function revokeImageShare(){
+    const api=promptSharing(),remote=api?.getShareState?.();
+    if(!remote?.connected||remote.activeKind!=='image'||!remote.shareToken)return;
+    api.revoke();
+    shareStatus('Revoking the Image link…');
+    window.setTimeout(()=>{
+        const current=api.getShareState();
+        updateImageShareControls();
+        if(!current.shareToken){imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null;shareStatus('Image share link revoked.')}
+        else shareStatus('Revoke request sent to the helper. Viewers disconnect after it confirms.');
+    },300);
+}
 function revoke(b){if(b?.url)URL.revokeObjectURL(b.url)}
 function startTabRename(t,li,label){
     const input=document.createElement('input');
@@ -68,10 +245,10 @@ function renderBlocks(){resetImageSendHold();blocksEl.replaceChildren();tab().bl
 function updatePreviewPosition(){if(preview.hidden||!preview.naturalWidth||!stage.clientWidth)return;const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,scrollScale=stage.clientWidth/1920,maxPreviewScroll=Math.max(0,renderedHeight-stage.clientHeight);preview.style.position='absolute';preview.style.left='0';preview.style.top=renderedHeight<=stage.clientHeight?(stage.clientHeight-renderedHeight)/2+'px':-Math.min(maxPreviewScroll,Math.max(0,scrollTop*scrollScale))+'px';preview.style.margin='0';preview.style.transform=''}
 function updatePreview(){const b=block(),sourceUrl=b?.url||'',visible=!!sourceUrl&&preview.dataset.previewFailedUrl!==sourceUrl;preview.hidden=!visible;empty.hidden=visible;if(visible){if(preview.dataset.previewUrl!==sourceUrl){preview.dataset.previewUrl=sourceUrl;preview.dataset.previewFailedUrl='';preview.onload=updatePreviewPosition;preview.onerror=()=>{if(preview.dataset.previewUrl!==sourceUrl||block()?.url!==sourceUrl)return;preview.dataset.previewFailedUrl=sourceUrl;preview.hidden=true;empty.hidden=false;preview.removeAttribute('src');status('Unable to preview this image. Choose another file.',true)};preview.src=sourceUrl}updatePreviewPosition()}else{preview.dataset.previewUrl='';preview.onload=null;preview.onerror=null;if(preview.hasAttribute('src'))preview.removeAttribute('src');preview.style.transform=''}
 const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Send the active lineup to the prompter':'Add content to the active lineup before sending';const enabled=has&&popup&&!popup.closed;Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
-function render(){renderTabs();renderBlocks();updatePreview()}
-function send(m){if(popup&&!popup.closed)popup.postMessage(m,location.origin==='null'?'*':location.origin)}
-function sendInit(){const l=lineup();send({type:prefix+'init',lineup:l,currentIndex:Math.max(0,l.findIndex(x=>x.blockIndex===selected)),speed,paused,scrollTop})}
-function sync(){if(ready&&popup&&!popup.closed)sendInit()}
+function render(){renderTabs();renderBlocks();updatePreview();queueImageSharePublish()}
+function send(m){if(popup&&!popup.closed){if(nativeOutput)tauriBridge.sendToImageOutput(m);else popup.postMessage(m,location.origin==='null'?'*':location.origin)}}
+function sendInit(){const l=lineup();send({type:prefix+'init',lineup:l,currentIndex:Math.max(0,l.findIndex(x=>x.blockIndex===selected)),speed,paused,scrollTop});queueImageSharePublish()}
+function sync(){if(ready&&popup&&!popup.closed)sendInit();else queueImageSharePublish()}
 function fileToBase64(file){
     return file.arrayBuffer().then(buffer=>{
         const bytes=new Uint8Array(buffer);let binary='';
@@ -122,7 +299,7 @@ async function loadLineup(file){
     }
 }
 function control(action,extra={}){send({type:prefix+'control',action,...extra})}
-function open(){if(!lineup().length){status('Add at least one image before sending it to the prompter.',true);return}popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300);updatePreview()}
+function open(){if(!lineup().length){status('Add at least one image before sending it to the prompter.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
 function resetImageSendHold(){const hold=pendingImageSendHold;if(!hold)return;clearTimeout(hold.timer);clearTimeout(hold.visibilityTimer);cancelAnimationFrame(hold.animationFrame);hold.indicator.classList.remove('is-pending');hold.indicator.style.setProperty('--image-send-hold-progress','0deg');pendingImageSendHold=null}
 document.addEventListener('pointerdown',event=>{
     if(!event.isPrimary||event.button!==0)return;
@@ -168,8 +345,49 @@ controls.speed.oninput=()=>{speed=Number(controls.speed.value);$('image-lyrics-s
 function closeShortcuts(){shortcutsDialog.hidden=true;shortcutsButton.setAttribute('aria-expanded','false');shortcutsButton.focus()}
 shortcutsButton.onclick=()=>{shortcutsDialog.hidden=false;shortcutsButton.setAttribute('aria-expanded','true');shortcutsClose.focus()};
 shortcutsClose.onclick=closeShortcuts;shortcutsBackdrop.onclick=closeShortcuts;
-window.addEventListener('message',e=>{if(e.source!==popup||typeof e.data?.type!=='string'||!e.data.type.startsWith(prefix))return;if(e.data.type===prefix+'ready'){ready=true;sendInit();return}if(e.data.type!==prefix+'state')return;const item=lineup()[e.data.currentIndex],nextSelected=item?item.blockIndex:selected,selectionChanged=nextSelected!==selected;if(item)selected=nextSelected;if(Number.isFinite(e.data.scrollTop))scrollTop=e.data.scrollTop;if(typeof e.data.paused==='boolean')paused=e.data.paused;if(Number.isFinite(e.data.speed)){speed=e.data.speed;controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1)}if(selectionChanged)renderBlocks();updatePreview()});
-window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));updatePreviewPosition()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
+if(nativeOutput){shareButton?.remove();shareDialog?.remove()}
+else{
+    shareButton?.addEventListener('click',openImageShareDialog);
+    shareElements.close?.addEventListener('click',closeImageShareDialog);
+    shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
+    shareElements.connect?.addEventListener('click',()=>void connectImageShare());
+    shareElements.create?.addEventListener('click',()=>void createImageShare());
+    shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
+    shareElements.revoke?.addEventListener('click',revokeImageShare);
+    shareDialog?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeImageShareDialog()}});
+    document.addEventListener('eclyrics-auth-changed',event=>{
+        const user=event.detail?.user;
+        imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
+        updateImageShareControls();
+    });
+    if(window.__eclyricsAuth?.ready){
+        const user=window.__eclyricsAuth.user;
+        imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
+    }
+    imageShareTick=window.setInterval(()=>{
+        const sharing=shareImageState();
+        if(sharing?.remote.shareToken&&sharing.remote.activeKind==='image'&&!paused&&Date.now()-imageShareLastSentAt>=250){
+            void queueImageSharePublish(true);
+        }
+    },250);
+    window.addEventListener('pagehide',()=>window.clearInterval(imageShareTick),{once:true});
+    updateImageShareControls();
+}
+function handlePrompterMessage(message){
+    if(typeof message?.type!=='string'||!message.type.startsWith(prefix))return;
+    if(message.type===prefix+'ready'){ready=true;sendInit();return}
+    if(message.type!==prefix+'state')return;
+    const item=lineup()[message.currentIndex],nextSelected=item?item.blockIndex:selected,selectionChanged=nextSelected!==selected;
+    if(item)selected=nextSelected;
+    if(Number.isFinite(message.scrollTop))scrollTop=message.scrollTop;
+    if(typeof message.paused==='boolean')paused=message.paused;
+    if(Number.isFinite(message.speed)){speed=message.speed;controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1)}
+    if(selectionChanged)renderBlocks();
+    updatePreview();
+    queueImageSharePublish();
+}
+if(nativeOutput)tauriBridge.onImageOutputMessage(handlePrompterMessage);else window.addEventListener('message',e=>{if(e.source!==popup)return;handlePrompterMessage(e.data)});
+window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
 document.addEventListener('keydown', (event) => {
     if (!shortcutsDialog.hidden) {
         resetImageArrow();

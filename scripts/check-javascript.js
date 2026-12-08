@@ -3,7 +3,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const EXCLUDED_DIRECTORIES = new Set(['.git', '.firebase', 'node_modules']);
+const EXCLUDED_DIRECTORIES = new Set(['.git', '.firebase', 'node_modules', 'target']);
 
 function collectJavaScriptFiles(directory) {
     const files = [];
