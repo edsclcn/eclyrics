@@ -136,6 +136,13 @@ test('desktop release publishes the stable installer name required by the Worker
     assert.match(release, /EC-Lyrics-Windows-Setup\.exe/);
     assert.match(release, /releases\?per_page=100/);
     assert.match(release, /\$release\.upload_url/);
+    assert.match(release, /\$uploadUriBuilder\s*=\s*\[System\.UriBuilder\]::new\(\$uploadBase\)/);
+    assert.match(release, /\$uploadUriBuilder\.Scheme -ne 'https' -or \$uploadUriBuilder\.Host -ne 'uploads\.github\.com'/);
+    assert.match(release, /\$uploadUriBuilder\.Query = "name=\$assetName"/);
+    assert.match(release, /\$uploadUri = \$uploadUriBuilder\.Uri\.AbsoluteUri/);
+    assert.doesNotMatch(release, /\$uploadUri\s*=\s*"\$uploadBase\?name=/);
+    assert.ok(release.indexOf("$uploadUriBuilder.Host -ne 'uploads.github.com'")
+        < release.indexOf('$obsoleteAssets ='), 'validate the upload host before deleting existing assets');
     assert.match(release, /Invoke-RestMethod -Method Post/);
     assert.match(production, /release:\s+types:\s+- published/);
     assert.match(production, /gh release download[\s\S]*?--pattern "EC-Lyrics-Windows-Setup\.exe"/);

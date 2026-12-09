@@ -118,6 +118,19 @@ jobs:
             throw "Draft release $env:RELEASE_TAG was not found."
           }
 
+          $uploadTemplate = [string]$release.upload_url
+          $uploadBase = $uploadTemplate -replace '\{\?name,label\}$', ''
+          if ([string]::IsNullOrWhiteSpace($uploadBase)) {
+            throw 'The draft release did not provide an asset upload URL.'
+          }
+          $uploadUriBuilder = [System.UriBuilder]::new($uploadBase)
+          if ($uploadUriBuilder.Scheme -ne 'https' -or $uploadUriBuilder.Host -ne 'uploads.github.com') {
+            throw 'The draft release returned an unexpected asset upload URL.'
+          }
+          $assetName = [Uri]::EscapeDataString('EC-Lyrics-Windows-Setup.exe')
+          $uploadUriBuilder.Query = "name=$assetName"
+          $uploadUri = $uploadUriBuilder.Uri.AbsoluteUri
+
           $obsoleteAssets = @($release.assets | Where-Object {
             $_.name -eq 'EC-Lyrics-Windows-Setup.exe' -or
             $_.name -eq 'eclyrics-lan-share-host.exe'
@@ -126,9 +139,6 @@ jobs:
             Invoke-RestMethod -Method Delete -Uri $asset.url -Headers $headers | Out-Null
           }
 
-          $uploadBase = $release.upload_url -replace '\{\?name,label\}$', ''
-          $assetName = [Uri]::EscapeDataString('EC-Lyrics-Windows-Setup.exe')
-          $uploadUri = "$uploadBase?name=$assetName"
           $uploadedAsset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
             -ContentType 'application/octet-stream' -InFile $stableInstaller
           $expectedDigest = "sha256:$((Get-FileHash -Algorithm SHA256 -Path $stableInstaller).Hash.ToLowerInvariant())"
