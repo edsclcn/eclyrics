@@ -204,3 +204,30 @@ test('Firebase workflow keeps prompt sharing on its Worker and downloads the ins
     assert.doesNotMatch(downloadStep, /EC_LYRICS_SHARE_ENDPOINT|workers\.dev/);
     assert.match(production, /release:\s+types:\s+- published/);
 });
+
+test('Firebase PR preview optionally stages the latest installer before deploying', () => {
+    const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/firebase-hosting-pull-request.yml'), 'utf8');
+    const promptStart = workflow.indexOf('name: Configure browser prompt sharing');
+    const lookupStart = workflow.indexOf('name: Find a published Windows installer');
+    const stageStart = workflow.indexOf('name: Configure Windows download link');
+    const credentialsStart = workflow.indexOf('name: Configure Firebase credentials');
+    const deployStart = workflow.indexOf('uses: FirebaseExtended/action-hosting-deploy@v0');
+    assert.ok(promptStart >= 0 && lookupStart > promptStart && stageStart > lookupStart);
+    assert.ok(credentialsStart > stageStart && deployStart > credentialsStart);
+
+    const promptStep = workflow.slice(promptStart, lookupStart);
+    const lookupAndStage = workflow.slice(lookupStart, stageStart);
+    const stageStep = workflow.slice(stageStart, credentialsStart);
+    assert.match(promptStep, /EC_LYRICS_SHARE_ENDPOINT:\s*\$\{\{ vars\.EC_LYRICS_SHARE_ENDPOINT \}\}/);
+    assert.match(promptStep, /node scripts\/configure-prompt-sharing\.js/);
+
+    assert.match(lookupAndStage, /gh release download[\s\S]*--pattern "EC-Lyrics-Windows-Setup\.exe"/);
+    assert.doesNotMatch(lookupAndStage, /--tag/);
+    assert.match(lookupAndStage, /No published Windows installer found; keeping the download page in work-in-progress state/);
+    assert.match(lookupAndStage, /echo "available=false"/);
+    assert.match(stageStep, /if: steps\.windows-installer\.outputs\.available == 'true'/);
+    assert.match(stageStep, /WINDOWS_INSTALLER_PATH:/);
+    assert.match(stageStep, /run: node scripts\/configure-desktop-downloads\.js/);
+    assert.doesNotMatch(stageStep, /EC_LYRICS_SHARE_ENDPOINT|workers\.dev/);
+    assert.ok(stageStart < deployStart, 'stage the installer before Firebase Hosting deploys the preview');
+});
