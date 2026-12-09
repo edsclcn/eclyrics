@@ -132,9 +132,11 @@ test('desktop release publishes the stable installer name required by the Worker
     const production = fs.readFileSync(path.join(repoRoot, '.github/workflows/firebase-hosting-merge.yml'), 'utf8');
     const worker = fs.readFileSync(path.join(repoRoot, 'signaling-worker/src/windows-download.js'), 'utf8');
 
-    assert.match(release, /Attach stable Windows installer download to draft release/);
+    assert.match(release, /Attach stable Windows installer and remove legacy helper/);
     assert.match(release, /EC-Lyrics-Windows-Setup\.exe/);
-    assert.match(release, /gh release upload \$env:RELEASE_TAG \$stableInstaller --clobber/);
+    assert.match(release, /releases\?per_page=100/);
+    assert.match(release, /\$release\.upload_url/);
+    assert.match(release, /Invoke-RestMethod -Method Post/);
     assert.match(production, /release:\s+types:\s+- published/);
     assert.match(production, /gh release download[\s\S]*?--pattern "EC-Lyrics-Windows-Setup\.exe"/);
     assert.match(production, /Configure Windows download link[\s\S]*?WINDOWS_INSTALLER_PATH/);
