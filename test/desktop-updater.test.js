@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -188,6 +189,95 @@ test('desktop release versions stay in sync and rebuild the approved Windows ico
     assert.ok(config.bundle.icon.includes('icons/icon.ico'));
     assert.match(release, /name: Verify generated Windows app icon[\s\S]*public\/assets\/images\/logo\.png[\s\S]*desktop\/icons\/icon\.ico[\s\S]*Get-FileHash/);
     assert.match(release, /\$iconHash -ne \$regeneratedIconHash/);
-    assert.match(release, /ExtractAssociatedIcon\(\(Resolve-Path \$applicationExecutable\)\.Path\)/);
-    assert.match(release, /\$embeddedIconHash -ne \$generatedIconFrameHash/);
+    assert.match(release, /name: Install PE icon verifier[\s\S]*pefile==2024\.8\.26/);
+    assert.match(release, /python scripts\/verify-windows-icon\.py --exe \$applicationExecutable --ico \$icon/);
+    assert.doesNotMatch(release, /System\.Drawing|ExtractAssociatedIcon/);
+});
+
+test('Windows PE verifier matches the complete ICO frame set and rejects missing or mismatched frames', () => {
+    const verifier = readRepoFile('scripts/verify-windows-icon.py');
+    const release = readRepoFile('.github/workflows/desktop-release.yml');
+    assert.match(verifier, /RT_GROUP_ICON = 14/);
+    assert.match(verifier, /TAURI_APP_ICON_GROUP_ID = 32512/);
+    assert.match(verifier, /_resource_payloads\(pe, RT_GROUP_ICON\)/);
+    assert.match(verifier, /frames == expected_frames/);
+    assert.match(release, /python scripts\/verify-windows-icon\.py --exe \$applicationExecutable --ico \$icon/);
+
+    const pythonHarness = String.raw`
+import importlib.util, struct, sys, tempfile, types
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+pefile = types.ModuleType('pefile')
+class PEFormatError(Exception): pass
+pefile.PEFormatError = PEFormatError
+pefile.PE = None
+sys.modules['pefile'] = pefile
+spec = importlib.util.spec_from_file_location('verifier', sys.argv[1])
+verifier = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verifier)
+
+frames = [(16, 16, 32, b'frame-16-payload'), (256, 256, 32, b'frame-256-payload')]
+def ico_bytes():
+    entries, data, offset = [], [], 6 + 16 * len(frames)
+    for width, height, bits, payload in frames:
+        entries.append(struct.pack('<BBBBHHII', width % 256, height % 256, 0, 0, 1, bits, len(payload), offset))
+        data.append(payload)
+        offset += len(payload)
+    return struct.pack('<HHH', 0, 1, len(frames)) + b''.join(entries) + b''.join(data)
+
+def group_bytes(selected, missing_id=None):
+    entries = []
+    for index, (width, height, bits, payload) in enumerate(selected, start=1):
+        icon_id = missing_id if index == 2 and missing_id is not None else index
+        entries.append(struct.pack('<BBBBHHIH', width % 256, height % 256, 0, 0, 1, bits, len(payload), icon_id))
+    return struct.pack('<HHH', 0, 1, len(entries)) + b''.join(entries)
+
+state = {'group': group_bytes(frames)}
+class FakePE:
+    def __init__(self, _filename, fast_load=False):
+        self.payloads = {1001: frames[0][3], 1002: frames[1][3], 2000: state['group']}
+        def leaf(offset, payload):
+            return NS(data=NS(struct=NS(OffsetToData=offset, Size=len(payload))))
+        icon_entries = [NS(id=i, directory=NS(entries=[leaf(1000 + i, frame[3])])) for i, frame in enumerate(frames, start=1)]
+        group_entry = NS(id=verifier.TAURI_APP_ICON_GROUP_ID, directory=NS(entries=[leaf(2000, state['group'])]))
+        self.DIRECTORY_ENTRY_RESOURCE = NS(entries=[
+            NS(id=verifier.RT_ICON, directory=NS(entries=icon_entries)),
+            NS(id=verifier.RT_GROUP_ICON, directory=NS(entries=[group_entry])),
+        ])
+    def get_data(self, offset, size): return self.payloads.get(offset, b'')[:size]
+    def close(self): pass
+pefile.PE = FakePE
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    ico, exe = root / 'fixture.ico', root / 'fixture.exe'
+    ico.write_bytes(ico_bytes())
+    exe.write_bytes(b'synthetic PE resource fixture')
+    assert verifier.verify_icon(exe, ico) == 2
+
+    state['group'] = group_bytes(frames[:1])
+    try:
+        verifier.verify_icon(exe, ico)
+    except verifier.IconVerificationError:
+        pass
+    else:
+        raise AssertionError('incomplete frame groups must fail')
+
+    state['group'] = group_bytes(frames, missing_id=99)
+    try:
+        verifier.verify_icon(exe, ico)
+    except verifier.IconVerificationError:
+        pass
+    else:
+        raise AssertionError('groups referencing missing icon resources must fail')
+
+print('valid, incomplete, and missing-resource cases passed')
+`;
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    const output = execFileSync(python, ['-c', pythonHarness, path.join(repoRoot, 'scripts/verify-windows-icon.py')], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+    });
+    assert.match(output, /valid, incomplete, and missing-resource cases passed/);
 });
