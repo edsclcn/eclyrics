@@ -50,12 +50,14 @@ npm run tauri -- dev
 If the client ID is absent, the app reports that desktop sign-in is not
 configured. No OAuth client secret is embedded in the app.
 
-The `0.1.1` diagnostic build shows Google's short error code in parentheses if
-Google rejects the sign-in response. Support can use that code to identify the
-failure. Share only the displayed error code; never share a browser callback
-code, token, or client secret. The code does not itself fix the cause, and
-successful Windows sign-in remains unverified until the build is tested against
-the live Firebase project.
+The `0.1.2` diagnostic candidate shows a safe Google error code in parentheses
+when it can read a token-exchange error. For generic token-exchange failures,
+it may also show Google's sanitized `error_description`, filtered and limited
+to 180 characters. Unreadable responses can still show a generic message. These
+details help diagnose the failure but do not establish successful Windows
+sign-in. Share only the displayed provider code and short message with support;
+never share a browser callback code, token, or client secret. Test sign-in
+against the live Firebase project before calling it fixed.
 
 On macOS, if Cargo is missing from the terminal path after installing Rust,
 open a new terminal or load rustup's environment:
@@ -73,9 +75,10 @@ first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
 
 The release tag must match the desktop version in `desktop/tauri.conf.json`
-(`v0.1.1` for version `0.1.1`). Before attaching release assets, the Windows
-workflow regenerates icons from `public/assets/images/logo.png` and checks that
-the built app executable contains that icon.
+(`v0.1.2` for version `0.1.2`). Keep Tauri, Cargo, and npm version files in
+sync. Before attaching release assets, the Windows workflow regenerates icons
+from `public/assets/images/logo.png` and checks that the built app executable
+contains that icon.
 
 On a production Hosting deploy with a published Windows release, the workflow
 downloads the stable installer from that release and stages it in the ignored
@@ -168,38 +171,38 @@ public key still runs, but it does not register the updater plugin.
 
 To prepare a Windows draft release:
 
-1. Update `version` in `desktop/tauri.conf.json` to the release version and
-   merge that version to `main`.
+1. Set the desktop version consistently in `desktop/tauri.conf.json`,
+   `desktop/Cargo.toml`, `desktop/package.json`, and their lockfiles, then merge
+   the version to `main`.
 2. In GitHub Actions, run **Build Windows desktop release** from `main` and
-   enter a matching tag such as `v0.1.0`.
+   enter the matching tag, such as `v0.1.2` for version `0.1.2`.
 3. The workflow checks the tag against the desktop version and requires the
    OAuth and signing settings above. It builds the Windows x64 NSIS installer
-   and asks Tauri Action to upload the updater JSON. It also attaches a copy
-   named `EC-Lyrics-Windows-Setup.exe` for the public download page. The
-   workflow uploads that copy to the draft by release ID, replaces any older
-   copy, and removes the legacy LAN helper asset. No separate sharing helper
-   is packaged. The workflow creates a draft release; it does not publish it.
+   and updater artifacts, then attaches the stable installer as
+   `EC-Lyrics-Windows-Setup.exe`. It replaces any earlier copy on the draft
+   release and removes the legacy LAN helper asset. The workflow creates a
+   draft release; it does not publish it. No sharing helper is packaged.
 4. Test the draft installer on Windows 10/11, including Google sign-in,
    administrator access, Text/Image/Video outputs, and covered-window painting.
    The painting check is still required; Tauri's background-throttling policy
    is unsupported on Windows and build success does not demonstrate repaint.
-5. Deploy the updated signaling Worker from `signaling-worker/` with
-   `npm ci` and `npm run deploy`. Its `/downloads/windows` route streams the
-   latest published `EC-Lyrics-Windows-Setup.exe` as an attachment. The route
-   must be deployed before the website's download button is enabled.
-6. Publish the draft release after Windows checks pass. The published release
-   triggers `.github/workflows/firebase-hosting-merge.yml`, which downloads
-   the stable installer asset, configures the Windows 10/11 button to use the
-   Worker URL, and deploys the Downloads page to Firebase Hosting. Visitors
-   download from the EC Lyrics site; the page does not expose a GitHub release
-   URL. Apple silicon Mac remains marked as coming soon.
+5. Publish the draft after Windows checks pass. This triggers
+   `.github/workflows/firebase-hosting-merge.yml`; for the release event it
+   downloads the just-published installer, stages it under the ignored
+   `public/downloads/`, and deploys the Downloads page and installer to Firebase
+   Hosting at `/downloads/EC-Lyrics-Windows-Setup.exe`. Firebase Hosting serves
+   the installer from the EC Lyrics site with attachment headers; the page does
+   not expose the GitHub release URL. Apple silicon Mac remains marked as
+   coming soon.
 
 The desktop release workflow does not deploy Firebase Hosting or Firestore
-rules. The separate Hosting workflow runs on release publication and skips
-Firestore rules for that event. Updater signing is configured, but no signed
-release or update has been published, so live update checks remain unverified.
-The Google Desktop OAuth client ID is configured in GitHub, but desktop
-sign-in and admin permissions have not been validated at runtime.
+rules. The Hosting workflow deploys Firestore rules only for `push` events, not
+when a release is published. The desktop download path does not require a
+Signaling Worker deploy; browser prompt sharing continues to use that separate
+Worker. Updater signing is configured, but successful update installation has
+not been validated on Windows. The `0.1.2` diagnostic details do not establish
+successful Google sign-in; desktop sign-in and admin permissions still need a
+Windows runtime check against the live Firebase project.
 
 ## Implemented desktop integrations
 

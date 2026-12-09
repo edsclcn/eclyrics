@@ -141,6 +141,43 @@ test('desktop Google token failures show safe configuration and retry guidance',
     }
 });
 
+test('desktop token exchange displays a safe Google error description', async () => {
+    const code = 'GOOGLE_TOKEN_EXCHANGE_REJECTED:invalid_request|Invalid request from Google (400): try again';
+    const harness = makeHarness({ invokeError: Object.assign(new Error(code), { code }) });
+
+    await harness.elements.get('auth-sign-in-google').click();
+
+    assert.equal(
+        harness.elements.get('auth-error').textContent,
+        'Google couldn’t verify the sign-in response (invalid_request). Try again, or contact support and share code GOOGLE_TOKEN_EXCHANGE_REJECTED (invalid_request). Google’s message: Invalid request from Google (400): try again.',
+    );
+});
+
+test('desktop sign-in detail accepts 180 characters and ignores over-limit details', async () => {
+    const baseMessage = 'Google couldn’t verify the sign-in response (invalid_request). Try again, or contact support and share code GOOGLE_TOKEN_EXCHANGE_REJECTED (invalid_request).';
+    const atLimit = 'A'.repeat(180);
+    const acceptedCode = `GOOGLE_TOKEN_EXCHANGE_REJECTED:invalid_request|${atLimit}`;
+    const accepted = makeHarness({ invokeError: Object.assign(new Error(acceptedCode), { code: acceptedCode }) });
+    await accepted.elements.get('auth-sign-in-google').click();
+    assert.equal(accepted.elements.get('auth-error').textContent, `${baseMessage} Google’s message: ${atLimit}.`);
+
+    const overLimit = `${atLimit}A`;
+    const rejectedCode = `GOOGLE_TOKEN_EXCHANGE_REJECTED:invalid_request|${overLimit}`;
+    const rejected = makeHarness({ invokeError: Object.assign(new Error(rejectedCode), { code: rejectedCode }) });
+    await rejected.elements.get('auth-sign-in-google').click();
+    assert.equal(rejected.elements.get('auth-error').textContent, baseMessage);
+});
+
+test('desktop sign-in falls back when Google detail is missing or malformed', async () => {
+    const baseMessage = 'Google couldn’t verify the sign-in response (invalid_request). Try again, or contact support and share code GOOGLE_TOKEN_EXCHANGE_REJECTED (invalid_request).';
+    for (const detail of [null, '', '<script>alert(1)</script>\n']) {
+        const code = `GOOGLE_TOKEN_EXCHANGE_REJECTED:invalid_request${detail === null ? '' : `|${detail}`}`;
+        const harness = makeHarness({ invokeError: Object.assign(new Error(code), { code }) });
+        await harness.elements.get('auth-sign-in-google').click();
+        assert.equal(harness.elements.get('auth-error').textContent, baseMessage, String(detail));
+    }
+});
+
 test('browser sign-in keeps the existing generic failure message', async () => {
     const error = Object.assign(new Error('invalid credential'), { code: 'auth/invalid-credential' });
     const harness = makeHarness({ browserError: error, tauri: false });

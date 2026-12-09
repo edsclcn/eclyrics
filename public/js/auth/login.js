@@ -36,9 +36,22 @@
 
     function formatDesktopAuthError(err) {
         const fullErrorCode = getAuthErrorCode(err);
+        const errorText = typeof fullErrorCode === 'string' ? fullErrorCode : '';
+        const detailSeparator = errorText.indexOf('|');
+        const errorCodeText = detailSeparator === -1
+            ? errorText
+            : errorText.slice(0, detailSeparator);
+        const providerDetailText = detailSeparator === -1
+            ? null
+            : errorText.slice(detailSeparator + 1);
         const [errorCode, providerCode] = typeof fullErrorCode === 'string'
-            ? fullErrorCode.split(':', 2)
+            ? errorCodeText.split(':', 2)
             : [fullErrorCode, null];
+        const providerDetail = providerDetailText
+            && providerDetailText.length <= 180
+            && /^[A-Za-z0-9 .,():/_-]+$/.test(providerDetailText)
+            ? providerDetailText
+            : null;
         const messages = {
             AUTH_CANCELLED: 'Sign-in was cancelled. Try again when you are ready.',
             GOOGLE_DESKTOP_CLIENT_ID_MISSING: 'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
@@ -73,8 +86,13 @@
                 return `Google rejected the sign-in response (${providerCode}). Start again, and if it keeps happening, contact support and share code ${errorCode} (${providerCode}).`;
             }
             if (errorCode === 'GOOGLE_TOKEN_EXCHANGE_REJECTED') {
-                return `Google couldn’t verify the sign-in response (${providerCode}). Try again, or contact support and share code ${errorCode} (${providerCode}).`;
+                const detail = providerDetail ? ` Google’s message: ${providerDetail}.` : '';
+                return `Google couldn’t verify the sign-in response (${providerCode}). Try again, or contact support and share code ${errorCode} (${providerCode}).${detail}`;
             }
+        }
+
+        if (errorCode === 'GOOGLE_TOKEN_EXCHANGE_REJECTED' && providerDetail) {
+            return `${messages[errorCode]} Google’s message: ${providerDetail}.`;
         }
 
         if (errorCode && messages[errorCode]) return messages[errorCode];

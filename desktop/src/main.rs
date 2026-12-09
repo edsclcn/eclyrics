@@ -15,11 +15,13 @@ use tauri::{AppHandle, Manager};
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_GOOGLE_ERROR_DESCRIPTION_CHARS: usize = 180;
 
 #[derive(Deserialize)]
 struct GoogleTokenResponse {
     id_token: Option<String>,
     error: Option<String>,
+    error_description: Option<String>,
 }
 
 #[tauri::command]
@@ -104,17 +106,28 @@ async fn google_desktop_sign_in(
         .await
         .map_err(|_| "GOOGLE_TOKEN_NETWORK_FAILED".to_owned())?;
     if !token_response.status().is_success() {
-        let provider_error = token_response
-            .json::<GoogleTokenResponse>()
-            .await
-            .ok()
-            .and_then(|response| response.error);
-        let error_code = google_token_error_code(provider_error.as_deref());
-        let provider_code = safe_google_error_code(provider_error.as_deref());
-        return Err(match provider_code {
+        let provider_response = token_response.json::<GoogleTokenResponse>().await.ok();
+        let provider_error = provider_response
+            .as_ref()
+            .and_then(|response| response.error.as_deref());
+        let error_code = google_token_error_code(provider_error);
+        let safe_provider_code = safe_google_error_code(provider_error);
+        let safe_description = safe_google_error_description(
+            provider_response
+                .as_ref()
+                .and_then(|response| response.error_description.as_deref()),
+        );
+        let mut error = match safe_provider_code {
             Some(provider_code) => format!("{error_code}:{provider_code}"),
             None => error_code.to_owned(),
-        });
+        };
+        if error_code == "GOOGLE_TOKEN_EXCHANGE_REJECTED" {
+            if let Some(description) = safe_description {
+                error.push('|');
+                error.push_str(&description);
+            }
+        }
+        return Err(error);
     }
 
     let token_response = token_response
@@ -150,6 +163,32 @@ fn safe_google_error_code(provider_error: Option<&str>) -> Option<&str> {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     })
+}
+
+fn safe_google_error_description(description: Option<&str>) -> Option<String> {
+    let description = description?;
+    let normalized = description
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character.is_ascii_whitespace()
+                || matches!(character, '.' | ',' | ':' | '_' | '-' | '/' | '(' | ')')
+            {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let description = normalized
+        .chars()
+        .take(MAX_GOOGLE_ERROR_DESCRIPTION_CHARS)
+        .collect::<String>();
+
+    (!description.is_empty()).then_some(description)
 }
 
 struct OAuthCallback {
@@ -507,6 +546,36 @@ mod tests {
             assert_eq!(safe_google_error_code(Some(provider_error)), None);
         }
         assert_eq!(safe_google_error_code(None), None);
+    }
+
+    #[test]
+    fn google_error_descriptions_normalize_control_and_markup_characters() {
+        assert_eq!(
+            safe_google_error_description(Some("Bad\trequest <b>blocked</b>\n")),
+            Some("Bad request b blocked /b".to_owned())
+        );
+        assert_eq!(
+            safe_google_error_description(Some("<script>alert('x')</script>")),
+            Some("script alert( x ) /script".to_owned())
+        );
+    }
+
+    #[test]
+    fn google_error_descriptions_are_optional_and_limited_to_180_characters() {
+        assert_eq!(safe_google_error_description(None), None);
+        assert_eq!(safe_google_error_description(Some(" \n\t ")), None);
+
+        let at_limit = "a".repeat(MAX_GOOGLE_ERROR_DESCRIPTION_CHARS);
+        assert_eq!(
+            safe_google_error_description(Some(&at_limit)),
+            Some(at_limit)
+        );
+
+        let over_limit = "b".repeat(MAX_GOOGLE_ERROR_DESCRIPTION_CHARS + 1);
+        assert_eq!(
+            safe_google_error_description(Some(&over_limit)),
+            Some("b".repeat(MAX_GOOGLE_ERROR_DESCRIPTION_CHARS))
+        );
     }
 
     #[test]
