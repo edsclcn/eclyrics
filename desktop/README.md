@@ -163,7 +163,9 @@ To prepare a Windows draft release:
    OAuth and signing settings above. It builds the Windows x64 NSIS installer
    and asks Tauri Action to upload the updater JSON. It also attaches a copy
    named `EC-Lyrics-Windows-Setup.exe` for the public download page. The
-   workflow creates a draft release; it does not publish it.
+   workflow uploads that copy to the draft by release ID, replaces any older
+   copy, and removes the legacy LAN helper asset. No separate sharing helper
+   is packaged. The workflow creates a draft release; it does not publish it.
 4. Test the draft installer on Windows 10/11, including Google sign-in,
    administrator access, Text/Image/Video outputs, and covered-window painting.
    The painting check is still required; Tauri's background-throttling policy

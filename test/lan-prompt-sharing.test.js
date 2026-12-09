@@ -542,10 +542,9 @@ test('Text creates an RTC link only after Create link and closes it on sign-out'
     harness.documentListeners.get('eclyrics-auth-changed')({detail: {user: null}});
     assert.equal(closed, true);
 });
-test('Windows review and release workflows build and publish the helper at the linked artifact path', () => {
+test('Windows review workflow keeps its internal helper artifact while desktop releases publish only the installer', () => {
     const reviewWorkflow = read('.github/workflows/desktop-review.yml');
     const releaseWorkflow = read('.github/workflows/desktop-release.yml');
-    const helperReadme = read('desktop/lan-host/README.md');
     const cargoManifest = read('desktop/lan-host/Cargo.toml');
     const helperArtifact = 'desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe';
 
@@ -560,12 +559,25 @@ test('Windows review and release workflows build and publish the helper at the l
     assert.ok(reviewWorkflow.includes(`path: ${helperArtifact}`));
     assert.match(reviewWorkflow, /if-no-files-found: error/);
     assert.match(reviewWorkflow, /name: ec-lyrics-windows-lan-helper-\$\{\{ github\.run_number \}\}/);
-    assert.match(releaseWorkflow,
+
+    assert.match(releaseWorkflow, /releaseDraft: true/);
+    assert.doesNotMatch(releaseWorkflow,
         /cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop\/lan-host\/Cargo\.toml/);
+    assert.doesNotMatch(releaseWorkflow, /gh release upload[^\n]*eclyrics-lan-share-host\.exe/);
+    assert.match(releaseWorkflow, /releases\?per_page=100/);
     assert.match(releaseWorkflow,
-        /gh release upload \$env:RELEASE_TAG 'desktop\/lan-host\/target\/x86_64-pc-windows-msvc\/release\/eclyrics-lan-share-host\.exe' --clobber/);
-    assert.match(helperReadme, /releases\/latest\/download\/eclyrics-lan-share-host\.exe/);
-    assert.ok(helperReadme.includes(helperArtifact));
+        /\.tag_name -eq \$env:RELEASE_TAG -and \$_\.draft/,
+        'the workflow resolves the requested draft release from the release list');
+    assert.match(releaseWorkflow, /\$release\.upload_url/,
+        'the upload targets the resolved draft release');
+    assert.match(releaseWorkflow, /EC-Lyrics-Windows-Setup\.exe/,
+        'the workflow replaces the stable installer asset');
+    assert.match(releaseWorkflow, /eclyrics-lan-share-host\.exe/,
+        'the workflow removes any old helper asset');
+    assert.match(releaseWorkflow, /Invoke-RestMethod -Method Delete/);
+    assert.match(releaseWorkflow, /Invoke-RestMethod -Method Post/);
+    assert.match(releaseWorkflow, /Get-FileHash -Algorithm SHA256/);
+    assert.match(releaseWorkflow, /\$uploadedAsset\.digest -ne \$expectedDigest/);
 });
 
 test('helper source retains partial-bind continuation and all-bind-failed error policy', () => {

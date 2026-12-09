@@ -78,9 +78,6 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: Build Windows x64 LAN sharing helper
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop/lan-host/Cargo.toml
-
       - name: Build Windows installer and draft release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -93,15 +90,7 @@ jobs:
           uploadUpdaterJson: true
           args: --bundles nsis
 
-      - name: Attach LAN sharing helper to draft release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          gh release upload $env:RELEASE_TAG 'desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe' --clobber
-
-      - name: Attach stable Windows installer download to draft release
+      - name: Attach stable Windows installer and remove legacy helper
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,4 +103,35 @@ jobs:
 
           $stableInstaller = Join-Path $env:RUNNER_TEMP 'EC-Lyrics-Windows-Setup.exe'
           Copy-Item $installers[0].FullName $stableInstaller
-          gh release upload $env:RELEASE_TAG $stableInstaller --clobber
+
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $releasesUri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          $releases = Invoke-RestMethod -Method Get -Uri $releasesUri -Headers $headers
+          $release = $releases | Where-Object {
+            $_.tag_name -eq $env:RELEASE_TAG -and $_.draft
+          } | Select-Object -First 1
+          if (-not $release) {
+            throw "Draft release $env:RELEASE_TAG was not found."
+          }
+
+          $obsoleteAssets = @($release.assets | Where-Object {
+            $_.name -eq 'EC-Lyrics-Windows-Setup.exe' -or
+            $_.name -eq 'eclyrics-lan-share-host.exe'
+          })
+          foreach ($asset in $obsoleteAssets) {
+            Invoke-RestMethod -Method Delete -Uri $asset.url -Headers $headers | Out-Null
+          }
+
+          $uploadBase = $release.upload_url -replace '\{\?name,label\}$', ''
+          $assetName = [Uri]::EscapeDataString('EC-Lyrics-Windows-Setup.exe')
+          $uploadUri = "$uploadBase?name=$assetName"
+          $uploadedAsset = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers `
+            -ContentType 'application/octet-stream' -InFile $stableInstaller
+          $expectedDigest = "sha256:$((Get-FileHash -Algorithm SHA256 -Path $stableInstaller).Hash.ToLowerInvariant())"
+          if ($uploadedAsset.digest -ne $expectedDigest) {
+            throw 'The stable Windows installer upload did not match the built installer.'
+          }
