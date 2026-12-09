@@ -32,7 +32,7 @@ function makeElement() {
     };
 }
 
-function makeHarness(error) {
+function makeHarness({ invokeError, credentialError, browserError, tauri = true } = {}) {
     const ids = ['auth-gate', 'app-shell', 'auth-sign-in-google', 'auth-error', 'auth-gate-status'];
     const elements = new Map(ids.map(id => [id, makeElement()]));
     const document = {
@@ -45,8 +45,12 @@ function makeHarness(error) {
     const calls = [];
     const auth = {
         async setPersistence() {},
-        async signInWithCredential() {},
-        async signInWithPopup() {},
+        async signInWithCredential() {
+            if (credentialError) throw credentialError;
+        },
+        async signInWithPopup() {
+            if (browserError) throw browserError;
+        },
         async signInWithRedirect() {},
     };
     class GoogleAuthProvider {
@@ -59,15 +63,16 @@ function makeHarness(error) {
     });
     const window = {
         __eclyricsAuth: { ready: true, user: null },
-        __TAURI_INTERNALS__: {},
-        __TAURI__: {
+        ...(tauri ? { __TAURI_INTERNALS__: {} } : {}),
+        ...(tauri ? { __TAURI__: {
             core: {
                 async invoke(command) {
                     calls.push(command);
-                    throw error;
+                    if (invokeError) throw invokeError;
+                    return 'google-id-token';
                 },
             },
-        },
+        } } : {}),
     };
 
     vm.runInNewContext(loginSource, { window, document, firebase: { auth: firebaseAuth } }, {
@@ -80,26 +85,71 @@ test('desktop Google client configuration error explains the missing OAuth setup
     const error = Object.assign(new Error('desktop client id is missing'), {
         code: 'GOOGLE_DESKTOP_CLIENT_ID_MISSING',
     });
-    const harness = makeHarness(error);
+    const harness = makeHarness({ invokeError: error });
 
     await harness.elements.get('auth-sign-in-google').click();
 
     assert.deepEqual(harness.calls, ['google_desktop_sign_in']);
     assert.equal(
         harness.elements.get('auth-error').textContent,
-        'This desktop build is missing its Google Desktop OAuth configuration. Rebuild it with that configuration before signing in.',
+        'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
     );
 });
 
 test('existing desktop timeout and cancellation errors keep their messages', async () => {
     const cases = [
-        ['AUTH_CALLBACK_TIMEOUT', 'Google sign-in timed out. Please try again.'],
+        ['AUTH_CALLBACK_TIMEOUT', 'Google sign-in timed out. Finish the sign-in in your browser, then try again.'],
         ['auth/popup-closed-by-user', 'Sign-in was cancelled. Try again when you are ready.'],
     ];
 
     for (const [code, expectedMessage] of cases) {
-        const harness = makeHarness(Object.assign(new Error(code), { code }));
+        const harness = makeHarness({ invokeError: Object.assign(new Error(code), { code }) });
         await harness.elements.get('auth-sign-in-google').click();
         assert.equal(harness.elements.get('auth-error').textContent, expectedMessage, code);
     }
+});
+
+test('desktop Firebase credential failures include a support code', async () => {
+    const error = Object.assign(new Error('invalid credential'), { code: 'auth/invalid-credential' });
+    const harness = makeHarness({ credentialError: error });
+
+    await harness.elements.get('auth-sign-in-google').click();
+
+    assert.deepEqual(harness.calls, ['google_desktop_sign_in']);
+    assert.equal(
+        harness.elements.get('auth-error').textContent,
+        'Google sign-in worked, but EC Lyrics couldn’t verify the account with Firebase. Contact support and share code auth/invalid-credential.',
+    );
+});
+
+test('desktop Google token failures show safe configuration and retry guidance', async () => {
+    const cases = [
+        [
+            'GOOGLE_OAUTH_CONFIGURATION_FAILED',
+            'Google sign-in needs a configuration fix. Contact support and share code GOOGLE_OAUTH_CONFIGURATION_FAILED.',
+        ],
+        [
+            'GOOGLE_AUTHORIZATION_CODE_REJECTED',
+            'Google rejected the sign-in response. Start again and try once more.',
+        ],
+    ];
+
+    for (const [code, expectedMessage] of cases) {
+        const harness = makeHarness({ invokeError: Object.assign(new Error(code), { code }) });
+        await harness.elements.get('auth-sign-in-google').click();
+        assert.equal(harness.elements.get('auth-error').textContent, expectedMessage, code);
+    }
+});
+
+test('browser sign-in keeps the existing generic failure message', async () => {
+    const error = Object.assign(new Error('invalid credential'), { code: 'auth/invalid-credential' });
+    const harness = makeHarness({ browserError: error, tauri: false });
+
+    await harness.elements.get('auth-sign-in-google').click();
+
+    assert.deepEqual(harness.calls, []);
+    assert.equal(
+        harness.elements.get('auth-error').textContent,
+        'We couldn’t sign you in. Please try again or contact support.',
+    );
 });

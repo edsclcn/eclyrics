@@ -19,6 +19,7 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Deserialize)]
 struct GoogleTokenResponse {
     id_token: Option<String>,
+    error: Option<String>,
 }
 
 #[tauri::command]
@@ -89,7 +90,7 @@ async fn google_desktop_sign_in(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|_| "GOOGLE_TOKEN_EXCHANGE_FAILED".to_owned())?;
+        .map_err(|_| "GOOGLE_TOKEN_NETWORK_FAILED".to_owned())?;
     let token_response = token_client
         .post(GOOGLE_TOKEN_URL)
         .form(&[
@@ -101,19 +102,39 @@ async fn google_desktop_sign_in(
         ])
         .send()
         .await
-        .map_err(|_| "GOOGLE_TOKEN_EXCHANGE_FAILED".to_owned())?
-        .error_for_status()
-        .map_err(|_| "GOOGLE_TOKEN_EXCHANGE_FAILED".to_owned())?
+        .map_err(|_| "GOOGLE_TOKEN_NETWORK_FAILED".to_owned())?;
+    if !token_response.status().is_success() {
+        let provider_error = token_response
+            .json::<GoogleTokenResponse>()
+            .await
+            .ok()
+            .and_then(|response| response.error);
+        return Err(google_token_error_code(provider_error.as_deref()).to_owned());
+    }
+
+    let token_response = token_response
         .json::<GoogleTokenResponse>()
         .await
-        .map_err(|_| "GOOGLE_TOKEN_EXCHANGE_FAILED".to_owned())?;
+        .map_err(|_| "GOOGLE_TOKEN_RESPONSE_INVALID".to_owned())?;
 
     let id_token = token_response
         .id_token
-        .filter(|token| id_token_has_nonce(token, nonce.secret()))
-        .ok_or_else(|| "GOOGLE_TOKEN_EXCHANGE_FAILED".to_owned())?;
+        .ok_or_else(|| "GOOGLE_ID_TOKEN_MISSING".to_owned())?;
+    if !id_token_has_nonce(&id_token, nonce.secret()) {
+        return Err("GOOGLE_ID_TOKEN_NONCE_MISMATCH".to_owned());
+    }
 
     Ok(id_token)
+}
+
+fn google_token_error_code(provider_error: Option<&str>) -> &'static str {
+    match provider_error {
+        Some("invalid_client") | Some("unauthorized_client") => {
+            "GOOGLE_OAUTH_CONFIGURATION_FAILED"
+        }
+        Some("invalid_grant") => "GOOGLE_AUTHORIZATION_CODE_REJECTED",
+        _ => "GOOGLE_TOKEN_EXCHANGE_REJECTED",
+    }
 }
 
 struct OAuthCallback {
@@ -162,11 +183,14 @@ fn receive_oauth_callback(
 
                 if let Some((_, error)) = query_url.query_pairs().find(|(key, _)| key == "error") {
                     let _ = write_callback_page(&mut stream, false);
-                    return Err(if error == "access_denied" {
-                        "AUTH_CANCELLED".to_owned()
-                    } else {
-                        "GOOGLE_AUTH_PROVIDER_FAILED".to_owned()
-                    });
+                    return Err(match error.as_ref() {
+                        "access_denied" => "AUTH_CANCELLED",
+                        "redirect_uri_mismatch" | "invalid_client" | "unauthorized_client" => {
+                            "GOOGLE_OAUTH_CONFIGURATION_FAILED"
+                        }
+                        _ => "GOOGLE_AUTH_PROVIDER_FAILED",
+                    }
+                    .to_owned());
                 }
 
                 let code = query_url
@@ -392,6 +416,59 @@ mod tests {
         assert!(response.contains("Sign-in could not be completed"));
         assert!(!response.contains("Sign-in complete"));
         assert_eq!(receiver.join().unwrap().err().unwrap(), "AUTH_CANCELLED");
+    }
+
+    #[test]
+    fn callback_maps_provider_errors_to_safe_codes() {
+        for (provider_error, expected_code) in [
+            ("access_denied", "AUTH_CANCELLED"),
+            (
+                "redirect_uri_mismatch",
+                "GOOGLE_OAUTH_CONFIGURATION_FAILED",
+            ),
+            ("invalid_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
+            ("unauthorized_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
+            ("provider_specific_private_detail", "GOOGLE_AUTH_PROVIDER_FAILED"),
+        ] {
+            let (listener, address) = callback_listener();
+            let receiver = thread::spawn(move || {
+                receive_oauth_callback(listener, "expected-state", Duration::from_secs(2))
+            });
+            let target = format!("/?error={provider_error}&state=expected-state");
+
+            let response = send_callback_request(address, &target);
+            let error_code = receiver.join().unwrap().err().unwrap();
+
+            assert!(response.contains("HTTP/1.1 400 Bad Request"));
+            assert!(!response.contains(provider_error));
+            assert_eq!(error_code, expected_code);
+            assert!(!error_code.contains(provider_error));
+        }
+    }
+
+    #[test]
+    fn google_token_errors_map_to_safe_codes() {
+        for (provider_error, expected_code) in [
+            ("invalid_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
+            ("unauthorized_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
+            (
+                "invalid_grant",
+                "GOOGLE_AUTHORIZATION_CODE_REJECTED",
+            ),
+            (
+                "provider_specific_private_detail",
+                "GOOGLE_TOKEN_EXCHANGE_REJECTED",
+            ),
+        ] {
+            let error_code = google_token_error_code(Some(provider_error));
+
+            assert_eq!(error_code, expected_code);
+            assert!(!error_code.contains(provider_error));
+        }
+        assert_eq!(
+            google_token_error_code(None),
+            "GOOGLE_TOKEN_EXCHANGE_REJECTED"
+        );
     }
 
     #[test]
