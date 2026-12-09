@@ -167,6 +167,14 @@ test('download configuration fails safely when the Windows download slot is miss
 
 test('Firebase serves the Windows installer as a safe attachment', () => {
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
+    const cacheControlledPaths = ['/downloads', '/downloads.html', '/downloads/EC-Lyrics-Windows-Setup.exe'];
+    for (const source of cacheControlledPaths) {
+        const cacheRule = config.hosting.headers.find(rule => rule.source === source);
+        assert.ok(cacheRule, `Firebase Hosting has a cache rule for ${source}`);
+        const cacheHeaders = Object.fromEntries(cacheRule.headers.map(({ key, value }) => [key, value]));
+        assert.equal(cacheHeaders['Cache-Control'], 'no-cache, max-age=0, must-revalidate');
+    }
+
     const rule = config.hosting.headers.find(({ source }) => source === '/downloads/EC-Lyrics-Windows-Setup.exe');
     assert.ok(rule, 'Firebase Hosting has a header rule for the installer');
     const headers = Object.fromEntries(rule.headers.map(({ key, value }) => [key, value]));
