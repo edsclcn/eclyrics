@@ -90,6 +90,14 @@ jobs:
           uploadUpdaterJson: true
           args: --bundles nsis
 
+      - name: Set up Python for PE resource verification
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PE icon verifier
+        run: python -m pip install --disable-pip-version-check --no-deps pefile==2024.8.26
+
       - name: Verify generated Windows app icon
         shell: pwsh
         run: |
@@ -141,37 +149,10 @@ jobs:
             throw 'The built EC Lyrics application executable is missing.'
           }
 
-          Add-Type -AssemblyName System.Drawing
-          $embeddedIcon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $applicationExecutable).Path)
-          if ($null -eq $embeddedIcon) {
-            throw 'The built EC Lyrics executable does not contain an application icon.'
+          python scripts/verify-windows-icon.py --exe $applicationExecutable --ico $icon
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The built EC Lyrics executable does not embed the generated Windows icon.'
           }
-          $generatedIcon = [System.Drawing.Icon]::new((Resolve-Path $icon).Path, $embeddedIcon.Width, $embeddedIcon.Height)
-          $embeddedBitmap = $embeddedIcon.ToBitmap()
-          $generatedBitmap = $generatedIcon.ToBitmap()
-          $embeddedPng = Join-Path $env:RUNNER_TEMP 'eclyrics-embedded-icon.png'
-          $generatedPng = Join-Path $env:RUNNER_TEMP 'eclyrics-generated-icon.png'
-          try {
-            $embeddedBitmap.Save($embeddedPng, [System.Drawing.Imaging.ImageFormat]::Png)
-            $generatedBitmap.Save($generatedPng, [System.Drawing.Imaging.ImageFormat]::Png)
-          }
-          finally {
-            $embeddedBitmap.Dispose()
-            $generatedBitmap.Dispose()
-            $embeddedIcon.Dispose()
-            $generatedIcon.Dispose()
-          }
-
-          $embeddedIconHash = (Get-FileHash -Algorithm SHA256 -Path $embeddedPng).Hash.ToLowerInvariant()
-          $generatedIconFrameHash = (Get-FileHash -Algorithm SHA256 -Path $generatedPng).Hash.ToLowerInvariant()
-          if ($embeddedIconHash -ne $generatedIconFrameHash) {
-            throw 'The built EC Lyrics executable icon does not match the generated Windows icon.'
-          }
-
-          $logoHash = (Get-FileHash -Algorithm SHA256 -Path $logo).Hash.ToLowerInvariant()
-          Write-Host "Approved logo SHA256: $logoHash"
-          Write-Host "Generated Windows icon SHA256: $iconHash"
-          Write-Host "Embedded application icon SHA256: $embeddedIconHash"
 
       - name: Attach stable Windows installer and remove legacy helper
         shell: pwsh
