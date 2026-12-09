@@ -12,6 +12,11 @@
 
     let signInInProgress = false;
 
+    function getAuthErrorCode(err) {
+        if (typeof err === 'string') return err;
+        return err && typeof err.code === 'string' ? err.code : null;
+    }
+
     function formatAuthError(err) {
         const errorCode = typeof err === 'string' ? err : err && (err.code || err.message);
         if (errorCode === 'AUTH_CANCELLED' || (err && err.code === 'auth/popup-closed-by-user')) {
@@ -27,6 +32,50 @@
             return 'Sign-in is unavailable from this site. Please contact support.';
         }
         return 'We couldn’t sign you in. Please try again or contact support.';
+    }
+
+    function formatDesktopAuthError(err) {
+        const errorCode = getAuthErrorCode(err);
+        const messages = {
+            AUTH_CANCELLED: 'Sign-in was cancelled. Try again when you are ready.',
+            GOOGLE_DESKTOP_CLIENT_ID_MISSING: 'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
+            SYSTEM_BROWSER_OPEN_FAILED: 'We couldn’t open your browser. Check that Brave or another browser opens, then try again.',
+            AUTH_CALLBACK_TIMEOUT: 'Google sign-in timed out. Finish the sign-in in your browser, then try again.',
+            AUTH_CALLBACK_FAILED: 'The app couldn’t receive Google’s sign-in response. Reopen EC Lyrics and try again.',
+            GOOGLE_AUTH_PROVIDER_FAILED: 'Google couldn’t complete sign-in. Try again, or contact support if it keeps happening.',
+            GOOGLE_TOKEN_NETWORK_FAILED: 'EC Lyrics couldn’t reach Google. Check your internet connection and try again.',
+            GOOGLE_OAUTH_CONFIGURATION_FAILED: 'Google sign-in needs a configuration fix. Contact support and share code GOOGLE_OAUTH_CONFIGURATION_FAILED.',
+            GOOGLE_AUTHORIZATION_CODE_REJECTED: 'Google rejected the sign-in response. Start again and try once more.',
+            GOOGLE_TOKEN_EXCHANGE_REJECTED: 'Google couldn’t verify the sign-in response. Try again, or contact support if it keeps happening.',
+            GOOGLE_TOKEN_RESPONSE_INVALID: 'Google returned an unreadable sign-in response. Try again, or contact support if it keeps happening.',
+            GOOGLE_ID_TOKEN_MISSING: 'Google didn’t return the sign-in information EC Lyrics needs. Try again, or contact support if it keeps happening.',
+            GOOGLE_ID_TOKEN_NONCE_MISMATCH: 'Google’s sign-in response couldn’t be verified. Start again and try once more.',
+            'auth/invalid-credential': 'Google sign-in worked, but EC Lyrics couldn’t verify the account with Firebase. Contact support and share code auth/invalid-credential.',
+            'auth/invalid-idp-response': 'Google sign-in worked, but EC Lyrics couldn’t verify the account with Firebase. Contact support and share code auth/invalid-idp-response.',
+            'auth/operation-not-allowed': 'Google sign-in isn’t enabled for EC Lyrics yet. Contact support and share code auth/operation-not-allowed.',
+            'auth/network-request-failed': 'EC Lyrics couldn’t reach Firebase. Check your internet connection and try again.',
+            'auth/unauthorized-domain': 'This app isn’t approved to sign in with Firebase. Contact support and share code auth/unauthorized-domain.',
+            'auth/invalid-api-key': 'EC Lyrics sign-in is not configured correctly. Contact support and share code auth/invalid-api-key.',
+            'auth/app-not-authorized': 'EC Lyrics sign-in is not configured correctly. Contact support and share code auth/app-not-authorized.',
+            'auth/too-many-requests': 'There have been too many sign-in attempts. Wait a few minutes, then try again.',
+            'auth/user-disabled': 'This account can’t sign in right now. Contact support for help.',
+            'auth/account-exists-with-different-credential': 'This email is already linked to another sign-in method. Contact support for help.',
+        };
+
+        if (errorCode && messages[errorCode]) return messages[errorCode];
+        if (typeof errorCode === 'string' && /^[A-Za-z0-9_./:-]{1,80}$/.test(errorCode)) {
+            return `We couldn’t sign you in. Please try again. If it keeps happening, tell support code ${errorCode}.`;
+        }
+        return 'We couldn’t sign you in. Please try again or contact support.';
+    }
+
+    function logDesktopAuthFailure(err) {
+        const errorCode = getAuthErrorCode(err);
+        if (errorCode && /^[A-Za-z0-9_./:-]{1,80}$/.test(errorCode)) {
+            console.error('eclyrics: desktop sign-in failed', errorCode);
+            return;
+        }
+        console.error('eclyrics: desktop sign-in failed with an unknown error code');
     }
 
     function isTauriDesktop() {
@@ -163,7 +212,11 @@
                     if (authErrorEl) authErrorEl.textContent = 'Sign-in was cancelled. Try again when you are ready.';
                     return;
                 }
-                if (authErrorEl) authErrorEl.textContent = formatAuthError(err);
+                const desktopSignIn = isTauriDesktop();
+                if (desktopSignIn) logDesktopAuthFailure(err);
+                if (authErrorEl) {
+                    authErrorEl.textContent = desktopSignIn ? formatDesktopAuthError(err) : formatAuthError(err);
+                }
             } finally {
                 if (!keepSignInPending) {
                     signInInProgress = false;

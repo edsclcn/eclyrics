@@ -50,6 +50,15 @@ npm run tauri -- dev
 If the client ID is absent, the app reports that desktop sign-in is not
 configured. No OAuth client secret is embedded in the app.
 
+Desktop sign-in now reports the failed step when it can identify one, such as
+opening the browser, receiving Google's response, exchanging it, or verifying
+the account with Firebase. The message gives a next step or a safe support
+code. It does not include OAuth codes, tokens, or Google's raw response. The
+generic error shown by earlier Windows builds does not identify the cause; use
+a rebuilt installer to see the new message. The underlying issue and successful
+Windows sign-in remain unverified until that build is tested against the live
+Firebase project.
+
 On macOS, if Cargo is missing from the terminal path after installing Rust,
 open a new terminal or load rustup's environment:
 
