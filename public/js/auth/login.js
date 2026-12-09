@@ -35,7 +35,10 @@
     }
 
     function formatDesktopAuthError(err) {
-        const errorCode = getAuthErrorCode(err);
+        const fullErrorCode = getAuthErrorCode(err);
+        const [errorCode, providerCode] = typeof fullErrorCode === 'string'
+            ? fullErrorCode.split(':', 2)
+            : [fullErrorCode, null];
         const messages = {
             AUTH_CANCELLED: 'Sign-in was cancelled. Try again when you are ready.',
             GOOGLE_DESKTOP_CLIENT_ID_MISSING: 'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
@@ -61,6 +64,18 @@
             'auth/user-disabled': 'This account can’t sign in right now. Contact support for help.',
             'auth/account-exists-with-different-credential': 'This email is already linked to another sign-in method. Contact support for help.',
         };
+
+        if (providerCode && /^[a-z0-9_]{1,48}$/.test(providerCode)) {
+            if (errorCode === 'GOOGLE_OAUTH_CONFIGURATION_FAILED') {
+                return `Google sign-in setup needs a fix. Contact support and share code ${errorCode} (${providerCode}).`;
+            }
+            if (errorCode === 'GOOGLE_AUTHORIZATION_CODE_REJECTED') {
+                return `Google rejected the sign-in response (${providerCode}). Start again, and if it keeps happening, contact support and share code ${errorCode} (${providerCode}).`;
+            }
+            if (errorCode === 'GOOGLE_TOKEN_EXCHANGE_REJECTED') {
+                return `Google couldn’t verify the sign-in response (${providerCode}). Try again, or contact support and share code ${errorCode} (${providerCode}).`;
+            }
+        }
 
         if (errorCode && messages[errorCode]) return messages[errorCode];
         if (typeof errorCode === 'string' && /^[A-Za-z0-9_./:-]{1,80}$/.test(errorCode)) {

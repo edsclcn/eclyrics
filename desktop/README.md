@@ -50,14 +50,12 @@ npm run tauri -- dev
 If the client ID is absent, the app reports that desktop sign-in is not
 configured. No OAuth client secret is embedded in the app.
 
-Desktop sign-in now reports the failed step when it can identify one, such as
-opening the browser, receiving Google's response, exchanging it, or verifying
-the account with Firebase. The message gives a next step or a safe support
-code. It does not include OAuth codes, tokens, or Google's raw response. The
-generic error shown by earlier Windows builds does not identify the cause; use
-a rebuilt installer to see the new message. The underlying issue and successful
-Windows sign-in remain unverified until that build is tested against the live
-Firebase project.
+The `0.1.1` diagnostic build shows Google's short error code in parentheses if
+Google rejects the sign-in response. Support can use that code to identify the
+failure. Share only the displayed error code; never share a browser callback
+code, token, or client secret. The code does not itself fix the cause, and
+successful Windows sign-in remains unverified until the build is tested against
+the live Firebase project.
 
 On macOS, if Cargo is missing from the terminal path after installing Rust,
 open a new terminal or load rustup's environment:
@@ -73,6 +71,21 @@ The Windows bundle uses the NSIS setup installer and Tauri's small WebView2
 bootstrapper. If WebView2 is not already installed, setup downloads it, so that
 first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
+
+The release tag must match the desktop version in `desktop/tauri.conf.json`
+(`v0.1.1` for version `0.1.1`). Before attaching release assets, the Windows
+workflow regenerates icons from `public/assets/images/logo.png` and checks that
+the built app executable contains that icon.
+
+On a production Hosting deploy with a published Windows release, the workflow
+downloads the stable installer from that release and stages it in the ignored
+`public/downloads/` directory. The `/downloads` page links to
+`https://eclyrics.web.app/downloads/EC-Lyrics-Windows-Setup.exe`; Firebase
+Hosting serves it with attachment headers. Installer downloads use the same
+Hosting data-transfer allowance as the website. Firebase currently lists
+10 GB/month at no cost; usage beyond that follows the project's plan and
+[Hosting quotas and pricing](https://firebase.google.com/docs/hosting/usage-quotas-pricing).
+Browser prompt sharing continues to use the separate Signaling Worker.
 
 When the updater is enabled, the desktop controller checks for an update shortly
 after startup and downloads it in the background. When it is ready, the app
@@ -91,9 +104,9 @@ incorrect; base64 is expected here. The signing private key is separate: keep
 it only in the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` and the local
 protected file `~/.tauri/eclyrics-desktop-updater.key` (mode `0600`). Never
 commit or log the private key. These keys sign Tauri updater packages; they do
-not Authenticode-sign the Windows installer.
-No signed desktop update has been published yet, and Windows may still show a
-SmartScreen warning when opening the installer. The GitHub repository
+not Authenticode-sign the Windows installer. The published `v0.1.0` release
+contains signed updater artifacts; Windows may still show a SmartScreen warning
+when opening the installer. The GitHub repository
 variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is configured and its value
 matches the expected Google Desktop OAuth client ID format. This does not
 validate desktop sign-in; the app still needs a runtime Google sign-in and

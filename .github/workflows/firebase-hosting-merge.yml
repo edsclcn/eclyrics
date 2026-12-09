@@ -70,7 +70,6 @@ jobs:
       - name: Configure Windows download link
         if: steps.windows-installer.outputs.available == 'true'
         env:
-          EC_LYRICS_SHARE_ENDPOINT: ${{ vars.EC_LYRICS_SHARE_ENDPOINT }}
           WINDOWS_INSTALLER_PATH: ${{ steps.windows-installer.outputs.installer_path }}
         run: node scripts/configure-desktop-downloads.js
 

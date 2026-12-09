@@ -109,7 +109,12 @@ async fn google_desktop_sign_in(
             .await
             .ok()
             .and_then(|response| response.error);
-        return Err(google_token_error_code(provider_error.as_deref()).to_owned());
+        let error_code = google_token_error_code(provider_error.as_deref());
+        let provider_code = safe_google_error_code(provider_error.as_deref());
+        return Err(match provider_code {
+            Some(provider_code) => format!("{error_code}:{provider_code}"),
+            None => error_code.to_owned(),
+        });
     }
 
     let token_response = token_response
@@ -129,12 +134,22 @@ async fn google_desktop_sign_in(
 
 fn google_token_error_code(provider_error: Option<&str>) -> &'static str {
     match provider_error {
-        Some("invalid_client") | Some("unauthorized_client") => {
+        Some("invalid_client") | Some("unauthorized_client") | Some("redirect_uri_mismatch") => {
             "GOOGLE_OAUTH_CONFIGURATION_FAILED"
         }
         Some("invalid_grant") => "GOOGLE_AUTHORIZATION_CODE_REJECTED",
         _ => "GOOGLE_TOKEN_EXCHANGE_REJECTED",
     }
+}
+
+fn safe_google_error_code(provider_error: Option<&str>) -> Option<&str> {
+    provider_error.filter(|code| {
+        !code.is_empty()
+            && code.len() <= 48
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
 struct OAuthCallback {
@@ -451,6 +466,7 @@ mod tests {
         for (provider_error, expected_code) in [
             ("invalid_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
             ("unauthorized_client", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
+            ("redirect_uri_mismatch", "GOOGLE_OAUTH_CONFIGURATION_FAILED"),
             (
                 "invalid_grant",
                 "GOOGLE_AUTHORIZATION_CODE_REJECTED",
@@ -469,6 +485,28 @@ mod tests {
             google_token_error_code(None),
             "GOOGLE_TOKEN_EXCHANGE_REJECTED"
         );
+    }
+
+    #[test]
+    fn provider_error_codes_are_forwarded_only_when_safe() {
+        for provider_error in ["invalid_request", "temporarily_unavailable", "error123"] {
+            assert_eq!(
+                safe_google_error_code(Some(provider_error)),
+                Some(provider_error)
+            );
+        }
+
+        for provider_error in [
+            "",
+            "Bad Request",
+            "provider/private-detail",
+            "invalid-request",
+            "invalid_request\nsecret",
+            "this_provider_error_code_is_longer_than_forty_eight_characters",
+        ] {
+            assert_eq!(safe_google_error_code(Some(provider_error)), None);
+        }
+        assert_eq!(safe_google_error_code(None), None);
     }
 
     #[test]

@@ -52,6 +52,7 @@ desktop/lan-host/target/
 desktop/icons/
 desktop/desktop-frontend/
 public/js/core/desktop-updater.bundle.js
+public/downloads/EC-Lyrics-Windows-Setup.exe
 
 # Dependency directories
 node_modules/
