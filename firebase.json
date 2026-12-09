@@ -13,6 +13,25 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "headers": [
+      {
+        "source": "/downloads/EC-Lyrics-Windows-Setup.exe",
+        "headers": [
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"EC-Lyrics-Windows-Setup.exe\""
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/octet-stream"
+          },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          }
+        ]
+      }
+    ],
     "redirects": [
       {
         "source": "/index.html",

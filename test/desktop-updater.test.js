@@ -166,3 +166,28 @@ test('review and release workflows pass the GitHub OAuth variable into the deskt
     assert.match(release, new RegExp(`Name = '${setting}'; Value = \\$env:${setting}`));
     assert.match(desktopEntry, new RegExp(`option_env!\\("${setting}"\\)`));
 });
+
+test('desktop release versions stay in sync and rebuild the approved Windows icon', () => {
+    const config = JSON.parse(readRepoFile('desktop/tauri.conf.json'));
+    const cargoManifest = readRepoFile('desktop/Cargo.toml');
+    const cargoLock = readRepoFile('desktop/Cargo.lock');
+    const packageJson = JSON.parse(readRepoFile('desktop/package.json'));
+    const packageLock = JSON.parse(readRepoFile('desktop/package-lock.json'));
+    const release = readRepoFile('.github/workflows/desktop-release.yml');
+
+    const cargoVersion = cargoManifest.match(/^version = "([^"]+)"$/m)?.[1];
+    const cargoLockVersion = cargoLock.match(/name = "eclyrics-desktop"\nversion = "([^"]+)"/)?.[1];
+    assert.equal(config.version, '0.1.1');
+    assert.equal(cargoVersion, config.version);
+    assert.equal(cargoLockVersion, config.version);
+    assert.equal(packageJson.version, config.version);
+    assert.equal(packageLock.version, config.version);
+    assert.equal(packageLock.packages[''].version, config.version);
+
+    assert.match(packageJson.scripts['build:desktop-assets'], /tauri icon \.\.\/public\/assets\/images\/logo\.png --output icons/);
+    assert.ok(config.bundle.icon.includes('icons/icon.ico'));
+    assert.match(release, /name: Verify generated Windows app icon[\s\S]*public\/assets\/images\/logo\.png[\s\S]*desktop\/icons\/icon\.ico[\s\S]*Get-FileHash/);
+    assert.match(release, /\$iconHash -ne \$regeneratedIconHash/);
+    assert.match(release, /ExtractAssociatedIcon\(\(Resolve-Path \$applicationExecutable\)\.Path\)/);
+    assert.match(release, /\$embeddedIconHash -ne \$generatedIconFrameHash/);
+});

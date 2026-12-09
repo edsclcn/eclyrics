@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Version tag to build, for example v0.1.0
+        description: Version tag to build, for example v0.1.1
         required: true
         type: string
 
@@ -49,7 +49,7 @@ jobs:
           }
 
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
-            throw 'Release tag must use SemVer, for example v0.1.0.'
+            throw 'Release tag must use SemVer, for example v0.1.1.'
           }
 
           $config = Get-Content 'desktop/tauri.conf.json' -Raw | ConvertFrom-Json
@@ -89,6 +89,89 @@ jobs:
           releaseDraft: true
           uploadUpdaterJson: true
           args: --bundles nsis
+
+      - name: Verify generated Windows app icon
+        shell: pwsh
+        run: |
+          $logo = 'public/assets/images/logo.png'
+          $icon = 'desktop/icons/icon.ico'
+          if (-not (Test-Path -Path $logo -PathType Leaf)) {
+            throw 'The approved EC Lyrics logo is missing.'
+          }
+          if (-not (Test-Path -Path $icon -PathType Leaf)) {
+            throw 'Tauri did not generate the Windows icon from the approved logo.'
+          }
+
+          $iconFile = Get-Item $icon
+          if ($iconFile.Length -lt 1024) {
+            throw 'The generated Windows icon is unexpectedly small.'
+          }
+
+          $verificationDirectory = Join-Path $env:RUNNER_TEMP 'eclyrics-icon-verification'
+          Push-Location desktop
+          try {
+            & '.\node_modules\.bin\tauri.cmd' icon '..\public\assets\images\logo.png' --output $verificationDirectory
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Tauri could not regenerate the Windows icon from the approved logo.'
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+          $regeneratedIcon = Join-Path $verificationDirectory 'icon.ico'
+          $iconHash = (Get-FileHash -Algorithm SHA256 -Path $icon).Hash.ToLowerInvariant()
+          $regeneratedIconHash = (Get-FileHash -Algorithm SHA256 -Path $regeneratedIcon).Hash.ToLowerInvariant()
+          if ($iconHash -ne $regeneratedIconHash) {
+            throw 'The Windows build icon does not match the icon generated from the approved logo.'
+          }
+
+          $metadata = cargo metadata --manifest-path desktop/Cargo.toml --format-version 1 --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Cargo could not identify the desktop application target.'
+          }
+          $desktopPackage = $metadata.packages | Where-Object { $_.name -eq 'eclyrics-desktop' } | Select-Object -First 1
+          $binaryTargets = @($desktopPackage.targets | Where-Object { $_.kind -contains 'bin' })
+          if ($binaryTargets.Count -ne 1) {
+            throw "Expected one EC Lyrics desktop binary target; found $($binaryTargets.Count)."
+          }
+
+          $applicationExecutable = Join-Path 'desktop/target/release' "$($binaryTargets[0].name).exe"
+          if (-not (Test-Path -Path $applicationExecutable -PathType Leaf)) {
+            throw 'The built EC Lyrics application executable is missing.'
+          }
+
+          Add-Type -AssemblyName System.Drawing
+          $embeddedIcon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $applicationExecutable).Path)
+          if ($null -eq $embeddedIcon) {
+            throw 'The built EC Lyrics executable does not contain an application icon.'
+          }
+          $generatedIcon = [System.Drawing.Icon]::new((Resolve-Path $icon).Path, $embeddedIcon.Width, $embeddedIcon.Height)
+          $embeddedBitmap = $embeddedIcon.ToBitmap()
+          $generatedBitmap = $generatedIcon.ToBitmap()
+          $embeddedPng = Join-Path $env:RUNNER_TEMP 'eclyrics-embedded-icon.png'
+          $generatedPng = Join-Path $env:RUNNER_TEMP 'eclyrics-generated-icon.png'
+          try {
+            $embeddedBitmap.Save($embeddedPng, [System.Drawing.Imaging.ImageFormat]::Png)
+            $generatedBitmap.Save($generatedPng, [System.Drawing.Imaging.ImageFormat]::Png)
+          }
+          finally {
+            $embeddedBitmap.Dispose()
+            $generatedBitmap.Dispose()
+            $embeddedIcon.Dispose()
+            $generatedIcon.Dispose()
+          }
+
+          $embeddedIconHash = (Get-FileHash -Algorithm SHA256 -Path $embeddedPng).Hash.ToLowerInvariant()
+          $generatedIconFrameHash = (Get-FileHash -Algorithm SHA256 -Path $generatedPng).Hash.ToLowerInvariant()
+          if ($embeddedIconHash -ne $generatedIconFrameHash) {
+            throw 'The built EC Lyrics executable icon does not match the generated Windows icon.'
+          }
+
+          $logoHash = (Get-FileHash -Algorithm SHA256 -Path $logo).Hash.ToLowerInvariant()
+          Write-Host "Approved logo SHA256: $logoHash"
+          Write-Host "Generated Windows icon SHA256: $iconHash"
+          Write-Host "Embedded application icon SHA256: $embeddedIconHash"
 
       - name: Attach stable Windows installer and remove legacy helper
         shell: pwsh
