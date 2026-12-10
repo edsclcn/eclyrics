@@ -63,7 +63,7 @@ an HTTPS origin with no path, query, or credentials.
 
 | Work item | Source status | Validation status |
 | --- | --- | --- |
-| Shared Broadcast entry and browser outputs | Implemented for Text, Image, Video | Code tests pass; current-branch visual and two-device Brave check remains pending |
+| Shared Broadcast entry and browser outputs | Implemented for Text, Image, Video | Browser dialog parity passed in Brave. Text link create/copy, anonymous view, live update, and revoke passed in a separate tab using unsaved temporary text. Image/Video sharing and true second-device checks remain pending. |
 | Desktop External display and Broadcast link | Implemented using current output windows and Worker flow | Code tests pass; Windows app link lifecycle check remains pending |
 | Desktop endpoint staging and Worker origins | Implemented in the build script, desktop workflows, and `wrangler.toml` | Source tests pass; production Worker allowlist deployment remains pending, so desktop links are not confirmed live |
 | Native Windows NDI feed | Implemented in `desktop/src/ndi_capture.rs` with Tauri start/stop commands | Windows review run `48499341592` compiled native code and uploaded artifact `ec-lyrics-windows-review-18` (14,537,561 bytes); runtime capture and vMix validation remain pending |
@@ -111,12 +111,25 @@ runtime, so it is not evidence that covered windows will keep painting. The
 user-linked [kstack issue #513](https://github.com/kstackhq/kstack/issues/513)
 contains no platform measurement for EC Lyrics. Test the actual app.
 
-Deploy the production Worker allowlist for the exact Tauri origins before
-testing desktop links; source configuration by itself is not a deployment. Then
-complete a Brave two-device check using Text, Image, and synced Video links on
-the configured Worker. Verify two simultaneous viewers per link,
-rejection of a third viewer, independent link revocation, controller sign-out,
-and link closure. No Worker deployment or Windows manual run is claimed here.
+## Brave preview QA
+
+The controller used its existing Google sign-in session. In Brave, Text
+Broadcast link creation, copy, anonymous viewing in a separate tab, live updates
+from unsaved temporary text, and revocation passed. The Text, Image, and Video
+browser dialogs also showed the same two choices—**External display** and
+**Broadcast link**—with no NDI option.
+
+Image and Video content/link lifecycle have not been tested. The viewer check
+used a separate tab on the same computer; a true second-device test has not
+been performed. Firestore writes were not checked during this QA, so no
+Firestore observation is claimed.
+
+The browser preview check does not deploy the production Worker allowlist for
+Tauri origins. That deployment remains pending; desktop Broadcast links are
+not confirmed live. After it is deployed, test desktop link creation and
+revocation. Also complete the Brave two-device check for Text, Image, and synced
+Video, including two simultaneous viewers per link and rejection of a third
+viewer. No production Worker deployment or Windows manual run is claimed here.
 
 ## Source references
 
