@@ -335,7 +335,7 @@
         if (popup && !popup.closed) { popup.focus(); sync(); return { ok: true }; }
         ready = false; sentFont = undefined; sentBackground = undefined; lastAcknowledged = -1;
         popup = useNativeOutput
-            ? tauriBridge.openVideoOutput('video-prompter.html?v=20261208-tauri-video-output')
+            ? tauriBridge.openVideoOutput('video-prompter.html?v=20261210-desktop-video-library-fix')
             : window.open('video-prompter.html?v=20261017-video-position-controls', 'eclyricsVideoPrompter', 'popup,width=1280,height=720');
         api.status(popup ? 'Opening video prompter…' : useNativeOutput ? 'Could not open the video prompter.' : 'Allow popups to open the video prompter.', !popup);
         return popup ? { ok: true } : { ok: false, reason: useNativeOutput ? 'native-window-failed' : 'popup-blocked' };

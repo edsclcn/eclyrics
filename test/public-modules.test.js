@@ -89,14 +89,17 @@ test('Text, Image, and Video share dialogs use the same plain-language cross-pla
     }
 });
 
-test('Downloads page clearly lists planned platforms without exposing repository links or fake installers', () => {
+test('Downloads page stays discoverable after sign-in while the shared login fragment omits the app link', () => {
     const downloads = fs.readFileSync(path.join(repoRoot, 'public/downloads.html'), 'utf8');
     const app = fs.readFileSync(path.join(repoRoot, 'public/index.html'), 'utf8');
     const signIn = fs.readFileSync(path.join(repoRoot, 'public/modules/sign-in.html'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
 
-    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i);
-    assert.match(signIn, /<a href="\/downloads">Looking for the desktop app\? See downloads<\/a>/i);
+    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i,
+        'the signed-in sidebar keeps its desktop downloads link');
+    assert.doesNotMatch(signIn, /href=["'][^"']*downloads/i,
+        'the shared sign-in fragment has no desktop download link in browser or Tauri');
+    assert.doesNotMatch(signIn, /Looking for the desktop app/i);
     assert.match(downloads, /<h1>Downloads<\/h1>/i);
     assert.match(downloads, /Windows 10\/11[\s\S]*?Coming soon/i);
     assert.match(downloads, /Apple silicon Mac[\s\S]*?Coming soon/i);

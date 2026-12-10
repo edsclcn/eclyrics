@@ -89,8 +89,9 @@ first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
 
 The release tag must match the desktop version in `desktop/tauri.conf.json`.
-The current v0.1.3 candidate uses tag `v0.1.3`; the published v0.1.2 release
-uses `v0.1.2`. Keep Tauri, Cargo, and npm version files in sync. Before
+The v0.1.3 Windows release is published. The next planned desktop release is
+v0.1.4 and uses tag `v0.1.4`; it is not published yet. Keep Tauri, Cargo, and
+npm version files in sync. Before
 attaching release assets, the Windows workflow regenerates icons from
 `public/assets/images/logo.png` and checks that the built app executable
 contains that icon.
@@ -178,7 +179,7 @@ status is:
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
-| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for the v0.1.3 build; embedded and extractable from the app |
+| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for v0.1.3 and reused for planned v0.1.4; embedded and extractable from the app |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Must exactly match `plugins.updater.pubkey` in `desktop/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Private signing key; local builds may load it from the protected key file |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
@@ -193,7 +194,7 @@ To prepare a Windows draft release:
    `desktop/Cargo.toml`, `desktop/package.json`, and their lockfiles, then merge
    the version to `main`.
 2. In GitHub Actions, run **Build Windows desktop release** from `main` and
-   enter the matching tag, `v0.1.3` for version `0.1.3`.
+   enter the matching tag, `v0.1.4` for version `0.1.4`.
 3. The workflow checks the tag against the desktop version and requires the
    OAuth and signing settings above. It builds the Windows x64 NSIS installer
    and updater artifacts, then attaches the stable installer as
@@ -213,15 +214,14 @@ To prepare a Windows draft release:
    not expose the GitHub release URL. Apple silicon Mac remains marked as
    coming soon.
 
-The desktop release workflow does not deploy Firebase Hosting or Firestore
+The v0.1.4 release is planned and has not been published. Its desktop release
+workflow does not deploy Firebase Hosting or Firestore
 rules. The Hosting workflow deploys Firestore rules only for `push` events, not
 when a release is published. The desktop download path does not require a
 Signaling Worker deploy; browser prompt sharing continues to use that separate
 Worker. Updater signing is configured, but successful update installation has
-not been validated on Windows. The published v0.1.2 diagnostic details and the
-v0.1.3 release itself do not establish successful Google sign-in; desktop
-sign-in and admin permissions still need a Windows runtime check against the
-live Firebase project.
+not been validated on Windows. Desktop sign-in and admin permissions still
+need a Windows runtime check against the live Firebase project.
 
 ## Implemented desktop integrations
 
@@ -245,8 +245,27 @@ live Firebase project.
   nonce check, and Firebase `signInWithCredential`. Firebase remains the
   account and lyrics backend; no offline lyrics database or persistent desktop
   lyrics cache was added.
+- The desktop song library waits for Firebase Auth to restore a signed-in,
+  non-anonymous user and for that user's ID token before reading the `lyrics`
+  collection. Firestore rules require sign-in to read lyrics and admin access
+  to write them; these permissions are unchanged. Browser lyrics caching is
+  unchanged.
 - Prompt-share controls are hidden in the Tauri app. Browser prompt sharing
   remains a website feature.
+
+### Windows window capture in vMix
+
+Use vMix's **Local Desktop Capture** input for the native EC Lyrics prompt
+window, and select **WindowsGraphicsCapture** as its capture method. vMix notes
+that GDI may not capture browser surfaces, while WindowsGraphicsCapture supports
+most apps and browsers ([capture guide](https://www.vmix.com/help29/LocalDesktopCapture.html)).
+To remove the mouse pointer, right-click the vMix capture input and turn off
+**Show Cursor**. vMix 27 added cursor control for WindowsGraphicsCapture
+([release notes](https://blog.vmix.com/vmix-27-is-here/)); use vMix 27 or later.
+
+This is capture-software guidance, not confirmation that covered EC Lyrics
+windows repaint correctly. Windows/vMix output and cursor behavior still need a
+Windows smoke test.
 
 ### Built-in video backgrounds and package size
 

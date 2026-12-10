@@ -188,7 +188,7 @@ test('desktop release versions stay in sync and rebuild the approved Windows ico
 
     const cargoVersion = cargoManifest.match(/^version = "([^"]+)"$/m)?.[1];
     const cargoLockVersion = cargoLock.match(/name = "eclyrics-desktop"\nversion = "([^"]+)"/)?.[1];
-    assert.equal(config.version, '0.1.3');
+    assert.equal(config.version, '0.1.4');
     assert.equal(cargoVersion, config.version);
     assert.equal(cargoLockVersion, config.version);
     assert.equal(packageJson.version, config.version);

@@ -20,7 +20,9 @@
         if (descriptor != null && !(descriptor.blob instanceof Blob)) {
             try {
                 const url = new URL(descriptor.url, location.href);
-                if (url.origin !== location.origin || !['http:', 'https:'].includes(url.protocol)) return false;
+                const sameOrigin = url.origin === location.origin;
+                const nativeBuiltIn = useNativeOutput && renderer.isAllowedTauriBuiltInVideoUrl?.(url);
+                if ((!sameOrigin && !nativeBuiltIn) || !['http:', 'https:'].includes(url.protocol)) return false;
             } catch { return false; }
         }
         return true;

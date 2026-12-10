@@ -1,6 +1,6 @@
 (async function bootstrapApp() {
     const fragmentDefinitions = [
-        { file: 'sign-in.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261209-multi-share' },
+        { file: 'sign-in.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261210-remove-login-download' },
         { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261209-multi-share' },
         { file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '20261209-multi-share' },
         { file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '20261209-multi-share' },
@@ -18,7 +18,7 @@
         'js/features/editor/smart-quotes.js',
         'js/library/song-model.js',
         'js/library/song-search.js',
-        'js/library/song-library.js?v=20261208-desktop-cache-policy',
+        'js/library/song-library.js?v=20261210-desktop-auth-gate',
         'js/features/admin/admin-panel.js',
         'js/features/prompter/prompter-shortcuts.js?v=20261114-number-speed-presets',
         'js/features/prompter/prompter-sync-guard.js',
@@ -30,8 +30,8 @@
         'js/features/video-lyrics/fonts.js?v=20261208-video-share-font-release',
         'js/features/video-lyrics/model.js?v=20261114-video-blank-adaptation',
         'js/features/video-lyrics/index.js?v=20261114-video-blank-adaptation',
-        'js/features/video-lyrics/stage.js?v=20261208-lan-video-share',
-        'js/features/video-lyrics/output.js?v=20261209-multi-share',
+        'js/features/video-lyrics/stage.js?v=20261210-desktop-video-library-fix',
+        'js/features/video-lyrics/output.js?v=20261210-desktop-video-output-fix',
         'js/features/video-lyrics/local-media.js?v=20261003-video-lyrics-grid-upload',
         'js/features/video-lyrics/backgrounds.js?v=20261208-tauri-remote-video-assets',
         'js/features/editor/textformatting.js?v=20261017-lyric-sync',
@@ -100,6 +100,10 @@
         document.body.append(...overlays);
 
         for (const src of appScripts) await loadScript(src);
+
+        if (window.eclyricsTauriBridge?.isTauri) {
+            window.eclyricsSongLibrary?.start();
+        }
     } catch (error) {
         showBootstrapError(error);
         console.error('EC Lyrics startup failed:', error);

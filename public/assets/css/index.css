@@ -5332,16 +5332,6 @@ body.auth-gate-open {
     min-height: 1.2em;
 }
 
-.auth-gate-download {
-    margin: 0.8rem 0 0;
-    text-align: center;
-    font-size: 0.9rem;
-}
-
-.auth-gate-download a {
-    color: var(--accent);
-}
-
 .auth-gate-footnote {
     font-size: 0.78rem;
     color: var(--muted-foreground);
