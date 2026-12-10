@@ -62,6 +62,76 @@
         }
     }
 
+    let ndiFrameExporter = null;
+    let ndiFrameSessionId = null;
+    let ndiFirstFrameSent = false;
+
+    async function stopImageNdiFrames(sessionId = ndiFrameSessionId) {
+        if (!nativeImageOutput || !sessionId || sessionId !== ndiFrameSessionId) return;
+        const exporter = ndiFrameExporter;
+        ndiFrameExporter = null;
+        ndiFrameSessionId = null;
+        ndiFirstFrameSent = false;
+        await exporter?.stopAndWait?.().catch(() => {});
+        exporter?.destroy();
+    }
+
+    async function startImageNdiFrames(sessionId) {
+        if (!nativeImageOutput || typeof sessionId !== 'string' || !sessionId) return;
+        await stopImageNdiFrames();
+        try {
+            const exporter = window.eclyricsNdiFrameExporter.create({
+                kind: 'image',
+                stage,
+                onError: error => {
+                    if (ndiFrameSessionId !== sessionId) return;
+                    tauriBridge.sendImageMessage({
+                        type: 'ndi-error',
+                        sessionId,
+                        message: error?.message || 'EC Lyrics could not render the Image prompt for NDI.',
+                    });
+                    void stopImageNdiFrames(sessionId);
+                },
+            });
+            ndiFrameExporter = exporter;
+            ndiFrameSessionId = sessionId;
+            ndiFirstFrameSent = false;
+            exporter.start(async (pixels, dimensions) => {
+                if (ndiFrameSessionId !== sessionId) return;
+                const result = await tauriBridge.pushNdiFrame('image', sessionId, pixels, dimensions);
+                if (result === 'sent' && !ndiFirstFrameSent) {
+                    ndiFirstFrameSent = true;
+                    tauriBridge.sendImageMessage({ type: 'ndi-ready', sessionId });
+                } else if (result !== 'sent' && result !== 'droppedBusy') {
+                    throw new Error('The Image prompt frame was not accepted by NDI.');
+                }
+            });
+        } catch (error) {
+            tauriBridge.sendImageMessage({
+                type: 'ndi-error',
+                sessionId,
+                message: error?.message || 'EC Lyrics could not start the Image NDI output.',
+            });
+            await stopImageNdiFrames(sessionId);
+        }
+    }
+
+    function handleImageNdiCommand(message) {
+        if (!nativeImageOutput || !message || typeof message !== 'object') return false;
+        if (message.type === 'ndi-start') {
+            void startImageNdiFrames(message.sessionId);
+            return true;
+        }
+        if (message.type === 'ndi-stop') {
+            const sessionId = message.sessionId;
+            void stopImageNdiFrames(sessionId).finally(() => {
+                tauriBridge.sendImageMessage({ type: 'ndi-stopped', sessionId });
+            });
+            return true;
+        }
+        return false;
+    }
+
     function isOpenerMessage(event) {
         if (runningInTauri) return false;
         if (!window.opener || event.source !== window.opener) return false;
@@ -274,6 +344,10 @@
 
     function handleControllerMessage(message) {
         if (!message || typeof message !== 'object') return;
+        if (message.type === 'ndi-start' || message.type === 'ndi-stop') {
+            handleImageNdiCommand(message);
+            return;
+        }
         if (message.type === MESSAGE.init) initialize(message);
         else if (message.type === MESSAGE.control) applyControl(message);
     }
@@ -297,6 +371,7 @@
     }, { passive: false });
     window.addEventListener('beforeunload', () => {
         cancelAnimationFrame(animationFrame);
+        void stopImageNdiFrames();
         if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
     });
 

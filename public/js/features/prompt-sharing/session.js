@@ -31,6 +31,7 @@
     let latestText = null;
     let publishTimer = 0;
     let ndiActive = false;
+    let ndiSessionId = null;
 
     function boundedNumber(value, fallback, min, max) {
         const number = Number(value);
@@ -155,6 +156,7 @@
             if (ndiActive) {
                 await tauriBridge.stopNdiOutput('text');
                 ndiActive = false;
+                ndiSessionId = null;
                 elements.ndiButton.textContent = 'Start NDI feed';
                 elements.ndiButton.setAttribute('aria-pressed', 'false');
                 setNdiStatus('NDI feed stopped.');
@@ -168,6 +170,7 @@
             setNdiStatus('Starting NDI feed…');
             const output = await tauriBridge.startNdiOutput('text', elements.ndiName?.value.trim() || 'EC Lyrics - Text');
             ndiActive = true;
+            ndiSessionId = output.sessionId;
             elements.ndiButton.textContent = 'Stop NDI feed';
             elements.ndiButton.setAttribute('aria-pressed', 'true');
             setNdiStatus(liveNdiStatus(output));
@@ -179,6 +182,18 @@
             updateNdiControls();
         }
     }
+
+    window.addEventListener('eclyrics-ndi-output-closed', event => {
+        const detail = event.detail;
+        if (detail?.kind !== 'text' || !ndiSessionId || detail.sessionId !== ndiSessionId) return;
+        ndiActive = false;
+        ndiSessionId = null;
+        elements.ndiButton.disabled = false;
+        elements.ndiButton.textContent = 'Start NDI feed';
+        elements.ndiButton.setAttribute('aria-pressed', 'false');
+        setNdiStatus(detail.message || 'NDI feed stopped because the Text prompt closed.', Boolean(detail.message));
+        updateNdiControls();
+    });
 
     function updateControls() {
         if (!elements.open || !elements.dialog) return;

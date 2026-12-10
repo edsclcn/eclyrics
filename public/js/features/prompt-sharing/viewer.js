@@ -6,7 +6,7 @@
     const FALLBACK_ENDPOINT_CONNECT_TIMEOUT_MS = 2_000;
     const VIEWER_CONNECT_DEADLINE_MS = 45_000;
     const MAX_SHARE_ENDPOINTS = 16;
-    const VALID_COLOR_CLASSES = new Set(['r', 'g', 'b', 'y', 'v', 'f', 'z', 'n', 'i', 'u']);
+    const VALID_COLOR_CLASSES = new Set(['r', 'g', 'b', 'y', 'v', 'f', 'z', 'n', 'i', 'u', 'lyricTitle']);
 
     const statusEl = document.getElementById('share-prompt-status');
     const statusMessageEl = document.getElementById('share-prompt-status-message');

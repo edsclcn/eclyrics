@@ -57,6 +57,8 @@
     const videoOutputListeners = new Set();
     const videoCommandListeners = new Set();
     let pendingVideoOutputMessage = null;
+    const ndiSessions = new Map();
+    const readyNdiSessions = new Set();
     let outputWindow = null;
     let outputWindowAlive = false;
     let outputReady = false;
@@ -87,6 +89,7 @@
     };
 
     function notifyOutputListeners(message) {
+        stopNdiSessionAfterOutputError('text', message);
         outputListeners.forEach((listener) => listener(message));
     }
 
@@ -112,6 +115,7 @@
     }
 
     function notifyImageOutputListeners(message) {
+        stopNdiSessionAfterOutputError('image', message);
         imageOutputListeners.forEach((listener) => listener(message));
     }
 
@@ -153,6 +157,7 @@
     }
 
     function notifyVideoOutputListeners(message) {
+        stopNdiSessionAfterOutputError('video', message);
         videoOutputListeners.forEach((listener) => listener(message));
     }
 
@@ -193,6 +198,162 @@
         const message = pendingVideoOutputMessage;
         pendingVideoOutputMessage = null;
         await sendToVideoOutput(message);
+    }
+
+    function commandListeners(kind) {
+        return ({ text: outputListeners, image: imageOutputListeners, video: videoOutputListeners })[kind] || null;
+    }
+
+    function stopNdiSessionAfterOutputError(kind, message) {
+        if (message?.type !== 'ndi-error') return;
+        const session = ndiSessions.get(kind);
+        if (!session || session.sessionId !== message.sessionId || !readyNdiSessions.has(session.sessionId)) return;
+        void stopNdiNativeSession(kind, session, message.message || 'NDI stopped because the prompt could not be rendered.');
+    }
+
+    function sendOutputCommand(kind, message) {
+        if (kind === 'text') return sendToOutput(message);
+        if (kind === 'image') return sendToImageOutput(message);
+        if (kind === 'video') return sendToVideoOutput(message);
+        return Promise.resolve(false);
+    }
+
+    function waitForNdiOutputMessage(kind, sessionId, expectedType, timeoutMs = 15000) {
+        const listeners = commandListeners(kind);
+        if (!listeners) throw new Error('The selected prompt output is unavailable.');
+        let timer;
+        let settled = false;
+        let resolvePromise;
+        let rejectPromise;
+        const cleanup = () => {
+            listeners.delete(onMessage);
+            if (timer) clearTimeout(timer);
+        };
+        const onMessage = message => {
+            if (!message || message.sessionId !== sessionId) return;
+            if (message.type === expectedType) {
+                settled = true;
+                cleanup();
+                resolvePromise(message);
+            } else if (message.type === 'ndi-error' || message.type === 'ndi-output-closed') {
+                settled = true;
+                cleanup();
+                rejectPromise(new Error(message.message || 'The prompt output closed before NDI could start.'));
+            }
+        };
+        const promise = new Promise((resolve, reject) => {
+            resolvePromise = resolve;
+            rejectPromise = reject;
+            listeners.add(onMessage);
+            timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error(expectedType === 'ndi-ready'
+                    ? 'NDI did not receive a prompt frame. Reopen the prompt and try again.'
+                    : 'The prompt output did not stop in time.'));
+            }, timeoutMs);
+        });
+        return {
+            promise,
+            cancel() {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                rejectPromise(new Error('NDI start was cancelled.'));
+            },
+        };
+    }
+
+    async function sendStopToPrompt(kind, session) {
+        if (!session) return;
+        const waiter = waitForNdiOutputMessage(kind, session.sessionId, 'ndi-stopped', 1200);
+        const sent = await sendOutputCommand(kind, { type: 'ndi-stop', sessionId: session.sessionId });
+        if (!sent) {
+            waiter.cancel();
+            return;
+        }
+        try {
+            await waiter.promise;
+        } catch {
+            // The native session is still stopped below if the output is closing.
+        }
+    }
+
+    async function stopNdiNativeSession(kind, session, message = '') {
+        if (ndiSessions.get(kind)?.sessionId === session?.sessionId) {
+            ndiSessions.delete(kind);
+            readyNdiSessions.delete(session.sessionId);
+            const listeners = commandListeners(kind);
+            listeners?.forEach(listener => listener({ type: 'ndi-output-closed', sessionId: session.sessionId }));
+            window.dispatchEvent(new CustomEvent('eclyrics-ndi-output-closed', { detail: { kind, sessionId: session.sessionId, message } }));
+        }
+        try {
+            await tauri.core.invoke('ndi_stop_output', { kind, sessionId: session?.sessionId });
+        } catch (error) {
+            console.warn(`eclyrics: could not stop the ${kind} NDI feed after its prompt closed`, error);
+        }
+    }
+
+    async function stopNdiSession(kind) {
+        const session = ndiSessions.get(kind);
+        if (!session) {
+            await tauri.core.invoke('ndi_stop_output', { kind });
+            return;
+        }
+        ndiSessions.delete(kind);
+        readyNdiSessions.delete(session.sessionId);
+        await sendStopToPrompt(kind, session);
+        await tauri.core.invoke('ndi_stop_output', { kind, sessionId: session.sessionId });
+    }
+
+    async function startNdiSession(kind, sourceName) {
+        if (currentWindow.label !== 'main') throw new Error('Start NDI from the EC Lyrics control window.');
+        if (!['text', 'image', 'video'].includes(kind)) throw new Error('The selected NDI output is invalid.');
+        if (ndiSessions.has(kind)) await stopNdiSession(kind);
+
+        const outputAlive = ({ text: outputWindowAlive, image: imageOutputWindowAlive, video: videoOutputWindowAlive })[kind];
+        if (!outputAlive) throw new Error('Open the prompt before starting an NDI feed.');
+
+        const session = await tauri.core.invoke('ndi_start_output', { kind, sourceName });
+        if (!session?.sessionId) {
+            await tauri.core.invoke('ndi_stop_output', { kind });
+            throw new Error('NDI could not start a prompt session. Try again.');
+        }
+        ndiSessions.set(kind, session);
+
+        const waiter = waitForNdiOutputMessage(kind, session.sessionId, 'ndi-ready');
+        try {
+            const sent = await sendOutputCommand(kind, { type: 'ndi-start', sessionId: session.sessionId });
+            if (!sent) throw new Error('The prompt window could not start its NDI output. Reopen it and try again.');
+            await waiter.promise;
+            if (ndiSessions.get(kind)?.sessionId === session.sessionId) readyNdiSessions.add(session.sessionId);
+            return session;
+        } catch (error) {
+            waiter.cancel();
+            try {
+                await sendStopToPrompt(kind, session);
+            } catch {
+                // The native stop below is authoritative if the prompt has closed.
+            }
+            readyNdiSessions.delete(session.sessionId);
+            if (ndiSessions.get(kind)?.sessionId === session.sessionId) ndiSessions.delete(kind);
+            await tauri.core.invoke('ndi_stop_output', { kind, sessionId: session.sessionId }).catch(() => {});
+            throw error;
+        }
+    }
+
+    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080 } = {}) {
+        if (!isTauri || currentWindow.label === 'main') throw new Error('NDI frames can only be sent by a prompt output.');
+        return tauri.core.invoke('ndi_push_frame', pixels, {
+            headers: {
+                'x-eclyrics-ndi-kind': kind,
+                'x-eclyrics-ndi-session': sessionId,
+                'x-eclyrics-ndi-width': String(width),
+                'x-eclyrics-ndi-height': String(height),
+                'x-eclyrics-ndi-format': 'rgba',
+            },
+        });
     }
 
     if (isTextOutput) {
@@ -314,6 +475,8 @@
                 outputReady = false;
                 outputWindow = null;
                 pendingOutputMessages.length = 0;
+                const session = ndiSessions.get('text');
+                if (session) void stopNdiNativeSession('text', session);
             });
             outputWindow.once('tauri://error', (event) => {
                 console.error('eclyrics: could not create the Text prompter window', event.payload);
@@ -321,6 +484,8 @@
                 outputReady = false;
                 outputWindow = null;
                 pendingOutputMessages.length = 0;
+                const session = ndiSessions.get('text');
+                if (session) void stopNdiNativeSession('text', session);
             });
             return outputWindowHandle;
         },
@@ -368,6 +533,8 @@
                     imageOutputReady = false;
                     imageOutputWindow = null;
                     pendingImageOutputMessages.length = 0;
+                    const session = ndiSessions.get('image');
+                    if (session) void stopNdiNativeSession('image', session);
                 });
                 imageOutputWindow.once('tauri://error', (event) => {
                     console.error('eclyrics: could not create the Image Lyrics prompter window', event.payload);
@@ -375,6 +542,8 @@
                     imageOutputReady = false;
                     imageOutputWindow = null;
                     pendingImageOutputMessages.length = 0;
+                    const session = ndiSessions.get('image');
+                    if (session) void stopNdiNativeSession('image', session);
                 });
             } catch (error) {
                 console.error('eclyrics: could not create the Image Lyrics prompter window', error);
@@ -429,6 +598,8 @@
                     videoOutputReady = false;
                     videoOutputWindow = null;
                     pendingVideoOutputMessage = null;
+                    const session = ndiSessions.get('video');
+                    if (session) void stopNdiNativeSession('video', session);
                 });
                 videoOutputWindow.once('tauri://error', (event) => {
                     console.error('eclyrics: could not create the Video Lyrics prompter window', event.payload);
@@ -436,6 +607,8 @@
                     videoOutputReady = false;
                     videoOutputWindow = null;
                     pendingVideoOutputMessage = null;
+                    const session = ndiSessions.get('video');
+                    if (session) void stopNdiNativeSession('video', session);
                 });
             } catch (error) {
                 console.error('eclyrics: could not create the Video Lyrics prompter window', error);
@@ -468,10 +641,13 @@
             return currentWindow.setFocus();
         },
         startNdiOutput(kind, sourceName) {
-            return tauri.core.invoke('ndi_start_output', { kind, sourceName });
+            return startNdiSession(kind, sourceName);
         },
         stopNdiOutput(kind) {
-            return tauri.core.invoke('ndi_stop_output', { kind });
+            return stopNdiSession(kind);
+        },
+        pushNdiFrame(kind, sessionId, pixels, dimensions) {
+            return pushNdiFrame(kind, sessionId, pixels, dimensions);
         },
         openNdiRuntimePage() {
             return tauri.core.invoke('open_ndi_runtime_page');

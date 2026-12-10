@@ -85,20 +85,45 @@ desktop links. Browser links continue to use the browser's current site origin.
 
 ## Windows NDI feed
 
-NDI is an additional output in the Windows 10/11 Tauri app. Open the prompt for
-the selected mode, enter a source name, and select **Start NDI feed**. The
-source appears to NDI receivers such as vMix. Use **Stop NDI feed** to release
-it. The prompt window must stay open and must not be minimized while its feed
-is active. The dialog reports the captured frame dimensions when the first
-frame arrives.
+NDI is available in the Windows 10/11 Tauri app. Open the Text, Image, or Video
+prompt first, then select **Broadcast**, enter a source name, and choose
+**Start NDI feed**. The selected prompt must remain open. Its named source can
+then be added as an NDI input in vMix or another NDI receiver. Choose
+**Stop NDI feed** to end the source. The dialog reports 1920×1080 after the
+first frame is accepted by the native sender.
 
-The native path in [`desktop/src/ndi_capture.rs`](../../../desktop/src/ndi_capture.rs)
-uses Windows Graphics Capture and a Rust NDI sender. Frames stay out of WebView
-IPC; the code maps a frame into a reusable D3D staging texture and synchronously
-passes it to the sender. It does not serialize each frame as base64 or JSON.
-For scale, uncompressed 1920×1080 BGRA at 60 frames per second is about
-498 MB/s before base64 expansion or other copies. This calculation is a reason
-to avoid per-frame WebView IPC, not a performance measurement of EC Lyrics.
+NDI uses EC Lyrics' existing prompt output as its content and styling source.
+[`public/js/core/ndi-frame-exporter.js`](../../../public/js/core/ndi-frame-exporter.js)
+renders the current Text, Image, or Video output DOM into 1920×1080 RGBA
+pixels. For Video, it draws the active video frame and composites the existing
+lyric and dimming layers. The output page sends those pixels to
+[`desktop/src/ndi_capture.rs`](../../../desktop/src/ndi_capture.rs) as a raw
+binary Tauri IPC body; the frame is not base64-encoded or serialized as JSON.
+The native command validates the output type, session, dimensions, format, and
+frame length before sending it to NDI. A busy sender drops an arriving frame
+instead of queuing stale frames. The first successful native send marks the
+feed as active.
+
+The frame is configured for 60 fps, but actual cadence, CPU/memory use, and
+visual equality with the on-screen prompt have not yet been measured on
+Windows. Frames come from the prompt WebView, so continued updates while the
+window is covered or minimized also need a Windows 10/11 check. Tauri's
+`backgroundThrottling: 'disabled'` option is passed to the output windows, but
+Tauri documents this policy as unsupported on Windows; a pending Web Lock is a
+workaround attempt, not a guarantee. See the [background paint notes in the
+desktop guide](../../../desktop/README.md#validation-status).
+
+For built-in videos hosted at `eclyrics.web.app`, canvas readback requires a
+CORS response header. This branch adds `Access-Control-Allow-Origin: *` for
+`/assets/videos/**` in [`firebase.json`](../../../firebase.json); include that
+Hosting configuration in the Firebase Hosting deployment before testing
+built-in Video NDI. The change does not alter video cache headers. A custom or
+remote video that does not allow canvas access can fail with a CORS error.
+
+The Browser **Broadcast link** and **External display** paths keep using their
+existing renderers and transports. The exporter script is included on the three
+prompt pages but starts only when the Tauri controller starts an NDI feed. It
+does not change browser sharing or browser cache behavior.
 
 The Windows review and release workflows stage the official NDI 6 Runtime and
 bundle its x64 DLL and runtime license notices with the app, along with the EC
@@ -114,21 +139,22 @@ Runtime installed on the development machine or `NDI_RUNTIME_DIR`,
 include or support NDI. The full NDI Tools suite is a separate optional
 download from the [official NDI Tools page](https://ndi.video/tools/).
 
-Windows review run `48531601326` built the updated installer artifact
-`ec-lyrics-windows-review-20` (16,678,895 bytes) with the NDI 6 Runtime staged
-for bundling. Draft release run `48533520516` refreshed
-`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes) for v0.1.4; the release
-remains unpublished. These builds confirm compilation and packaging, not NDI
-runtime loading on a clean machine, vMix discovery, covered-window updates,
-cursor exclusion, 1080p60 throughput, or CPU/memory use. No manual NDI/vMix
-check on a clean Windows machine has been completed. The captured dimensions
-are reported from the window; they are not forced to 1920×1080.
+Earlier Windows review and draft-release installers were built before the
+direct-frame NDI implementation. They do not include this change and should
+not be used to validate it. This branch passes the focused NDI exporter and
+bridge tests (8/8), root `npm test` (293/293), and serial Rust tests (16/16).
+Those checks do not compile the Windows-only NDI FFI or prove pixel parity,
+WebView repaint while covered, NDI runtime loading, vMix discovery, or 1080p60
+performance. A new Windows review build and hands-on vMix check are still
+required.
 
-Before calling NDI ready, install the review build on a clean Windows 10/11
-machine or VM with neither NDI Runtime nor NDI Tools installed. Install EC
-Lyrics only, then start Text, Image, and Video feeds and confirm all three
-sources appear and update in vMix. NDI feed behavior remains unverified until
-this check passes.
+Before calling NDI ready, install the new review build on Windows 10/11,
+ideally on a machine without NDI Runtime or NDI Tools installed. Add each of
+the three sources in vMix. Check that Text scrolling, Image
+scrolling/selection, and Video playback/cues update, including while the
+prompt window is covered. Compare the NDI image with the same on-screen prompt
+and note frame cadence and resource use. NDI behavior remains unverified until
+these Windows checks pass.
 
 ## Local checks and setup
 
@@ -190,4 +216,7 @@ Broadcast links are confirmed live.
 - [Signaling Worker](../../../signaling-worker/src/worker.js) routes room and
   connection messages.
 - [Desktop Broadcast bridge](../../../public/js/core/tauri-bridge.js) selects
-  native output windows and starts or stops NDI.
+  native output windows, sends raw NDI frame payloads, and starts or stops
+  each NDI session.
+- [NDI frame exporter](../../../public/js/core/ndi-frame-exporter.js) mirrors
+  the existing prompt DOM into RGBA frames for the Windows NDI sender.

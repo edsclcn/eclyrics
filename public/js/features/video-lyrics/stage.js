@@ -123,7 +123,7 @@
                 }
             }
             const video = document.createElement('video'); pendingVideo = video; video.playbackRate = latestPlaybackRate;
-            if (sharedMedia) video.crossOrigin = 'anonymous';
+            if (sharedMedia || desktopBuiltIn) video.crossOrigin = 'anonymous';
             video.className = 'video-stage-video'; video.muted = true; video.loop = true; video.playsInline = true; video.preload = 'auto'; video.style.visibility = 'hidden'; canvas.prepend(video);
             video.addEventListener('error', () => { if (generation !== mediaGeneration) return; backgroundKey = null; releasePending(); onError(desktopBuiltIn ? 'The built-in background could not load. Check your internet connection, then choose it again.' : 'This video could not play. Choose another background.'); });
             video.addEventListener('loadeddata', () => {

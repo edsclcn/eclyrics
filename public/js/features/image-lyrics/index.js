@@ -22,7 +22,7 @@ let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
 let imageShareTick=0;
-let imageNdiActive=false;
+let imageNdiActive=false,imageNdiSessionId=null;
 let pendingImageArrow='', pendingImageArrowAt=0;
 let pendingImageSendHold=null;
 const IMAGE_SEND_HOLD_MS=600, IMAGE_SEND_MOVE_TOLERANCE=8;
@@ -69,17 +69,24 @@ async function toggleImageNdiOutput(){
     if(!nativeOutput||!tauriBridge.isWindows||!shareElements.ndiButton)return;
     shareElements.ndiButton.disabled=true;
     try{
-        if(imageNdiActive){await tauriBridge.stopNdiOutput('image');imageNdiActive=false;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');return}
+        if(imageNdiActive){await tauriBridge.stopNdiOutput('image');imageNdiActive=false;imageNdiSessionId=null;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');return}
         if(!lineup().length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
         sendBtn?.click();
         await new Promise(resolve=>setTimeout(resolve,180));
         if(!tauriBridge.isImageOutputOpen())throw new Error('Open the Image prompt before starting an NDI feed.');
         shareElements.ndiStatus.textContent='Starting NDI feed…';
         const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image');
-        imageNdiActive=true;shareElements.ndiButton.textContent='Stop NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','true');shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();
+        imageNdiActive=true;imageNdiSessionId=output.sessionId;shareElements.ndiButton.textContent='Stop NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','true');shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();
     }catch(error){shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error')}
     finally{shareElements.ndiButton.disabled=false;updateBroadcastControls()}
 }
+window.addEventListener('eclyrics-ndi-output-closed',event=>{
+    const detail=event.detail;
+    if(detail?.kind!=='image'||!imageNdiSessionId||detail.sessionId!==imageNdiSessionId)return;
+    imageNdiActive=false;imageNdiSessionId=null;
+    shareElements.ndiButton.disabled=false;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');
+    shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped because the Image prompt closed.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateBroadcastControls();
+});
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
 function imageShareSnapshot(){
     const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));

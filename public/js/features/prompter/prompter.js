@@ -212,6 +212,76 @@ let data = null;
 const tauriTextBridge = window.eclyricsTauriBridge?.isTauri && window.eclyricsTauriBridge.isTextOutput
     ? window.eclyricsTauriBridge
     : null;
+let ndiFrameExporter = null;
+let ndiFrameSessionId = null;
+let ndiFirstFrameSent = false;
+
+async function stopTextNdiFrames(sessionId = ndiFrameSessionId) {
+    if (!tauriTextBridge || !sessionId || sessionId !== ndiFrameSessionId) return;
+    const exporter = ndiFrameExporter;
+    ndiFrameExporter = null;
+    ndiFrameSessionId = null;
+    ndiFirstFrameSent = false;
+    await exporter?.stopAndWait?.().catch(() => {});
+    exporter?.destroy();
+}
+
+async function startTextNdiFrames(sessionId) {
+    if (!tauriTextBridge || typeof sessionId !== 'string' || !sessionId) return;
+    await stopTextNdiFrames();
+    try {
+        const exporter = window.eclyricsNdiFrameExporter.create({
+            kind: 'text',
+            stage: prompterContainer,
+            onError: error => {
+                if (ndiFrameSessionId !== sessionId) return;
+                tauriTextBridge.sendTextMessage({
+                    type: 'ndi-error',
+                    sessionId,
+                    message: error?.message || 'EC Lyrics could not render the Text prompt for NDI.',
+                });
+                void stopTextNdiFrames(sessionId);
+            },
+        });
+        ndiFrameExporter = exporter;
+        ndiFrameSessionId = sessionId;
+        ndiFirstFrameSent = false;
+        exporter.start(async (pixels, dimensions) => {
+            if (ndiFrameSessionId !== sessionId) return;
+            const result = await tauriTextBridge.pushNdiFrame('text', sessionId, pixels, dimensions);
+            if (result === 'sent' && !ndiFirstFrameSent) {
+                ndiFirstFrameSent = true;
+                tauriTextBridge.sendTextMessage({ type: 'ndi-ready', sessionId });
+            } else if (result !== 'sent' && result !== 'droppedBusy') {
+                throw new Error('The Text prompt frame was not accepted by NDI.');
+            }
+        });
+    } catch (error) {
+        tauriTextBridge.sendTextMessage({
+            type: 'ndi-error',
+            sessionId,
+            message: error?.message || 'EC Lyrics could not start the Text NDI output.',
+        });
+        await stopTextNdiFrames(sessionId);
+    }
+}
+
+function handleTextNdiCommand(message) {
+    if (!tauriTextBridge || !message || typeof message !== 'object') return false;
+    if (message.type === 'ndi-start') {
+        void startTextNdiFrames(message.sessionId);
+        return true;
+    }
+    if (message.type === 'ndi-stop') {
+        const sessionId = message.sessionId;
+        void stopTextNdiFrames(sessionId).finally(() => {
+            tauriTextBridge.sendTextMessage({ type: 'ndi-stopped', sessionId });
+        });
+        return true;
+    }
+    return false;
+}
+
 if (lineupKey && !tauriTextBridge) {
     const stored = localStorage.getItem(lineupKey);
     if (stored) {
@@ -508,6 +578,11 @@ function handlePrompterControllerMessage(msg, source, fromTauri = false) {
     if (!msg || typeof msg !== 'object') return;
     const trustedTauriController = fromTauri && Boolean(tauriTextBridge);
 
+    if (msg.type === 'ndi-start' || msg.type === 'ndi-stop') {
+        if (trustedTauriController) handleTextNdiCommand(msg);
+        return;
+    }
+
     if (msg.type === 'eclyrics-prompter-key') {
         if (!trustedTauriController && (!window.opener || source !== window.opener)) return;
         const code = msg.code || '';
@@ -678,6 +753,7 @@ if (tauriTextBridge) {
     tauriTextBridge.listenForTextCommands((message) => {
         handlePrompterControllerMessage(message, null, true);
     });
+    window.addEventListener('pagehide', () => void stopTextNdiFrames());
 }
 
 //Initial theme
