@@ -89,7 +89,8 @@ test('all three NDI success messages show the frame size returned by the native 
 
     const native = read('desktop/src/ndi_capture.rs');
     assert.match(native, /pub\(crate\) struct NdiFrameSize[\s\S]*?pub\(crate\) width: u32,[\s\S]*?pub\(crate\) height: u32/);
-    assert.match(native, /pub\(crate\) async fn ndi_start_output[\s\S]*?Result<NdiFrameSize, String>/);
+    assert.match(native, /pub\(crate\) fn ndi_start_output[\s\S]*?Result<NdiFrameSize, String>/);
+    assert.match(native, /pub\(crate\) session_id: String/);
 });
 
 test('Windows Tauri overlay maps the NDI 6 runtime DLL and its license notices', () => {

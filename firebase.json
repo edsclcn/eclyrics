@@ -15,6 +15,15 @@
     ],
     "headers": [
       {
+        "source": "/assets/videos/**",
+        "headers": [
+          {
+            "key": "Access-Control-Allow-Origin",
+            "value": "*"
+          }
+        ]
+      },
+      {
         "source": "/downloads",
         "headers": [
           {

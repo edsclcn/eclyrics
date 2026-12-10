@@ -7,6 +7,68 @@
         else if (window.opener && !window.opener.closed) window.opener.postMessage({ channel: renderer.CHANNEL, ...message }, location.origin);
     }
     const stage = renderer.create(document.getElementById('video-prompter-stage'), (message, needsPlay = false) => { start.hidden = !needsPlay; send({ type: 'error', message }); });
+    let ndiFrameExporter = null, ndiFrameSessionId = null, ndiFirstFrameSent = false;
+    async function stopVideoNdiFrames(sessionId = ndiFrameSessionId) {
+        if (!useNativeOutput || !sessionId || sessionId !== ndiFrameSessionId) return;
+        const exporter = ndiFrameExporter;
+        ndiFrameExporter = null;
+        ndiFrameSessionId = null;
+        ndiFirstFrameSent = false;
+        await exporter?.stopAndWait?.().catch(() => {});
+        exporter?.destroy();
+    }
+    async function startVideoNdiFrames(sessionId) {
+        if (!useNativeOutput || typeof sessionId !== 'string' || !sessionId) return;
+        await stopVideoNdiFrames();
+        try {
+            const exporter = window.eclyricsNdiFrameExporter.create({
+                kind: 'video',
+                stage: document.getElementById('video-prompter-stage'),
+                onError: error => {
+                    if (ndiFrameSessionId !== sessionId) return;
+                    send({
+                        type: 'ndi-error',
+                        sessionId,
+                        message: error?.message || 'EC Lyrics could not render the Video prompt for NDI.',
+                    });
+                    void stopVideoNdiFrames(sessionId);
+                },
+            });
+            ndiFrameExporter = exporter;
+            ndiFrameSessionId = sessionId;
+            ndiFirstFrameSent = false;
+            exporter.start(async (pixels, dimensions) => {
+                if (ndiFrameSessionId !== sessionId) return;
+                const result = await tauriBridge.pushNdiFrame('video', sessionId, pixels, dimensions);
+                if (result === 'sent' && !ndiFirstFrameSent) {
+                    ndiFirstFrameSent = true;
+                    send({ type: 'ndi-ready', sessionId });
+                } else if (result !== 'sent' && result !== 'droppedBusy') {
+                    throw new Error('The Video prompt frame was not accepted by NDI.');
+                }
+            });
+        } catch (error) {
+            send({
+                type: 'ndi-error',
+                sessionId,
+                message: error?.message || 'EC Lyrics could not start the Video NDI output.',
+            });
+            await stopVideoNdiFrames(sessionId);
+        }
+    }
+    function handleVideoNdiCommand(message) {
+        if (!useNativeOutput || !message || typeof message !== 'object') return false;
+        if (message.type === 'ndi-start') {
+            void startVideoNdiFrames(message.sessionId);
+            return true;
+        }
+        if (message.type === 'ndi-stop') {
+            const sessionId = message.sessionId;
+            void stopVideoNdiFrames(sessionId).finally(() => send({ type: 'ndi-stopped', sessionId }));
+            return true;
+        }
+        return false;
+    }
     let revision = -1, background = null;
     const pendingFonts = new Map(), pendingBackgrounds = new Map();
     function validEnvelope(payload) {
@@ -63,7 +125,8 @@
     }
     if (useNativeOutput) {
         tauriBridge.listenForVideoCommands(message => {
-            if (message?.type === 'state') void handleState(message.payload);
+            if (message?.type === 'ndi-start' || message?.type === 'ndi-stop') handleVideoNdiCommand(message);
+            else if (message?.type === 'state') void handleState(message.payload);
         });
     } else {
         window.addEventListener('message', event => {
@@ -103,6 +166,9 @@
         event.preventDefault();
         send({ type: 'advance', delta: event.key === 'ArrowDown' ? 1 : -1 });
     });
-    window.addEventListener('pagehide', stage.destroy);
+    window.addEventListener('pagehide', () => {
+        void stopVideoNdiFrames();
+        stage.destroy();
+    });
     send({ type: 'ready' });
 })();

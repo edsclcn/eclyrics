@@ -1,13 +1,20 @@
-//! Windows NDI output captured directly from an EC Lyrics prompt window.
+//! Native NDI sender fed by rendered EC Lyrics prompt frames.
 //!
-//! Frames stay native: Windows Graphics Capture maps each BGRA frame once and
-//! the synchronous NDI sender consumes that frame before the capture buffer is
-//! released. No frame data crosses the WebView IPC boundary.
+//! Prompt windows send raw RGBA pixels over Tauri IPC. No desktop-window
+//! capture API is used, so Windows border and secondary-window capabilities
+//! do not affect NDI output.
 
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
-use tauri::Manager;
 use tauri::{AppHandle, State};
+
+#[cfg(any(windows, test))]
+const FRAME_WIDTH: u32 = 1920;
+#[cfg(any(windows, test))]
+const FRAME_HEIGHT: u32 = 1080;
+#[cfg(any(windows, test))]
+const BYTES_PER_PIXEL: usize = 4;
+#[cfg(any(windows, test))]
+const FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * BYTES_PER_PIXEL;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -18,18 +25,21 @@ pub(crate) enum OutputKind {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-pub(crate) struct NdiFrameSize {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum NdiFramePushResult {
+    Sent,
+    DroppedBusy,
 }
 
 impl OutputKind {
-    #[cfg(windows)]
-    fn window_label(self) -> &'static str {
-        match self {
-            Self::Text => "text-prompter",
-            Self::Image => "image-prompter",
-            Self::Video => "video-prompter",
+    #[cfg(any(windows, test))]
+    fn from_header(value: &str) -> Result<Self, String> {
+        match value {
+            "text" => Ok(Self::Text),
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            _ => Err("The NDI output type is invalid.".to_owned()),
         }
     }
 
@@ -43,6 +53,14 @@ impl OutputKind {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NdiFrameSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) session_id: String,
+}
+
 #[derive(Default)]
 pub struct NdiManager {
     #[cfg(windows)]
@@ -50,7 +68,7 @@ pub struct NdiManager {
 }
 
 #[tauri::command]
-pub(crate) async fn ndi_start_output(
+pub(crate) fn ndi_start_output(
     app: AppHandle,
     manager: State<'_, NdiManager>,
     kind: OutputKind,
@@ -58,39 +76,11 @@ pub(crate) async fn ndi_start_output(
 ) -> Result<NdiFrameSize, String> {
     #[cfg(windows)]
     {
-        let first_frame = manager
+        manager
             .windows
             .lock()
             .map_err(|_| "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned())?
-            .start(&app, kind, source_name)?;
-
-        let first_frame_result = tauri::async_runtime::spawn_blocking(move || {
-            first_frame.recv_timeout(std::time::Duration::from_secs(4))
-        })
-        .await
-        .map_err(|_| "NDI could not start. Close the app and try again.".to_owned())?;
-
-        match first_frame_result {
-            Ok(Ok(size)) => Ok(size),
-            Ok(Err(error)) => {
-                stop_windows_output(&manager, kind);
-                Err(error)
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                stop_windows_output(&manager, kind);
-                Err(
-                    "NDI did not receive a picture. Keep the prompt window open and try again."
-                        .to_owned(),
-                )
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                stop_windows_output(&manager, kind);
-                Err(
-                    "NDI could not capture the prompt window. Reopen the prompt and try again."
-                        .to_owned(),
-                )
-            }
-        }
+            .start(&app, kind, source_name)
     }
 
     #[cfg(not(windows))]
@@ -100,10 +90,69 @@ pub(crate) async fn ndi_start_output(
     }
 }
 
+/// Accept a raw 1920x1080 RGBA frame from an EC Lyrics prompt output.
+/// Metadata travels in request headers to keep the pixel buffer binary.
+#[tauri::command]
+pub(crate) async fn ndi_push_frame(
+    request: tauri::ipc::Request<'_>,
+    manager: State<'_, NdiManager>,
+) -> Result<NdiFramePushResult, String> {
+    #[cfg(windows)]
+    {
+        let kind = OutputKind::from_header(request_header(&request, "x-eclyrics-ndi-kind")?)?;
+        let session_id = request_header(&request, "x-eclyrics-ndi-session")?.to_owned();
+        let width = parse_dimension(request_header(&request, "x-eclyrics-ndi-width")?)?;
+        let height = parse_dimension(request_header(&request, "x-eclyrics-ndi-height")?)?;
+        if request_header(&request, "x-eclyrics-ndi-format")? != "rgba" {
+            return Err("NDI frames must use RGBA pixels.".to_owned());
+        }
+
+        let pixels = match request.body() {
+            tauri::ipc::InvokeBody::Raw(bytes) => bytes,
+            tauri::ipc::InvokeBody::Json(_) => {
+                return Err("NDI frames must be sent as raw pixel data.".to_owned());
+            }
+        };
+        validate_rgba_frame(width, height, pixels.len())?;
+
+        let output = {
+            let manager = manager.windows.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            manager.output(kind)?
+        };
+        let permit = output.try_reserve_frame(&session_id)?;
+        let Some(permit) = permit else {
+            return Ok(NdiFramePushResult::DroppedBusy);
+        };
+
+        // The Tauri request owns the raw IPC body. Copy only after reserving the
+        // per-output slot, then release the original request buffer before await.
+        let pixels = pixels.to_vec();
+        drop(request);
+
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            output.send_frame(&session_id, &pixels)
+        })
+        .await
+        .map_err(|_| "NDI could not send the prompt frame. Try again.".to_owned())?;
+        result?;
+        Ok(NdiFramePushResult::Sent)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (request, manager);
+        Err("NDI output is currently available on Windows 10/11 only.".to_owned())
+    }
+}
+
 #[tauri::command]
 pub(crate) fn ndi_stop_output(
     manager: State<'_, NdiManager>,
     kind: OutputKind,
+    session_id: Option<String>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -111,21 +160,45 @@ pub(crate) fn ndi_stop_output(
             .windows
             .lock()
             .map_err(|_| "NDI output could not be stopped. Restart EC Lyrics.".to_owned())?
-            .stop(kind)
+            .stop(kind, session_id.as_deref())
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (manager, kind);
+        let _ = (manager, kind, session_id);
         Ok(())
     }
 }
 
 #[cfg(windows)]
-fn stop_windows_output(manager: &State<'_, NdiManager>, kind: OutputKind) {
-    if let Ok(mut manager) = manager.windows.lock() {
-        let _ = manager.stop(kind);
+fn request_header<'request>(
+    request: &'request tauri::ipc::Request<'_>,
+    name: &str,
+) -> Result<&'request str, String> {
+    request
+        .headers()
+        .get(name)
+        .ok_or_else(|| format!("NDI frame metadata is missing `{name}`."))?
+        .to_str()
+        .map_err(|_| format!("NDI frame metadata `{name}` is invalid."))
+}
+
+#[cfg(windows)]
+fn parse_dimension(value: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .map_err(|_| "NDI frame dimensions are invalid.".to_owned())
+}
+
+#[cfg(any(windows, test))]
+fn validate_rgba_frame(width: u32, height: u32, byte_len: usize) -> Result<(), String> {
+    if width != FRAME_WIDTH || height != FRAME_HEIGHT {
+        return Err("NDI frames must be 1920 × 1080 pixels.".to_owned());
     }
+    if byte_len != FRAME_BYTE_LEN {
+        return Err("The NDI frame data is incomplete or has the wrong pixel format.".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -134,24 +207,13 @@ mod windows_backend {
     use std::env;
     use std::ffi::{c_void, CString};
     use std::path::PathBuf;
-    use std::sync::{mpsc, Arc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use libloading::Library;
     use tauri::{AppHandle, Manager};
-    use windows::Win32::Graphics::Direct3D11::{
-        ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    };
-    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
-    use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
-    use windows_capture::frame::Frame;
-    use windows_capture::settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
-    };
-    use windows_capture::window::Window as CaptureWindow;
 
-    use super::{NdiFrameSize, OutputKind};
+    use super::{validate_rgba_frame, NdiFrameSize, OutputKind, FRAME_HEIGHT, FRAME_WIDTH};
 
     type NdiSendInstance = *mut c_void;
     type NdiInitializeFn = unsafe extern "C" fn() -> bool;
@@ -178,7 +240,7 @@ mod windows_backend {
         picture_aspect_ratio: f32,
         frame_format_type: i32,
         timecode: i64,
-        p_data: *mut u8,
+        p_data: *const u8,
         line_stride_in_bytes: i32,
         p_metadata: *const i8,
         timestamp: i64,
@@ -256,9 +318,7 @@ mod windows_backend {
         instance: NdiSendInstance,
     }
 
-    // The sender is created before the capture thread starts, then moved once
-    // into that thread. Capture callbacks serialize every send and drop it on
-    // the same thread, so the opaque instance is never concurrently accessed.
+    // Each sender is accessed only while its ActiveNdiOutput mutex is locked.
     unsafe impl Send for NdiSender {}
 
     impl NdiSender {
@@ -290,50 +350,27 @@ mod windows_backend {
             })
         }
 
-        fn send_frame(
-            &mut self,
-            width: u32,
-            height: u32,
-            stride: u32,
-            pixels: &mut [u8],
-        ) -> Result<(), String> {
-            let minimum_stride = width
-                .checked_mul(4)
-                .ok_or_else(|| "Prompt image size is invalid for NDI.".to_owned())?;
-            let minimum_buffer_size = (stride as usize)
-                .checked_mul(height as usize)
-                .ok_or_else(|| "Prompt image size is invalid for NDI.".to_owned())?;
-            if width == 0
-                || height == 0
-                || stride < minimum_stride
-                || pixels.len() < minimum_buffer_size
-            {
-                return Err("Windows returned an invalid prompt image for NDI.".to_owned());
-            }
-            let width =
-                i32::try_from(width).map_err(|_| "Prompt image is too wide for NDI.".to_owned())?;
-            let height = i32::try_from(height)
-                .map_err(|_| "Prompt image is too tall for NDI.".to_owned())?;
-            let line_stride_in_bytes = i32::try_from(stride)
-                .map_err(|_| "Prompt image is too wide for NDI.".to_owned())?;
-
+        fn send_rgba(&self, pixels: &[u8]) -> Result<(), String> {
+            validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, pixels.len())?;
+            let width = FRAME_WIDTH as i32;
+            let height = FRAME_HEIGHT as i32;
             let frame = NdiVideoFrameV2 {
                 xres: width,
                 yres: height,
-                fourcc: u32::from_le_bytes(*b"BGRA"),
+                fourcc: u32::from_le_bytes(*b"RGBA"),
                 frame_rate_n: 60,
                 frame_rate_d: 1,
                 picture_aspect_ratio: width as f32 / height as f32,
                 frame_format_type: 1,
                 timecode: i64::MAX,
-                p_data: pixels.as_mut_ptr(),
-                line_stride_in_bytes,
+                p_data: pixels.as_ptr(),
+                line_stride_in_bytes: width * 4,
                 p_metadata: std::ptr::null(),
                 timestamp: 0,
             };
 
-            // The synchronous API consumes the mapped capture buffer before
-            // returning; `pixels` remains alive for the entire native call.
+            // The synchronous NDI call consumes the owned blocking-task buffer
+            // before returning.
             unsafe { (self.library.send_video)(self.instance, &frame) };
             Ok(())
         }
@@ -346,197 +383,109 @@ mod windows_backend {
         }
     }
 
-    struct NdiCaptureFlags {
+    pub(super) struct ActiveNdiOutput {
+        session_id: String,
+        active: bool,
         sender: NdiSender,
-        first_frame: mpsc::SyncSender<Result<NdiFrameSize, String>>,
-        title_bar_height: u32,
     }
 
-    struct NdiFrameCapture {
-        sender: NdiSender,
-        first_frame: Option<mpsc::SyncSender<Result<NdiFrameSize, String>>>,
-        title_bar_height: u32,
-        staging: Option<StagingTexture>,
-    }
-
-    struct StagingTexture {
-        texture: ID3D11Texture2D,
-        width: u32,
-        height: u32,
-        format: DXGI_FORMAT,
-    }
-
-    impl StagingTexture {
-        fn matches(&self, frame: &Frame<'_>) -> bool {
-            self.width == frame.width()
-                && self.height == frame.height()
-                && self.format == frame.desc().Format
-        }
-
-        fn create(frame: &Frame<'_>) -> Result<Self, String> {
-            let width = frame.width();
-            let height = frame.height();
-            let format = frame.desc().Format;
-            let description = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut texture = None;
-            unsafe {
-                frame
-                    .device()
-                    .CreateTexture2D(&description, None, Some(&mut texture))
-                    .map_err(|error| format!("Could not prepare the NDI video buffer: {error}"))?;
-            }
-            let texture = texture.ok_or_else(|| {
-                "Could not prepare the NDI video buffer. Restart EC Lyrics and try again."
-                    .to_owned()
-            })?;
-            Ok(Self {
-                texture,
-                width,
-                height,
-                format,
-            })
-        }
-
-        fn map<'a>(&'a self, frame: &'a Frame<'_>) -> Result<MappedStagingFrame<'a>, String> {
-            unsafe {
-                frame
-                    .device_context()
-                    .CopyResource(&self.texture, frame.as_raw_texture());
-            }
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            unsafe {
-                frame
-                    .device_context()
-                    .Map(&self.texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                    .map_err(|error| format!("Could not read the captured prompt: {error}"))?;
-            }
-            if mapped.pData.is_null() {
-                unsafe { frame.device_context().Unmap(&self.texture, 0) };
-                return Err("Windows returned an empty prompt image for NDI.".to_owned());
-            }
-            Ok(MappedStagingFrame {
-                context: frame.device_context(),
-                texture: &self.texture,
-                mapped,
-                height: self.height,
-            })
-        }
-    }
-
-    struct MappedStagingFrame<'a> {
-        context: &'a windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
-        texture: &'a ID3D11Texture2D,
-        mapped: D3D11_MAPPED_SUBRESOURCE,
-        height: u32,
-    }
-
-    impl MappedStagingFrame<'_> {
-        fn row_pitch(&self) -> u32 {
-            self.mapped.RowPitch
-        }
-
-        fn pixels_without_title_bar_mut(
+    impl ActiveNdiOutput {
+        pub(super) fn send_frame(
             &mut self,
-            title_bar_height: u32,
-        ) -> Result<&mut [u8], String> {
-            if title_bar_height >= self.height {
-                return Err("Windows returned an invalid prompt image for NDI.".to_owned());
+            expected_session_id: &str,
+            pixels: &[u8],
+        ) -> Result<(), String> {
+            if !self.active || self.session_id != expected_session_id {
+                return Err(
+                    "This NDI output has stopped. Start it again to send frames.".to_owned(),
+                );
             }
-            let row_pitch = self.mapped.RowPitch as usize;
-            let offset = row_pitch
-                .checked_mul(title_bar_height as usize)
-                .ok_or_else(|| "Prompt image size is invalid for NDI.".to_owned())?;
-            let length = row_pitch
-                .checked_mul((self.height - title_bar_height) as usize)
-                .ok_or_else(|| "Prompt image size is invalid for NDI.".to_owned())?;
-            let data = unsafe { (self.mapped.pData as *mut u8).add(offset) };
-            Ok(unsafe { std::slice::from_raw_parts_mut(data, length) })
+            self.sender.send_rgba(pixels)
         }
     }
 
-    impl Drop for MappedStagingFrame<'_> {
-        fn drop(&mut self) {
-            unsafe { self.context.Unmap(self.texture, 0) };
-        }
+    pub(super) struct NdiOutputSession {
+        output: Mutex<ActiveNdiOutput>,
+        in_flight: Arc<AtomicBool>,
     }
 
-    impl GraphicsCaptureApiHandler for NdiFrameCapture {
-        type Flags = NdiCaptureFlags;
-        type Error = String;
-
-        fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-            Ok(Self {
-                sender: context.flags.sender,
-                first_frame: Some(context.flags.first_frame),
-                title_bar_height: context.flags.title_bar_height,
-                staging: None,
-            })
+    impl NdiOutputSession {
+        fn new(output: ActiveNdiOutput) -> Self {
+            Self {
+                output: Mutex::new(output),
+                in_flight: Arc::new(AtomicBool::new(false)),
+            }
         }
 
-        fn on_frame_arrived(
-            &mut self,
-            frame: &mut Frame<'_>,
-            _capture_control: windows_capture::graphics_capture_api::InternalCaptureControl,
-        ) -> Result<(), Self::Error> {
-            if frame.color_format() != ColorFormat::Bgra8 {
-                let error = "Windows returned an unsupported frame format for NDI.".to_owned();
-                if let Some(first_frame) = self.first_frame.take() {
-                    let _ = first_frame.send(Err(error.clone()));
-                }
-                return Err(error);
-            }
-
+        pub(super) fn try_reserve_frame(
+            &self,
+            expected_session_id: &str,
+        ) -> Result<Option<FramePermit>, String> {
             if self
-                .staging
-                .as_ref()
-                .map_or(true, |staging| !staging.matches(frame))
+                .in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
             {
-                self.staging = Some(StagingTexture::create(frame)?);
+                return Ok(None);
             }
-            let staging = self.staging.as_ref().ok_or_else(|| {
-                "Could not prepare the NDI video buffer. Restart EC Lyrics and try again."
-                    .to_owned()
+
+            let permit = FramePermit(Arc::clone(&self.in_flight));
+            let output = self.output.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
             })?;
-            let mut mapped = staging.map(frame)?;
-            let prompt_height = frame
-                .height()
-                .checked_sub(self.title_bar_height)
-                .filter(|height| *height > 0)
-                .ok_or_else(|| "Windows returned an invalid prompt image for NDI.".to_owned())?;
-            let row_pitch = mapped.row_pitch();
-            let pixels = mapped.pixels_without_title_bar_mut(self.title_bar_height)?;
-            self.sender
-                .send_frame(frame.width(), prompt_height, row_pitch, pixels)?;
-            if let Some(first_frame) = self.first_frame.take() {
-                let _ = first_frame.send(Ok(super::NdiFrameSize {
-                    width: frame.width(),
-                    height: prompt_height,
-                }));
+            if !output.active || output.session_id != expected_session_id {
+                return Err(
+                    "This NDI output has stopped. Start it again to send frames.".to_owned(),
+                );
             }
-            Ok(())
+            drop(output);
+            Ok(Some(permit))
+        }
+
+        pub(super) fn send_frame(
+            &self,
+            expected_session_id: &str,
+            pixels: &[u8],
+        ) -> Result<(), String> {
+            let mut output = self.output.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            output.send_frame(expected_session_id, pixels)
         }
     }
 
-    type ActiveCapture = CaptureControl<NdiFrameCapture, String>;
+    pub(super) struct FramePermit(Arc<AtomicBool>);
+
+    impl Drop for FramePermit {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    mod permit_tests {
+        use super::FramePermit;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        #[test]
+        fn dropping_frame_permit_releases_in_flight_gate() {
+            let in_flight = Arc::new(AtomicBool::new(true));
+            {
+                let _permit = FramePermit(Arc::clone(&in_flight));
+                assert!(in_flight.load(Ordering::Acquire));
+            }
+            assert!(!in_flight.load(Ordering::Acquire));
+        }
+    }
 
     #[derive(Default)]
     pub(super) struct WindowsNdiManager {
+        // Field drop order keeps each sender's `send_destroy` ahead of the
+        // manager's final `NDIlib_destroy`.
+        outputs: HashMap<OutputKind, Arc<NdiOutputSession>>,
         library: Option<Arc<NdiLibrary>>,
-        outputs: HashMap<OutputKind, ActiveCapture>,
+        next_session_id: u64,
     }
 
     impl WindowsNdiManager {
@@ -545,39 +494,8 @@ mod windows_backend {
             app: &AppHandle,
             kind: OutputKind,
             source_name: String,
-        ) -> Result<mpsc::Receiver<Result<super::NdiFrameSize, String>>, String> {
-            self.stop(kind)?;
-
-            let window = app
-                .get_webview_window(kind.window_label())
-                .ok_or_else(|| "Open the prompt window before starting its NDI feed.".to_owned())?;
-            if !window
-                .is_visible()
-                .map_err(|error| format!("Could not check the prompt window: {error}"))?
-                || window
-                    .is_minimized()
-                    .map_err(|error| format!("Could not check the prompt window: {error}"))?
-            {
-                return Err(
-                    "Keep the prompt window open and do not minimize it while its NDI feed is on."
-                        .to_owned(),
-                );
-            }
-
-            let hwnd = window
-                .hwnd()
-                .map_err(|error| format!("Could not access the prompt window: {error}"))?;
-            let capture_window = CaptureWindow::from_raw_hwnd(hwnd.0 as *mut c_void);
-            if !capture_window.is_valid() {
-                return Err(
-                    "Windows cannot capture this prompt window. Reopen it and try again."
-                        .to_owned(),
-                );
-            }
-            let title_bar_height = capture_window
-                .title_bar_height()
-                .map_err(|error| format!("Could not prepare the prompt for capture: {error}"))?;
-
+        ) -> Result<NdiFrameSize, String> {
+            self.stop(kind, None)?;
             let library = match &self.library {
                 Some(library) => Arc::clone(library),
                 None => {
@@ -595,63 +513,58 @@ mod windows_backend {
                 },
             ) {
                 Ok(sender) => sender,
-                Err(error) => {
-                    if self.outputs.is_empty() {
-                        self.library = None;
-                    }
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             };
-            let (first_frame_tx, first_frame_rx) = mpsc::sync_channel(1);
-            let settings = Settings::new(
-                capture_window,
-                CursorCaptureSettings::WithoutCursor,
-                DrawBorderSettings::Default,
-                SecondaryWindowSettings::Exclude,
-                MinimumUpdateIntervalSettings::Default,
-                DirtyRegionSettings::Default,
-                ColorFormat::Bgra8,
-                NdiCaptureFlags {
+
+            self.next_session_id = self
+                .next_session_id
+                .checked_add(1)
+                .ok_or_else(|| "NDI could not create a new output session.".to_owned())?;
+            let session_id = self.next_session_id.to_string();
+            self.outputs.insert(
+                kind,
+                Arc::new(NdiOutputSession::new(ActiveNdiOutput {
+                    session_id: session_id.clone(),
+                    active: true,
                     sender,
-                    first_frame: first_frame_tx,
-                    title_bar_height,
-                },
+                })),
             );
 
-            let capture = match NdiFrameCapture::start_free_threaded(settings) {
-                Ok(capture) => capture,
-                Err(error) => {
-                    if self.outputs.is_empty() {
-                        self.library = None;
-                    }
-                    return Err(format!("Could not capture the prompt window: {error}"));
-                }
+            Ok(NdiFrameSize {
+                width: FRAME_WIDTH,
+                height: FRAME_HEIGHT,
+                session_id,
+            })
+        }
+
+        pub(super) fn output(&self, kind: OutputKind) -> Result<Arc<NdiOutputSession>, String> {
+            self.outputs
+                .get(&kind)
+                .cloned()
+                .ok_or_else(|| "Start the NDI feed before sending prompt frames.".to_owned())
+        }
+
+        pub(super) fn stop(
+            &mut self,
+            kind: OutputKind,
+            expected_session_id: Option<&str>,
+        ) -> Result<(), String> {
+            let Some(output) = self.outputs.get(&kind).cloned() else {
+                return Ok(());
             };
-            self.outputs.insert(kind, capture);
-            Ok(first_frame_rx)
-        }
 
-        pub(super) fn stop(&mut self, kind: OutputKind) -> Result<(), String> {
-            let stop_result = self.outputs.remove(&kind).map_or(Ok(()), |capture| {
-                let result = if capture.is_finished() {
-                    capture.wait()
-                } else {
-                    capture.stop()
-                };
-                result.map_err(|error| format!("Could not stop the NDI feed: {error}"))
-            });
-            if self.outputs.is_empty() {
-                self.library = None;
+            {
+                let mut output = output.output.lock().map_err(|_| {
+                    "NDI output could not be stopped. Restart EC Lyrics.".to_owned()
+                })?;
+                if expected_session_id.is_some_and(|expected| expected != output.session_id) {
+                    return Err("This NDI output has already restarted.".to_owned());
+                }
+                output.active = false;
             }
-            stop_result
-        }
-    }
 
-    impl Drop for WindowsNdiManager {
-        fn drop(&mut self) {
-            for (_, capture) in self.outputs.drain() {
-                let _ = capture.stop();
-            }
+            self.outputs.remove(&kind);
+            Ok(())
         }
     }
 
@@ -700,5 +613,69 @@ mod windows_backend {
                 candidates.push(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        validate_rgba_frame, NdiFramePushResult, NdiFrameSize, OutputKind, FRAME_BYTE_LEN,
+        FRAME_HEIGHT, FRAME_WIDTH,
+    };
+
+    #[test]
+    fn accepts_only_supported_output_kinds() {
+        assert_eq!(OutputKind::from_header("text").unwrap(), OutputKind::Text);
+        assert_eq!(OutputKind::from_header("image").unwrap(), OutputKind::Image);
+        assert_eq!(OutputKind::from_header("video").unwrap(), OutputKind::Video);
+        assert!(OutputKind::from_header("audio").is_err());
+        assert!(OutputKind::from_header("TEXT").is_err());
+    }
+
+    #[test]
+    fn accepts_exact_1080p_rgba_frame_length() {
+        assert_eq!(FRAME_BYTE_LEN, 8_294_400);
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_1080p_frame_dimensions() {
+        assert!(validate_rgba_frame(FRAME_WIDTH - 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT - 1, FRAME_BYTE_LEN).is_err());
+        assert!(validate_rgba_frame(FRAME_WIDTH + 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT + 1, FRAME_BYTE_LEN).is_err());
+    }
+
+    #[test]
+    fn rejects_incomplete_or_oversized_frame_buffers() {
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN - 1).is_err());
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN + 1).is_err());
+        assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, 0).is_err());
+    }
+
+    #[test]
+    fn frame_size_serializes_session_id_for_frontend() {
+        let frame_size = NdiFrameSize {
+            width: FRAME_WIDTH,
+            height: FRAME_HEIGHT,
+            session_id: "42".to_owned(),
+        };
+
+        let value = serde_json::to_value(frame_size).unwrap();
+        assert_eq!(value["width"], FRAME_WIDTH);
+        assert_eq!(value["height"], FRAME_HEIGHT);
+        assert_eq!(value["sessionId"], "42");
+    }
+
+    #[test]
+    fn frame_push_results_serialize_expected_frontend_names() {
+        assert_eq!(
+            serde_json::to_string(&NdiFramePushResult::Sent).unwrap(),
+            "\"sent\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NdiFramePushResult::DroppedBusy).unwrap(),
+            "\"droppedBusy\""
+        );
     }
 }

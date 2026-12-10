@@ -51,7 +51,7 @@
     let shareLastSentAt = 0;
     let shareLastError = '';
     let sharePlaybackTick = 0;
-    let ndiActive = false;
+    let ndiActive = false, ndiSessionId = null;
 
     function promptSharing() { return window.eclyricsPromptSharing; }
     function shareStatus(message, error = false) {
@@ -186,6 +186,7 @@
             if (ndiActive) {
                 await tauriBridge.stopNdiOutput('video');
                 ndiActive = false;
+                ndiSessionId = null;
                 shareElements.ndiButton.textContent = 'Start NDI feed';
                 shareElements.ndiButton.setAttribute('aria-pressed', 'false');
                 shareElements.ndiStatus.textContent = 'NDI feed stopped.';
@@ -197,6 +198,7 @@
             shareElements.ndiStatus.textContent = 'Starting NDI feed…';
             const output = await tauriBridge.startNdiOutput('video', shareElements.ndiName?.value.trim() || 'EC Lyrics - Video');
             ndiActive = true;
+            ndiSessionId = output.sessionId;
             shareElements.ndiButton.textContent = 'Stop NDI feed';
             shareElements.ndiButton.setAttribute('aria-pressed', 'true');
             shareElements.ndiStatus.textContent = liveNdiStatus(output);
@@ -210,6 +212,19 @@
             updateBroadcastControls();
         }
     }
+
+    window.addEventListener('eclyrics-ndi-output-closed', event => {
+        const detail = event.detail;
+        if (detail?.kind !== 'video' || !ndiSessionId || detail.sessionId !== ndiSessionId) return;
+        ndiActive = false;
+        ndiSessionId = null;
+        shareElements.ndiButton.disabled = false;
+        shareElements.ndiButton.textContent = 'Start NDI feed';
+        shareElements.ndiButton.setAttribute('aria-pressed', 'false');
+        shareElements.ndiStatus.textContent = detail.message || 'NDI feed stopped because the Video prompt closed.';
+        shareElements.ndiStatus.classList.toggle('is-error', Boolean(detail.message));
+        updateBroadcastControls();
+    });
 
     function backgroundMime(background) {
         const declared = String(background?.blob?.type || '').split(';', 1)[0].trim().toLowerCase();

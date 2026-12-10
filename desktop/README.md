@@ -272,13 +272,19 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   pages for Text, Image, or Video. Each mode has an independent link and up to
   two viewers per link. Viewers do not sign in. The desktop app builds viewer
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
-- **NDI feed** captures the selected desktop prompt window with Windows
-  Graphics Capture and passes captured frames from Rust to the NDI sender.
-  The path does not encode frames as base64/JSON or send them over WebView IPC.
-  Its dimensions come from the captured window; the UI reports them after the
-  first frame. The prompt must stay open and not be minimized. Covered-window
-  updates, cursor exclusion, 1080p60 delivery, and CPU/memory use still need
-  validation on Windows 10/11.
+- **NDI feed** uses the selected Text, Image, or Video output DOM as the source
+  for 1920×1080 RGBA frames. The prompt page sends raw frame bytes through
+  Tauri IPC to the Rust NDI sender; frames are not base64-encoded or sent as
+  JSON. The source runs at a configured 60 fps, with a per-output gate that
+  drops a new frame while a previous send is still in flight. The selected
+  prompt must remain open. Covered-window repaint, pixel parity, actual frame
+  cadence, and CPU/memory use still need validation on Windows 10/11.
+
+The frame exporter reads built-in Video backgrounds into a canvas. This branch
+adds `Access-Control-Allow-Origin: *` for `/assets/videos/**` in
+[`firebase.json`](../firebase.json), which must be included in the Firebase
+Hosting deployment before testing built-in Video NDI. No cache headers are
+changed by that rule.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
 current macOS app cannot start an NDI feed. The Windows CI builds bundle the
@@ -319,20 +325,20 @@ viewer flow and transport details.
 ### Capturing an output with vMix
 
 For EC Lyrics **NDI feed**, add the named EC Lyrics source in vMix as an NDI
-input. For an **External display** prompt captured as a desktop window, use
-vMix's **Local Desktop Capture** input and select **WindowsGraphicsCapture**.
-vMix notes that GDI may not capture browser surfaces, while
-WindowsGraphicsCapture supports most apps and browsers
-([capture guide](https://www.vmix.com/help29/LocalDesktopCapture.html)).
+input. This feed sends rendered prompt pixels and does not use Windows
+Graphics Capture or include the operating-system cursor. For an **External
+display** prompt captured as a desktop window, use vMix's **Local Desktop
+Capture** input and select **WindowsGraphicsCapture**. vMix notes that GDI may
+not capture browser surfaces, while WindowsGraphicsCapture supports most apps
+and browsers ([capture guide](https://www.vmix.com/help29/LocalDesktopCapture.html)).
 When using Local Desktop Capture, turn off **Show Cursor** in the vMix input.
 vMix 27 added cursor control for WindowsGraphicsCapture
 ([release notes](https://blog.vmix.com/vmix-27-is-here/)); use vMix 27 or later.
-The EC Lyrics NDI path requests cursor-free capture in code; verify this in the
-actual Windows app before relying on it.
 
-This is capture-software guidance, not confirmation that covered EC Lyrics
-windows repaint correctly. Windows/vMix output, cursor behavior, and prompt
-updates while covered still need a Windows smoke test.
+This capture-software guidance applies to External display capture. It does
+not confirm that the NDI frame output matches the on-screen prompt or continues
+to update while its window is covered. Test those behaviors with the Windows
+app and vMix.
 
 ### Built-in video backgrounds and package size
 
@@ -378,30 +384,25 @@ video bytes at the same URL.
 
 ## Validation status
 
-The code-level checks for this Broadcast implementation passed: root `npm test`
-passed 283/283 on Node 24, `node scripts/check-javascript.js` checked 115 files,
-the Signaling Worker `npm run check` passed, desktop `cargo check --locked`
-passed, desktop `cargo test --locked` passed 10/10, and `git diff --check` was
-clean. These checks cover code and packaging configuration; they do not prove
-NDI output behavior in a running Windows app.
+This branch's code checks passed: focused NDI exporter and bridge tests (8/8),
+root `npm test` (293/293), serial desktop Rust tests (16/16), Rust formatting,
+and `git diff --check`. These checks cover JavaScript behavior and host-side
+Rust code; they do not compile the Windows-only NDI FFI or prove NDI output in
+a running Windows app.
 
-Windows review run `48531601326` built the updated installer artifact
-`ec-lyrics-windows-review-20` (16,678,895 bytes), with the NDI 6 Runtime staged
-for bundling. Draft release build run `48533520516` refreshed
-`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); the draft remains
-unpublished. These builds confirm Windows compilation and packaging, not a
-clean-machine NDI Runtime load, vMix discovery, cursor exclusion, covered-window
-updates, or 1080p60 CPU/memory behavior. No manual NDI/vMix test on a clean
-Windows machine is recorded. The browser links also need a Brave two-device
-check against the configured Worker before they are considered manually
-verified for this branch.
+Earlier review and v0.1.4 draft installers were built before the direct-frame
+NDI implementation and are stale for this change. A new Windows review build
+is still required. The browser links also need a Brave two-device check against
+the configured Worker before they are considered manually verified for this
+branch.
 
-Before calling NDI ready, test a newly built installer on a clean Windows
-10/11 machine or VM that has neither NDI Runtime nor NDI Tools installed.
-Install EC Lyrics only, then open Text, Image, and Video prompts, start a feed
-for each, and confirm all three named sources appear and update in vMix. This
-checks the bundled runtime and output path. NDI feed behavior remains
-unverified until that clean-machine test passes.
+Before calling NDI ready, test the new review installer on Windows 10/11,
+ideally on a machine without NDI Runtime or NDI Tools installed. Open Text,
+Image, and Video prompts, start a feed for each, and confirm all three named
+sources appear and update in vMix. Compare each source with its on-screen
+prompt, including text/image scrolling and video cues, while the prompt is
+covered. Record frame cadence and CPU/memory use. The direct-frame NDI path
+remains unverified until these Windows checks pass.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS
