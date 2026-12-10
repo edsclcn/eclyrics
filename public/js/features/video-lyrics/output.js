@@ -203,7 +203,7 @@
             shareElements.ndiStatus.classList.remove('is-error');
             await tauriBridge.focusControlWindow();
         } catch (error) {
-            shareElements.ndiStatus.textContent = error?.message || 'Could not start the NDI feed.';
+            shareElements.ndiStatus.textContent = typeof error === 'string' ? error : error?.message || 'Could not start the NDI feed.';
             shareElements.ndiStatus.classList.add('is-error');
         } finally {
             shareElements.ndiButton.disabled = false;
@@ -396,7 +396,7 @@
             if (!useNativeOutput) return;
             event.preventDefault();
             void tauriBridge.openNdiRuntimePage().catch(() => {
-                shareElements.ndiStatus.textContent = 'Could not open the NDI tools page. Visit ndi.video/tools in your browser.';
+                shareElements.ndiStatus.textContent = 'Could not open the NDI page. Visit ndi.video in your browser.';
                 shareElements.ndiStatus.classList.add('is-error');
             });
         });

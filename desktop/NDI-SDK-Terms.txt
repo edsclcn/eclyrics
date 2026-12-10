@@ -1,0 +1,31 @@
+EC LYRICS DESKTOP — NDI SDK THIRD-PARTY TERMS
+
+EC Lyrics includes the NDI runtime from the NDI SDK, licensed by Vizrt NDI AB.
+The runtime is provided only as part of EC Lyrics. It is not a separate NDI
+product or a substitute for an NDI Tools installation.
+
+By installing or using this bundled component, you agree that you will not
+modify the NDI SDK or runtime, reverse engineer, disassemble, or recompile it,
+attempt to derive or reverse engineer its network protocols, or bypass its
+technical limitations. Preserve all copyright and proprietary notices that
+accompany the component.
+
+The NDI component is provided “as is.” To the extent permitted by applicable
+law, Vizrt NDI AB and its licensors disclaim all warranties for the component
+and are not liable for direct, indirect, incidental, or consequential damages
+arising from EC Lyrics or the bundled component. You must comply with applicable
+United States export control and trade-sanctions laws when using or transferring
+the component.
+
+Any third-party developer who uses EC Lyrics or its NDI SDK component to create
+and distribute another product must maintain current and complete NDI
+compatibility and include equivalent NDI SDK terms in that product's end-user
+license agreement.
+
+EC Lyrics is an independent product and is not sponsored, endorsed, or approved
+by NDI, Inc. or Vizrt NDI AB.
+
+NDI® is a registered trademark of Vizrt NDI AB. Copyright © NDI, Inc. All
+rights reserved. Copyright in the NDI runtime and its notices remains with NDI,
+Inc. and its licensors. See https://ndi.video/ and the official NDI SDK license
+at https://ndi.video/for-developers/ndi-sdk/.

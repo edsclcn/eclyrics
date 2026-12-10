@@ -193,51 +193,45 @@ mod windows_backend {
     }
 
     impl NdiLibrary {
-        fn load() -> Result<Self, String> {
-            let library_path = resolve_ndi_library_path().ok_or_else(|| {
-                "NDI Runtime was not found. Install the NDI Runtime or ask your administrator to install it.".to_owned()
+        fn load(app: &AppHandle) -> Result<Self, String> {
+            let library_path = resolve_ndi_library_path(app).ok_or_else(|| {
+                "The NDI runtime could not be found. Reinstall EC Lyrics, or install the NDI 6 Runtime for a development build.".to_owned()
             })?;
-            let library = unsafe { Library::new(&library_path) }
-                .map_err(|error| format!("Could not load the NDI Runtime: {error}"))?;
+            let library = unsafe { Library::new(&library_path) }.map_err(|error| {
+                format!(
+                    "Could not load the NDI runtime at {}: {error}",
+                    library_path.display()
+                )
+            })?;
 
             let initialize: NdiInitializeFn = unsafe {
                 *library
                     .get::<NdiInitializeFn>(b"NDIlib_initialize\0")
-                    .map_err(|error| {
-                        format!("The installed NDI Runtime is incompatible: {error}")
-                    })?
+                    .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
             let destroy: NdiDestroyFn = unsafe {
                 *library
                     .get::<NdiDestroyFn>(b"NDIlib_destroy\0")
-                    .map_err(|error| {
-                        format!("The installed NDI Runtime is incompatible: {error}")
-                    })?
+                    .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
             let send_create: NdiSendCreateFn = unsafe {
                 *library
                     .get::<NdiSendCreateFn>(b"NDIlib_send_create\0")
-                    .map_err(|error| {
-                        format!("The installed NDI Runtime is incompatible: {error}")
-                    })?
+                    .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
             let send_destroy: NdiSendDestroyFn = unsafe {
                 *library
                     .get::<NdiSendDestroyFn>(b"NDIlib_send_destroy\0")
-                    .map_err(|error| {
-                        format!("The installed NDI Runtime is incompatible: {error}")
-                    })?
+                    .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
             let send_video: NdiSendVideoV2Fn = unsafe {
                 *library
                     .get::<NdiSendVideoV2Fn>(b"NDIlib_send_send_video_v2\0")
-                    .map_err(|error| {
-                        format!("The installed NDI Runtime is incompatible: {error}")
-                    })?
+                    .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
 
             if !unsafe { initialize() } {
-                return Err("The NDI Runtime could not be initialized.".to_owned());
+                return Err("The NDI runtime could not be initialized.".to_owned());
             }
 
             Ok(Self {
@@ -587,7 +581,7 @@ mod windows_backend {
             let library = match &self.library {
                 Some(library) => Arc::clone(library),
                 None => {
-                    let library = Arc::new(NdiLibrary::load()?);
+                    let library = Arc::new(NdiLibrary::load(app)?);
                     self.library = Some(Arc::clone(&library));
                     library
                 }
@@ -661,8 +655,11 @@ mod windows_backend {
         }
     }
 
-    fn resolve_ndi_library_path() -> Option<PathBuf> {
+    fn resolve_ndi_library_path(app: &AppHandle) -> Option<PathBuf> {
         let mut candidates = Vec::new();
+        if let Ok(resource_dir) = app.path().resource_dir() {
+            add_library_candidates(&mut candidates, resource_dir.join("ndi"));
+        }
         for key in [
             "NDI_RUNTIME_DIR_V6",
             "NDI_RUNTIME_DIR_V5",
@@ -694,6 +691,8 @@ mod windows_backend {
         }
         for relative in [
             "Processing.NDI.Lib.x64.dll",
+            "v6/Processing.NDI.Lib.x64.dll",
+            "v5/Processing.NDI.Lib.x64.dll",
             "bin/Processing.NDI.Lib.x64.dll",
         ] {
             let path = base.join(relative);

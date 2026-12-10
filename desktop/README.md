@@ -106,6 +106,13 @@ Hosting data-transfer allowance as the website. Firebase currently lists
 [Hosting quotas and pricing](https://firebase.google.com/docs/hosting/usage-quotas-pricing).
 Browser prompt sharing continues to use the separate Signaling Worker.
 
+The Windows review and release workflows stage the official NDI 6 Runtime,
+then bundle its x64 DLL and runtime license notices with the app. The Windows
+installer also includes EC Lyrics' NDI SDK terms. A user installing that
+Windows app does not need to install NDI Runtime separately. This includes the
+runtime component only; it does not include the full NDI Tools suite. Browser
+and macOS builds do not include NDI.
+
 When the updater is enabled, the desktop controller checks for an update shortly
 after startup and downloads it in the background. When it is ready, the app
 shows **Install and restart** and **Later**. Choosing **Later** closes the
@@ -270,12 +277,17 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   validation on Windows 10/11.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
-current macOS app cannot start an NDI feed. The NDI Runtime is not bundled and
-must be installed separately on the Windows controller. The dialog links to
-the [official NDI Tools page](https://ndi.video/tools/). NDI® is a registered
-trademark of Vizrt NDI AB. The runtime is loaded dynamically from standard
-NDI 5/6 installation paths or `NDI_RUNTIME_DIR`, `NDI_RUNTIME_DIR_V5`, and
-`NDI_RUNTIME_DIR_V6`.
+current macOS app cannot start an NDI feed. The Windows CI builds bundle the
+official NDI 6 Runtime x64 DLL, its license notices, and the EC Lyrics NDI SDK
+terms. This runtime is not the full NDI Tools suite; the app does not install
+or bundle NDI Tools. NDI® is a registered trademark of Vizrt NDI AB.
+
+The app looks for the bundled DLL first. A development build that was not
+packaged with the runtime can use an installed NDI Runtime or the
+`NDI_RUNTIME_DIR`, `NDI_RUNTIME_DIR_V5`, or `NDI_RUNTIME_DIR_V6` environment
+variable. The NDI Tools suite is optional and separate from EC Lyrics; the
+[official NDI Tools page](https://ndi.video/tools/) provides its separate
+download.
 
 The desktop app uses `EC_LYRICS_SHARE_ENDPOINT` to configure its Cloudflare
 Worker origin in the staged frontend. For a local PowerShell build, set the
@@ -372,13 +384,21 @@ tests; they do not prove output quality in a running Windows app.
 The Windows review workflow builds the unsigned NSIS installer and is the
 required cross-target compile/package check. Windows review run `48499341592`
 compiled the native code and uploaded artifact `ec-lyrics-windows-review-18`
-(14,537,561 bytes). This is a test artifact, not a public release. A successful
-installer build alone does not verify Google sign-in, admin access, NDI Runtime
-loading, vMix discovery, cursor exclusion, or covered-window updates. No
-Windows/vMix manual run or resource measurement is recorded for this
-implementation. The browser links also need a Brave two-device check against
-the configured Worker before they are considered manually verified for this
-branch.
+(14,537,561 bytes) before NDI Runtime bundling was added. That artifact is not
+evidence of the bundled Runtime or the current installer size. The updated
+Windows review and release workflows are configured to stage the NDI 6 Runtime
+before packaging. The updated review workflow still needs a run to produce a
+bundled installer, followed by a clean-machine install test. No clean-machine
+NDI test, Windows/vMix manual run, or resource measurement is recorded. The
+browser links also need a Brave two-device check against the configured Worker
+before they are considered manually verified for this branch.
+
+Before calling NDI ready, test the review installer on a clean Windows 10/11
+machine or VM that has neither NDI Runtime nor NDI Tools installed. Install EC
+Lyrics only, then open Text, Image, and Video prompts, start a feed for each,
+and confirm all three named sources appear and update in vMix. This checks the
+bundled runtime and output path. NDI feed behavior remains unverified until
+that clean-machine test passes.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS

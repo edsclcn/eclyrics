@@ -42,13 +42,18 @@ This is a transport choice, not a throughput result. The NDI frame is marked
 window and Windows capture path. No Windows resource or frame-rate measurements
 have been recorded.
 
-### Keep NDI Runtime external
+### Bundle the NDI 6 Runtime on Windows
 
-The app does not bundle NDI Runtime files. It checks standard NDI 5/6 install
-locations and the `NDI_RUNTIME_DIR` environment variables. The Broadcast dialog
-links to the [official NDI Tools page](https://ndi.video/tools/) and includes
-NDI's trademark notice. Confirm the applicable NDI license and redistribution
-terms before considering bundling runtime binaries in a future installer.
+Windows CI downloads the official NDI 6 Runtime redistributable, checks its
+Authenticode signature, installs it on the build runner, and stages the x64
+runtime DLL with its license notices. The Windows Tauri bundle includes those
+files and `desktop/NDI-SDK-Terms.txt`, so users do not install NDI Runtime
+separately. This is the Runtime component only, not the full NDI Tools suite;
+NDI Tools remain an optional, separately distributed download. Browser and
+macOS builds do not include NDI. Development builds may use an existing system
+Runtime or the `NDI_RUNTIME_DIR` environment variables when no bundled copy is
+present. The full NDI Tools suite is separate and optional; see the [official
+NDI Tools page](https://ndi.video/tools/).
 
 ### Configure desktop Broadcast links
 
@@ -66,7 +71,7 @@ an HTTPS origin with no path, query, or credentials.
 | Shared Broadcast entry and browser outputs | Implemented for Text, Image, Video | Browser dialog parity passed in Brave. Text link create/copy, anonymous view, live update, and revoke passed in a separate tab using unsaved temporary text. Image/Video sharing and true second-device checks remain pending. |
 | Desktop External display and Broadcast link | Implemented using current output windows and Worker flow | Code tests pass; Windows app link lifecycle check remains pending |
 | Desktop endpoint staging and Worker origins | Implemented in the build script, desktop workflows, and `wrangler.toml` | Source tests pass; production Worker allowlist deployment remains pending, so desktop links are not confirmed live |
-| Native Windows NDI feed | Implemented in `desktop/src/ndi_capture.rs` with Tauri start/stop commands | Windows review run `48499341592` compiled native code and uploaded artifact `ec-lyrics-windows-review-18` (14,537,561 bytes); runtime capture and vMix validation remain pending |
+| Native Windows NDI feed | Implemented in `desktop/src/ndi_capture.rs` with Tauri start/stop commands; updated Windows workflows now stage the NDI 6 Runtime DLL and notices | Review run `48499341592` predates runtime staging; it validated compilation/package only before bundling. The updated review workflow still needs to run, followed by a clean-machine and vMix check. |
 | Documentation | Updated in the feature guide and `desktop/README.md` | Review links and commands with the final branch state |
 
 ## Local checks
@@ -80,21 +85,25 @@ The code-level checks reported for this branch passed:
 - `git diff --check`: passed.
 
 The Windows Rust target could not be checked on the local macOS host because
-its Windows target standard library was not installed. The Windows review
-workflow passed after a native compile fix and uploaded an unsigned test
-installer. This confirms Windows compilation and packaging, not Google sign-in,
-admin access, NDI Runtime loading, or prompt behavior in a live Windows app.
+its Windows target standard library was not installed. Review run
+`48499341592` passed compilation and uploaded an unsigned test installer
+before the new Runtime staging step; it did not include the staged NDI
+resources. The updated Windows review workflow still needs to run to validate
+the new bundle. A successful build would not prove Google sign-in, admin access,
+runtime loading on a clean machine, or prompt behavior in a live Windows app.
 
 ## Open Windows and live checks
 
-Do not describe NDI or covered-window painting as validated until a Windows
-10/11 operator has completed these checks with vMix or another NDI receiver:
+Do not describe NDI feed behavior or covered-window painting as validated
+until the updated Windows review package has built and an operator has
+completed these checks with vMix on a clean Windows 10/11 machine that has
+neither NDI Runtime nor NDI Tools installed:
 
-1. Install NDI Runtime separately; open Text, Image, and Video prompts and start
-   a named feed for each.
-2. Confirm each feed is discovered and displays the correct prompt in the
+1. Install EC Lyrics only; do not install NDI Runtime or NDI Tools. Open Text,
+   Image, and Video prompts and start a named feed for each.
+2. Confirm all three feeds are discovered and display the correct prompt in the
    receiver, including Image content and Video background plus synchronized
-   lyrics.
+   lyrics, without a separate Runtime installation.
 3. Cover each prompt window with another window and verify that its content
    keeps updating. Separately verify minimize/restore behavior; the app displays
    an instruction not to minimize an active feed.

@@ -378,9 +378,8 @@ fn desktop_updater_enabled() -> bool {
 
 #[tauri::command]
 fn open_ndi_runtime_page() -> Result<(), String> {
-    tauri_plugin_opener::open_url("https://ndi.video/tools/", None::<&str>).map_err(|_| {
-        "Could not open the NDI Runtime page. Open it in your browser instead.".to_owned()
-    })
+    tauri_plugin_opener::open_url("https://ndi.video/", None::<&str>)
+        .map_err(|_| "Could not open the NDI page. Open it in your browser instead.".to_owned())
 }
 
 fn main() {

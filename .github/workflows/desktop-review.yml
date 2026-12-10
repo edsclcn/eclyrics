@@ -5,6 +5,7 @@ on:
     branches:
       - codex/desktop-app-migration
       - codex/broadcast-output-center
+      - codex/fix-broadcast-startup
     paths:
       - .github/workflows/desktop-review.yml
       - desktop/**
@@ -52,13 +53,17 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Stage official NDI 6 Runtime
+        shell: pwsh
+        run: ./desktop/scripts/prepare-ndi-runtime.ps1
+
       - name: Build unsigned Windows installer
         working-directory: desktop
         env:
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
           EC_LYRICS_SHARE_ENDPOINT: ${{ vars.EC_LYRICS_SHARE_ENDPOINT }}
-        run: npm run tauri -- build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: npm run tauri -- build --bundles nsis --config tauri.windows.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Upload review installer
         uses: actions/upload-artifact@v4
