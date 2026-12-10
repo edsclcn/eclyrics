@@ -114,12 +114,14 @@ Runtime installed on the development machine or `NDI_RUNTIME_DIR`,
 include or support NDI. The full NDI Tools suite is a separate optional
 download from the [official NDI Tools page](https://ndi.video/tools/).
 
-Windows review run `48499341592` compiled the native code and uploaded an
-unsigned installer before NDI Runtime bundling was added. It does not verify
-the current package contents or vMix discovery, covered-window updates, cursor
-exclusion, 1080p60 throughput, or CPU/memory use. The updated Windows
-workflows are configured to stage and bundle the Runtime, but still need to
-run and produce an artifact for clean-machine testing. The captured dimensions
+Windows review run `48531601326` built the updated installer artifact
+`ec-lyrics-windows-review-20` (16,678,895 bytes) with the NDI 6 Runtime staged
+for bundling. Draft release run `48533520516` refreshed
+`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes) for v0.1.4; the release
+remains unpublished. These builds confirm compilation and packaging, not NDI
+runtime loading on a clean machine, vMix discovery, covered-window updates,
+cursor exclusion, 1080p60 throughput, or CPU/memory use. No manual NDI/vMix
+check on a clean Windows machine has been completed. The captured dimensions
 are reported from the window; they are not forced to 1920×1080.
 
 Before calling NDI ready, install the review build on a clean Windows 10/11
@@ -164,12 +166,17 @@ the app to build but keeps the default prompt-sharing config; desktop links may
 not connect. The Windows review and release workflows inject this value from
 the GitHub Actions variable `EC_LYRICS_SHARE_ENDPOINT`.
 
-The current code-level checks passed 277/277 root tests, the Signaling Worker
-check, 10/10 desktop Rust tests, host `cargo check`, and `git diff --check`.
-Those checks do not replace a Windows installer run, a Brave two-device link
-check, or vMix validation. Windows compilation and installer packaging passed
-in review run `48499341592`. Native NDI runtime/vMix behavior and the Brave
-two-device link check remain pending.
+The current code-level checks passed root `npm test` 283/283 on Node 24,
+`node scripts/check-javascript.js` across 115 files, the Signaling Worker
+check, desktop `cargo check --locked`, desktop `cargo test --locked` 10/10,
+and `git diff --check`. Windows review run `48531601326` produced
+`ec-lyrics-windows-review-20` (16,678,895 bytes) with the NDI Runtime staged
+for bundling. Draft release run `48533520516` refreshed the v0.1.4
+`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); the release is still a
+draft. These builds do not replace a clean Windows/vMix check or a Brave
+two-device link check. NDI runtime/vMix behavior remains unverified, and the
+production Worker origin allowlist still needs deployment before desktop
+Broadcast links are confirmed live.
 
 ## Implementation references
 
