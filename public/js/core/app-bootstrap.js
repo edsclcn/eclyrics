@@ -1,9 +1,9 @@
 (async function bootstrapApp() {
     const fragmentDefinitions = [
         { file: 'sign-in.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261210-remove-login-download' },
-        { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261209-multi-share' },
-        { file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '20261209-multi-share' },
-        { file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '20261209-multi-share' },
+        { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261210-broadcast-ndi-resolution' },
+        { file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '20261210-broadcast-ndi-resolution' },
+        { file: 'video-lyrics.html', panelId: 'panel-video', cacheVersion: '20261210-broadcast-ndi-resolution' },
         { file: 'admin.html', panelId: 'panel-admin', overlayId: 'admin-delete-dialog' },
     ];
 
@@ -26,18 +26,18 @@
         'js/features/editor/index.js?v=20261207-text-prompt-share',
         'js/features/editor/workspace-tour.js?v=20261114-number-speed-presets',
         'js/features/editor/port.js',
-        'js/features/image-lyrics/index.js?v=20261209-multi-share',
+        'js/features/image-lyrics/index.js?v=20261210-broadcast-ndi-resolution',
         'js/features/video-lyrics/fonts.js?v=20261208-video-share-font-release',
         'js/features/video-lyrics/model.js?v=20261114-video-blank-adaptation',
         'js/features/video-lyrics/index.js?v=20261114-video-blank-adaptation',
         'js/features/video-lyrics/stage.js?v=20261210-desktop-video-library-fix',
-        'js/features/video-lyrics/output.js?v=20261210-desktop-video-output-fix',
+        'js/features/video-lyrics/output.js?v=20261210-broadcast-ndi-resolution',
         'js/features/video-lyrics/local-media.js?v=20261003-video-lyrics-grid-upload',
         'js/features/video-lyrics/backgrounds.js?v=20261208-tauri-remote-video-assets',
         'js/features/editor/textformatting.js?v=20261017-lyric-sync',
         'js/features/prompt-sharing/rtc-config.js?v=20261209-browser-share',
         'js/features/prompt-sharing/rtc-transport.js?v=20261209-browser-share',
-        'js/features/prompt-sharing/session.js?v=20261209-multi-share',
+        'js/features/prompt-sharing/session.js?v=20261210-broadcast-ndi-resolution',
     ];
 
     const moduleUrl = (file, cacheVersion) => {

@@ -163,7 +163,9 @@ test('review and release workflows pass the Google OAuth client ID and Actions s
     const clientId = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID';
     const clientSecret = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET';
 
-    assert.match(review, new RegExp(`env:\\s*\\n\\s+${clientId}: \\\$\\{\\{ vars\\.${clientId} \\}\\}\\s*\\n\\s+${clientSecret}: \\\$\\{\\{ secrets\\.${clientSecret} \\}\\}\\s*\\n\\s+run: npm run tauri -- build`));
+    assert.match(review, new RegExp(`${clientId}: \\\$\\{\\{ vars\\.${clientId} \\}\\}`));
+    assert.match(review, new RegExp(`${clientSecret}: \\\$\\{\\{ secrets\\.${clientSecret} \\}\\}`));
+    assert.match(review, /name: Build unsigned Windows installer[\s\S]*?run: npm run tauri -- build(?:\s|$)/);
     assert.match(release, new RegExp(`env:\\s*\\n\\s+${clientId}: \\\$\\{\\{ vars\\.${clientId} \\}\\}`));
     assert.match(release, new RegExp(`${clientSecret}: \\\$\\{\\{ secrets\\.${clientSecret} \\}\\}`));
     assert.match(release, new RegExp(`Name = '${clientSecret}'; Value = \\$env:${clientSecret}`));

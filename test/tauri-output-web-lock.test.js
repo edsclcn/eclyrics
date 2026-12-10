@@ -9,7 +9,7 @@ const bridgeSource = fs.readFileSync(path.join(repoRoot, 'public/js/core/tauri-b
 
 function loadBridge({ tauri = true, label = 'main', locks, webviewWindows = [], broadcastChannel = false } = {}) {
     const warnings = [];
-    const window = {};
+    const window = { navigator: { userAgent: 'Windows NT 10.0' } };
 
     class TestWebviewWindow {
         constructor(windowLabel, options) {

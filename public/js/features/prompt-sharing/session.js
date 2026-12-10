@@ -1,11 +1,6 @@
 (function () {
-    if (window.__TAURI_INTERNALS__) {
-        document.getElementById('share-text-prompt-btn')?.remove();
-        document.getElementById('share-text-prompt-dialog')?.remove();
-        return;
-    }
-
     const MAX_PROMPT_HTML_LENGTH = 100_000;
+    const tauriBridge = window.eclyricsTauriBridge;
     const pages = {
         text: 'share-prompter.html',
         image: 'share-image-prompter.html',
@@ -21,12 +16,21 @@
         revoke: document.getElementById('share-text-prompt-revoke'),
         link: document.getElementById('share-text-prompt-link'),
         status: document.getElementById('share-text-prompt-status'),
+        externalDisplay: document.getElementById('text-broadcast-display'),
+        monitorWrap: document.getElementById('text-broadcast-monitor-wrap'),
+        monitor: document.getElementById('text-broadcast-monitor'),
+        ndiCard: document.getElementById('text-broadcast-ndi-card'),
+        ndiName: document.getElementById('text-broadcast-ndi-name'),
+        ndiButton: document.getElementById('text-broadcast-ndi'),
+        ndiStatus: document.getElementById('text-broadcast-ndi-status'),
+        ndiRuntimeLink: document.getElementById('text-broadcast-ndi-runtime'),
     };
 
     let user = null;
     const rooms = new Map();
     let latestText = null;
     let publishTimer = 0;
+    let ndiActive = false;
 
     function boundedNumber(value, fallback, min, max) {
         const number = Number(value);
@@ -72,6 +76,110 @@
         elements.status.classList.toggle('is-error', isError);
     }
 
+    function setNdiStatus(message, isError = false) {
+        if (!elements.ndiStatus) return;
+        elements.ndiStatus.textContent = message;
+        elements.ndiStatus.classList.toggle('is-error', isError);
+    }
+
+    function liveNdiStatus(output) {
+        const { width, height } = output || {};
+        const resolution = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0
+            ? ` at ${width} × ${height}`
+            : '';
+        return `NDI feed is live${resolution}. Select it in vMix or another NDI receiver.`;
+    }
+
+    function updateNdiControls() {
+        if (!elements.ndiCard) return;
+        const desktop = Boolean(tauriBridge?.isTauri);
+        elements.ndiCard.hidden = !desktop;
+        elements.monitorWrap.hidden = !desktop;
+        if (!desktop) return;
+        const windowsSupported = Boolean(tauriBridge.isWindows);
+        elements.ndiButton.disabled = !windowsSupported;
+        if (!windowsSupported) setNdiStatus('NDI feed is available in the Windows app.');
+        else if (!ndiActive && !elements.ndiStatus.textContent) setNdiStatus('Ready to send this prompt to an NDI receiver.');
+    }
+
+    async function loadOutputMonitors() {
+        if (!tauriBridge?.isTauri || !elements.monitor) return;
+        const currentValue = elements.monitor.value;
+        try {
+            const monitors = await tauriBridge.listOutputMonitors();
+            elements.monitor.replaceChildren(...monitors.map((monitor, index) => {
+                const option = document.createElement('option');
+                option.value = String(index);
+                const name = monitor.name || `Display ${index + 1}`;
+                option.textContent = `${name} (${monitor.size.width} × ${monitor.size.height})`;
+                return option;
+            }));
+            if (monitors.length === 0) {
+                const option = document.createElement('option');
+                option.value = '';
+                option.textContent = 'No displays found';
+                elements.monitor.append(option);
+            } else if (monitors.some((_, index) => String(index) === currentValue)) {
+                elements.monitor.value = currentValue;
+            }
+        } catch {
+            elements.monitor.replaceChildren();
+            const option = document.createElement('option');
+            option.value = '';
+            option.textContent = 'Could not list displays';
+            elements.monitor.append(option);
+        }
+    }
+
+    async function openExternalDisplay() {
+        closeDialog();
+        document.getElementById('send-prompter-btn')?.click();
+        if (!tauriBridge?.isTauri) return;
+        if (!elements.monitor?.value) return;
+        const monitorIndex = Number(elements.monitor?.value);
+        if (!Number.isInteger(monitorIndex)) return;
+        try {
+            await new Promise(resolve => window.setTimeout(resolve, 180));
+            await tauriBridge.moveOutputToMonitor('text', monitorIndex);
+            await tauriBridge.focusControlWindow();
+        } catch (error) {
+            elements.dialog.hidden = false;
+            setStatus(error?.message || 'Could not move the prompt to that display.', true);
+        }
+    }
+
+    async function toggleNdiOutput() {
+        if (!tauriBridge?.isTauri || !tauriBridge.isWindows || !elements.ndiButton) return;
+        elements.ndiButton.disabled = true;
+        try {
+            if (ndiActive) {
+                await tauriBridge.stopNdiOutput('text');
+                ndiActive = false;
+                elements.ndiButton.textContent = 'Start NDI feed';
+                elements.ndiButton.setAttribute('aria-pressed', 'false');
+                setNdiStatus('NDI feed stopped.');
+                return;
+            }
+            const sendButton = document.getElementById('send-prompter-btn');
+            if (!sendButton || sendButton.disabled) throw new Error('Add lyrics to the active lineup before starting an NDI feed.');
+            sendButton.click();
+            await new Promise(resolve => window.setTimeout(resolve, 180));
+            if (!tauriBridge.isTextOutputOpen()) throw new Error('Open the Text prompt before starting an NDI feed.');
+            setNdiStatus('Starting NDI feed…');
+            const output = await tauriBridge.startNdiOutput('text', elements.ndiName?.value.trim() || 'EC Lyrics - Text');
+            ndiActive = true;
+            elements.ndiButton.textContent = 'Stop NDI feed';
+            elements.ndiButton.setAttribute('aria-pressed', 'true');
+            setNdiStatus(liveNdiStatus(output));
+            await tauriBridge.focusControlWindow();
+        } catch (error) {
+            setNdiStatus(error?.message || 'Could not start the NDI feed.', true);
+        } finally {
+            elements.ndiButton.disabled = false;
+            updateNdiControls();
+        }
+    }
+
     function updateControls() {
         if (!elements.open || !elements.dialog) return;
         const textRoom = rooms.get('text');
@@ -83,6 +191,7 @@
         elements.revoke.hidden = !activeText;
         elements.link.hidden = !activeText;
         elements.link.value = activeText ? createShareUrl(pages.text) : '';
+        updateNdiControls();
     }
 
     function notify(kind, message) {
@@ -107,28 +216,28 @@
     }
 
     async function ensureShare(kind) {
-        if (!Object.hasOwn(pages, kind)) throw new Error('Choose a prompt to share.');
+        if (!Object.hasOwn(pages, kind)) throw new Error('Choose a prompt to broadcast.');
         const owner = user;
-        if (typeof owner?.getIdToken !== 'function') throw new Error('Sign in with Google before sharing a prompt.');
+        if (typeof owner?.getIdToken !== 'function') throw new Error('Sign in with Google before creating a Broadcast link.');
         if (rooms.has(kind)) throw new Error('A link for this prompt is already active. Revoke it before creating another one.');
         const endpoint = window.eclyricsPromptShareEndpoint;
         const transport = window.eclyricsPromptRTC;
-        if (!endpoint || !transport) throw new Error('Prompt sharing is temporarily unavailable.');
+        if (!endpoint || !transport) throw new Error('Broadcast links are temporarily unavailable.');
 
         const session = { kind, host: null, latest: null, ready: false };
         rooms.set(kind, session);
         notify(kind);
         try {
             const idToken = await owner.getIdToken();
-            if (rooms.get(kind) !== session || user?.uid !== owner.uid) throw new Error('Sharing was canceled.');
+            if (rooms.get(kind) !== session || user?.uid !== owner.uid) throw new Error('Broadcast was canceled.');
             const host = await transport.createHost({
                 endpoint,
                 idToken,
-                onEnded: () => closeRoom(session, 'Sharing ended. Create a new link to share again.'),
+                onEnded: () => closeRoom(session, 'Broadcast ended. Create a new link to start again.'),
             });
             if (rooms.get(kind) !== session || user?.uid !== owner.uid) {
                 host.close();
-                throw new Error('Sharing was canceled.');
+                throw new Error('Broadcast was canceled.');
             }
             session.host = host;
             notify(kind);
@@ -162,7 +271,7 @@
                 publishTimer = 0;
                 if (rooms.get('text') !== session || !stateChanged(session.latest, latestText)) return;
                 try { publishState(latestText); }
-                catch { closeRoom(session, 'Sharing ended. Create a new link to share again.'); }
+                catch { closeRoom(session, 'Broadcast ended. Create a new link to start again.'); }
             }, 100);
         }
         if (firstText) updateControls();
@@ -171,14 +280,14 @@
     async function createTextShare() {
         if (!latestText || rooms.has('text')) return;
         let token;
-        setStatus('Creating link…');
+        setStatus('Creating Broadcast link…');
         try {
             token = await ensureShare('text');
             publishState(latestText);
-            setStatus('Link ready. Keep this tab open while people are viewing.');
+            setStatus('Broadcast link ready. Keep EC Lyrics open while people are viewing.');
         } catch (error) {
             if (token) revoke(token);
-            setStatus(error?.message || 'Could not create the link. Try again.', true);
+            setStatus(error?.message || 'Could not create the Broadcast link. Try again.', true);
         }
     }
 
@@ -187,7 +296,7 @@
         if (!session?.host || !['image', 'video'].includes(session.kind)) throw new Error('The prompt link has ended.');
         const maximum = role === 'font' ? 10 * 1024 * 1024 : 64 * 1024 * 1024;
         if (!['media', 'font'].includes(role) || !(blob instanceof Blob) || !blob.size || blob.size > maximum) {
-            throw new Error('This file exceeds the sharing limit or is invalid.');
+            throw new Error('This file exceeds the Broadcast limit or is invalid.');
         }
         const result = await session.host.storeAsset(blob, role, mimeType);
         if (rooms.get(kind) !== session) throw new Error('The prompt link has ended.');
@@ -198,7 +307,8 @@
         const kind = Object.keys(pages).find(key => pages[key] === viewerPage);
         const session = rooms.get(kind);
         if (!session?.ready) throw new Error('Create a link for this prompt first.');
-        const url = new URL('/' + viewerPage, window.location.origin);
+        const baseOrigin = tauriBridge?.isTauri ? 'https://eclyrics.web.app' : window.location.origin;
+        const url = new URL('/' + viewerPage, baseOrigin);
         url.hash = new URLSearchParams({ room: session.host.room, key: session.host.viewerKey }).toString();
         return url.href;
     }
@@ -220,7 +330,7 @@
             ? [...rooms.values()].find(current => current.host?.room === expectedToken)
             : rooms.get(kind);
         if (!session) return;
-        closeRoom(session, 'Share link revoked.');
+        closeRoom(session, 'Broadcast link revoked.');
     }
 
     function onAuth(nextUser) {
@@ -245,12 +355,14 @@
     if (!elements.open || !elements.dialog) return;
     elements.open.addEventListener('click', () => {
         elements.dialog.hidden = false;
+        void loadOutputMonitors();
+        updateNdiControls();
         updateControls();
         const textRoom = rooms.get('text');
         if (textRoom) {
-            setStatus(textRoom.ready ? 'Keep this tab open while people are viewing.' : 'Creating link…');
+            setStatus(textRoom.ready ? 'Keep EC Lyrics open while people are viewing.' : 'Creating Broadcast link…');
         } else {
-            setStatus(latestText ? '' : 'Open the Text prompter with lyrics before creating a link.');
+            setStatus(latestText ? '' : 'Open the Text prompter with lyrics before creating a Broadcast link.');
         }
     });
     elements.close?.addEventListener('click', closeDialog);
@@ -262,7 +374,7 @@
     elements.copy?.addEventListener('click', async () => {
         try {
             await navigator.clipboard.writeText(elements.link.value);
-            setStatus('Link copied.');
+            setStatus('Broadcast link copied.');
         } catch {
             elements.link.focus();
             elements.link.select();
@@ -270,5 +382,15 @@
         }
     });
     elements.revoke?.addEventListener('click', () => revoke());
+    elements.externalDisplay?.addEventListener('click', () => void openExternalDisplay());
+    elements.ndiButton?.addEventListener('click', () => void toggleNdiOutput());
+    elements.ndiRuntimeLink?.addEventListener('click', (event) => {
+        if (!tauriBridge?.isTauri) return;
+        event.preventDefault();
+        void tauriBridge.openNdiRuntimePage().catch(() => {
+            setNdiStatus('Could not open the NDI tools page. Visit ndi.video/tools in your browser.', true);
+        });
+    });
     updateControls();
+    updateNdiControls();
 })();

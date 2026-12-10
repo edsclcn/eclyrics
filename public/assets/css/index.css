@@ -2178,6 +2178,109 @@ a:hover {
     padding-inline: 0.8rem;
 }
 
+.broadcast-output-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    align-items: stretch;
+    gap: 0.65rem;
+}
+
+.broadcast-output-card {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.7rem;
+    padding: 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--background-subtle) 62%, var(--card));
+}
+
+.broadcast-output-card[hidden],
+.broadcast-monitor-control[hidden] {
+    display: none !important;
+}
+
+.broadcast-output-card__heading {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--foreground);
+}
+
+.broadcast-output-card__heading > i {
+    color: var(--blue-mid);
+    font-size: 0.9rem;
+}
+
+.broadcast-output-card__heading h4 {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+}
+
+.broadcast-output-card > p {
+    margin: 0;
+    color: var(--foreground-muted);
+    font-size: 0.78rem;
+    line-height: 1.45;
+}
+
+.broadcast-output-card .lineup-dialog__actions {
+    margin-top: auto;
+}
+
+.broadcast-monitor-control,
+.broadcast-source-control {
+    display: grid;
+    gap: 0.35rem;
+    color: var(--foreground-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.broadcast-monitor-select,
+.broadcast-source-control input {
+    min-width: 0;
+    width: 100%;
+    min-height: 2.35rem;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-weight: 500;
+}
+
+.broadcast-output-status {
+    min-height: 1.1rem;
+    margin: 0;
+    color: var(--foreground-muted);
+    font-size: 0.7rem;
+    line-height: 1.4;
+}
+
+.broadcast-output-status.is-error {
+    color: var(--danger, #e11d48);
+}
+
+.broadcast-ndi-attribution {
+    margin-top: auto !important;
+    font-size: 0.62rem !important;
+}
+
+.broadcast-ndi-attribution a {
+    color: var(--foreground-muted);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.image-lyrics-broadcast {
+    flex: 0 0 auto;
+}
+
 #share-text-prompt-dialog [hidden],
 #image-prompt-share-dialog [hidden],
 #video-prompt-share-dialog [hidden] {

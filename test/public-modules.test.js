@@ -49,7 +49,7 @@ test('song model omits original versions and formats named versions in uppercase
     assert.equal(model.formatSongVersionDisplay('K&T, Original'), 'K&T, ORIGINAL');
 });
 
-test('Text, Image, and Video share dialogs use the same plain-language cross-platform flow', () => {
+test('Text, Image, and Video use the same Broadcast choices with NDI hidden outside desktop', () => {
     const dialogs = [
         {
             kind: 'Text',
@@ -77,15 +77,25 @@ test('Text, Image, and Video share dialogs use the same plain-language cross-pla
         assert.ok(dialog, `${kind} share dialog is present`);
 
         const visibleText = dialog.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-        assert.match(visibleText, new RegExp(`Share the current ${kind} prompt with up to two people`, 'i'));
-        assert.match(visibleText, /They can open the link in a browser without signing in/i);
-        assert.match(visibleText, /Both devices need internet access/i);
-        assert.match(visibleText, /Some networks may block sharing/i);
-        assert.match(visibleText, /Keep this tab open/i);
-        assert.doesNotMatch(visibleText, /download|helper|credential/i);
+        assert.match(visibleText, new RegExp(`Broadcast ${kind} Lyrics`, 'i'));
+        assert.match(visibleText, /External display/i);
+        assert.match(visibleText, /Broadcast link/i);
+        assert.match(visibleText, /Let up to two people follow this prompt in a browser/i);
+        assert.match(visibleText, /Revoke a link here to end access/i);
+        assert.doesNotMatch(visibleText, /download|helper|credential|private address|one-time/i);
+        assert.match(dialog, /id="[a-z-]+-broadcast-ndi-card"[^>]*hidden/,
+            `${kind} NDI card starts hidden until the desktop UI enables it`);
         for (const suffix of ['create', 'copy', 'revoke', 'link', 'status']) {
             assert.ok(dialog.includes(`id="${idPrefix}-${suffix}"`), `${kind} retains ${idPrefix}-${suffix}`);
         }
+    }
+
+    const textController = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/session.js'), 'utf8');
+    const imageController = fs.readFileSync(path.join(repoRoot, 'public/js/features/image-lyrics/index.js'), 'utf8');
+    const videoController = fs.readFileSync(path.join(repoRoot, 'public/js/features/video-lyrics/output.js'), 'utf8');
+    for (const controller of [textController, imageController, videoController]) {
+        assert.match(controller, /ndiCard\.hidden\s*=\s*!desktop/,
+            'browser Broadcast dialogs keep NDI hidden; desktop shows it');
     }
 });
 

@@ -46,12 +46,13 @@ function makeElement() {
     };
 }
 
-function makeControllerHarness(createHost) {
+function makeControllerHarness(createHost, { tauri = false, openNdiRuntimePage = async () => {} } = {}) {
     const elements = new Map();
     const documentListeners = new Map();
     const windowListeners = new Map();
     const window = {
         location: { origin: 'https://app.example' },
+        eclyricsTauriBridge: { isTauri: tauri, listOutputMonitors: async () => [], openNdiRuntimePage },
         eclyricsPromptShareEndpoint: 'https://signaling.example',
         eclyricsPromptRTC: { createHost },
         setTimeout, clearTimeout,
@@ -62,6 +63,7 @@ function makeControllerHarness(createHost) {
             if (!elements.has(id)) elements.set(id, makeElement());
             return elements.get(id);
         },
+        createElement() { return {value:'',textContent:''}; },
         addEventListener(name, listener) { documentListeners.set(name, listener); },
         dispatchEvent() {},
     };
@@ -542,7 +544,54 @@ test('Text creates an RTC link only after Create link and closes it on sign-out'
     harness.documentListeners.get('eclyrics-auth-changed')({detail: {user: null}});
     assert.equal(closed, true);
 });
-test('Windows review workflow keeps its internal helper artifact while desktop releases publish only the installer', () => {
+test('desktop Text Broadcast links use the deployed viewer while browser links keep their origin', async () => {
+    const createHost = async () => ({
+        room: 'a'.repeat(64),
+        viewerKey: 'b'.repeat(64),
+        publish() {},
+        close() {},
+    });
+    const createTextLink = async tauri => {
+        const harness = makeControllerHarness(createHost, {tauri});
+        harness.publish({currentIndex:0,top:0,fs:102,cw:1444,ls:'normal',lh:'1.2em',speed:0.5,playing:false,theme:'lyrics'}, '<p>Opening lyric</p>');
+        signInAndOpenShare(harness);
+        harness.elements.get('share-text-prompt-create').click();
+        await flushAsync();
+        return new URL(harness.elements.get('share-text-prompt-link').value);
+    };
+
+    const browserLink = await createTextLink(false);
+    const desktopLink = await createTextLink(true);
+    assert.equal(browserLink.origin, 'https://app.example');
+    assert.equal(browserLink.pathname, '/share-prompter.html');
+    assert.equal(desktopLink.origin, 'https://eclyrics.web.app');
+    assert.equal(desktopLink.pathname, '/share-prompter.html');
+});
+
+test('NDI Runtime link opens normally in a browser and uses the Tauri system-browser command in desktop', async () => {
+    let browserOpens = 0;
+    const browser = makeControllerHarness(async () => ({}), {
+        openNdiRuntimePage: async () => { browserOpens += 1; },
+    });
+    const browserEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    browser.elements.get('text-broadcast-ndi-runtime').listeners.get('click')(browserEvent);
+    await flushAsync();
+    assert.equal(browserEvent.defaultPrevented, false, 'browser keeps the normal anchor navigation');
+    assert.equal(browserOpens, 0, 'browser does not call a native command');
+
+    let desktopOpens = 0;
+    const desktop = makeControllerHarness(async () => ({}), {
+        tauri: true,
+        openNdiRuntimePage: async () => { desktopOpens += 1; },
+    });
+    const desktopEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    desktop.elements.get('text-broadcast-ndi-runtime').listeners.get('click')(desktopEvent);
+    await flushAsync();
+    assert.equal(desktopEvent.defaultPrevented, true, 'Tauri intercepts the link');
+    assert.equal(desktopOpens, 1, 'Tauri asks the native bridge to open the system browser');
+});
+
+test('Windows review workflow builds the app without requiring a separate sharing helper', () => {
     const reviewWorkflow = read('.github/workflows/desktop-review.yml');
     const releaseWorkflow = read('.github/workflows/desktop-release.yml');
     const cargoManifest = read('desktop/lan-host/Cargo.toml');
@@ -551,14 +600,15 @@ test('Windows review workflow keeps its internal helper artifact while desktop r
     assert.ok(fs.existsSync(path.join(repoRoot, 'desktop/lan-host/Cargo.lock')),
         'locked helper builds have a committed lockfile');
     assert.match(cargoManifest, /if-addrs = "0\.15"/,
-        'the helper uses the interface-detection dependency needed for subnet selection');
+        'legacy helper source remains available without being part of this feature');
     assert.match(reviewWorkflow, /runs-on: windows-latest/);
-    assert.match(reviewWorkflow,
+    assert.doesNotMatch(reviewWorkflow,
         /cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop\/lan-host\/Cargo\.toml/);
-    assert.ok(reviewWorkflow.includes(`name: Upload LAN sharing helper artifact`));
-    assert.ok(reviewWorkflow.includes(`path: ${helperArtifact}`));
-    assert.match(reviewWorkflow, /if-no-files-found: error/);
-    assert.match(reviewWorkflow, /name: ec-lyrics-windows-lan-helper-\$\{\{ github\.run_number \}\}/);
+    assert.doesNotMatch(reviewWorkflow, /Upload LAN sharing helper artifact/);
+    assert.equal(reviewWorkflow.includes(helperArtifact), false);
+    assert.doesNotMatch(reviewWorkflow, /ec-lyrics-windows-lan-helper-/);
+    assert.match(reviewWorkflow, /EC_LYRICS_SHARE_ENDPOINT/,
+        'the app review build configures the existing prompt-sharing service');
 
     assert.match(releaseWorkflow, /releaseDraft: true/);
     assert.doesNotMatch(releaseWorkflow,

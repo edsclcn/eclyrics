@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ndi_capture;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -374,13 +376,27 @@ fn desktop_updater_enabled() -> bool {
     updater_public_key().is_some()
 }
 
+#[tauri::command]
+fn open_ndi_runtime_page() -> Result<(), String> {
+    tauri_plugin_opener::open_url("https://ndi.video/tools/", None::<&str>).map_err(|_| {
+        "Could not open the NDI Runtime page. Open it in your browser instead.".to_owned()
+    })
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            app.manage(ndi_capture::NdiManager::default());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             google_desktop_sign_in,
-            desktop_updater_enabled
+            desktop_updater_enabled,
+            open_ndi_runtime_page,
+            ndi_capture::ndi_start_output,
+            ndi_capture::ndi_stop_output
         ]);
 
     let app = if let Some(pubkey) = updater_public_key() {

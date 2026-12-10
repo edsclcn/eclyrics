@@ -36,14 +36,14 @@ test('Text Lyrics is the only Sync control and stays the primary workspace', () 
 test('the Text to Video sync and preview refinement cache tokens match their entry points', () => {
     const textFormattingToken = '20261017-lyric-sync';
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
-    const textPreviewCssToken = '20261209-multi-share';
+    const textPreviewCssToken = '20261210-broadcast-outputs';
     const textPromptShareToken = '20261207-text-prompt-share';
     const viewerToken = '20261209-browser-sharing';
     const lanPromptShareToken = '20261208-lna-connection-watchdog';
-    const promptSessionToken = '20261209-multi-share';
-    const videoOutputShareToken = '20261210-desktop-video-output-fix';
-    const videoShareToken = '20261209-multi-share';
-    const desktopCacheToken = '20261210-desktop-video-library-fix';
+    const promptSessionToken = '20261210-broadcast-ndi-resolution';
+    const videoOutputShareToken = '20261210-broadcast-ndi-resolution';
+    const videoShareToken = '20261210-broadcast-ndi-resolution';
+    const desktopCacheToken = '20261210-broadcast-outputs';
     const desktopLibraryToken = '20261210-desktop-auth-gate';
     const videoBackgroundToken = '20261208-tauri-remote-video-assets';
     const videoPositionToken = '20261210-desktop-video-library-fix';
@@ -57,6 +57,7 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const videoSharePrompter = read('public/share-video-prompter.html');
 
     assert.match(shell, new RegExp(`assets/css/index\\.css\\?v=${textPreviewCssToken}`));
+    assert.match(shell, /js\/core\/tauri-bridge\.js\?v=20261210-ndi-runtime-link/);
     assert.match(shell, new RegExp(`assets/css/video-lyrics\\.css\\?v=${videoBlankAdaptationToken}`));
     assert.match(shell, new RegExp(`assets/css/video-prompter\\.css\\?v=${compactVideoRowToken}`));
     assert.match(shell, new RegExp(`js/core/app-bootstrap\\.js\\?v=${desktopCacheToken}`));
