@@ -46,7 +46,7 @@ impl OutputKind {
 #[derive(Default)]
 pub struct NdiManager {
     #[cfg(windows)]
-    windows: windows_backend::WindowsNdiManager,
+    windows: std::sync::Mutex<windows_backend::WindowsNdiManager>,
 }
 
 #[tauri::command]
@@ -524,7 +524,7 @@ mod windows_backend {
                 .filter(|height| *height > 0)
                 .ok_or_else(|| "Windows returned an invalid prompt image for NDI.".to_owned())?;
             let row_pitch = mapped.row_pitch();
-            let mut pixels = mapped.pixels_without_title_bar_mut(self.title_bar_height)?;
+            let pixels = mapped.pixels_without_title_bar_mut(self.title_bar_height)?;
             self.sender
                 .send_frame(frame.width(), prompt_height, row_pitch, pixels)?;
             if let Some(first_frame) = self.first_frame.take() {
