@@ -63,8 +63,8 @@ masks it in workflow logs, but does not hide it from someone who has the
 installed app. Never commit the secret or paste it into chat, an issue, or a
 log.
 
-The published v0.1.2 build predates the client-secret fix. The v0.1.3 candidate
-shows a safe Google error code in parentheses when it can read a
+The published v0.1.2 build predates the client-secret fix. The published
+v0.1.3 release shows a safe Google error code in parentheses when it can read a
 token-exchange error. For generic token-exchange failures, it may also show
 Google's sanitized `error_description`, filtered and limited to 180 characters.
 Unreadable responses can still show a generic message. These details help
@@ -219,7 +219,7 @@ when a release is published. The desktop download path does not require a
 Signaling Worker deploy; browser prompt sharing continues to use that separate
 Worker. Updater signing is configured, but successful update installation has
 not been validated on Windows. The published v0.1.2 diagnostic details and the
-v0.1.3 build itself do not establish successful Google sign-in; desktop
+v0.1.3 release itself do not establish successful Google sign-in; desktop
 sign-in and admin permissions still need a Windows runtime check against the
 live Firebase project.
 
