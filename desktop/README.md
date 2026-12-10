@@ -89,9 +89,9 @@ first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
 
 The release tag must match the desktop version in `desktop/tauri.conf.json`.
-The v0.1.3 Windows release is published. The next planned desktop release is
-v0.1.4 and uses tag `v0.1.4`; it is not published yet. Keep Tauri, Cargo, and
-npm version files in sync. Before
+The v0.1.3 Windows release is published. The v0.1.4 Windows draft was built
+with a signed Tauri updater artifact and remains unpublished. Keep Tauri,
+Cargo, and npm version files in sync. Before
 attaching release assets, the Windows workflow regenerates icons from
 `public/assets/images/logo.png` and checks that the built app executable
 contains that icon.
@@ -181,7 +181,7 @@ status is:
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
-| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for v0.1.3 and reused for planned v0.1.4; embedded and extractable from the app |
+| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for v0.1.3 and reused for the v0.1.4 draft; embedded and extractable from the app |
 | `EC_LYRICS_SHARE_ENDPOINT` | Variable | Required for desktop Broadcast links; set to the deployed Cloudflare Worker HTTPS origin |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Must exactly match `plugins.updater.pubkey` in `desktop/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Private signing key; local builds may load it from the protected key file |
@@ -217,15 +217,19 @@ To prepare a Windows draft release:
    not expose the GitHub release URL. Apple silicon Mac remains marked as
    coming soon.
 
-The v0.1.4 release is planned and has not been published. Its desktop release
-workflow does not deploy Firebase Hosting or Firestore
-rules. The Hosting workflow deploys Firestore rules only for `push` events, not
-when a release is published. Desktop and browser Broadcast links need the
-Signaling Worker deployed with the current allowed origins; the release
-workflow injects its URL from `EC_LYRICS_SHARE_ENDPOINT`. No helper app is
-required. Updater signing is configured, but successful update installation has
-not been validated on Windows. Desktop sign-in and admin permissions still
-need a Windows runtime check against the live Firebase project.
+The v0.1.4 draft build completed in run `48533520516` and refreshed
+`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); its Tauri updater artifact is
+signed. The release remains a draft;
+it has not been published. Its desktop workflow does not deploy Firebase
+Hosting, Firestore rules, or the Signaling Worker. The Hosting workflow deploys
+Firestore rules only for `push` events, not when a release is published.
+Desktop and browser Broadcast links need the Signaling Worker deployed with
+the current allowed origins; the production Worker allowlist deployment is
+still pending. The release build injects its URL from
+`EC_LYRICS_SHARE_ENDPOINT`. No helper app is required. Updater signing is
+configured, but successful update installation has not been validated on
+Windows. Desktop sign-in and admin permissions still need a Windows runtime
+check against the live Firebase project.
 
 ## Implemented desktop integrations
 
@@ -374,31 +378,30 @@ video bytes at the same URL.
 
 ## Validation status
 
-The code-level checks for this Broadcast implementation passed: `npm test`
-passed 277/277, the Signaling Worker `npm run check` passed, desktop
-`cargo check --locked` passed, desktop `cargo test --locked` passed 10/10, and
-`git diff --check` was clean. These checks validate JavaScript routing,
-configuration, worker-origin handling, native command wiring, and host Rust
-tests; they do not prove output quality in a running Windows app.
+The code-level checks for this Broadcast implementation passed: root `npm test`
+passed 283/283 on Node 24, `node scripts/check-javascript.js` checked 115 files,
+the Signaling Worker `npm run check` passed, desktop `cargo check --locked`
+passed, desktop `cargo test --locked` passed 10/10, and `git diff --check` was
+clean. These checks cover code and packaging configuration; they do not prove
+NDI output behavior in a running Windows app.
 
-The Windows review workflow builds the unsigned NSIS installer and is the
-required cross-target compile/package check. Windows review run `48499341592`
-compiled the native code and uploaded artifact `ec-lyrics-windows-review-18`
-(14,537,561 bytes) before NDI Runtime bundling was added. That artifact is not
-evidence of the bundled Runtime or the current installer size. The updated
-Windows review and release workflows are configured to stage the NDI 6 Runtime
-before packaging. The updated review workflow still needs a run to produce a
-bundled installer, followed by a clean-machine install test. No clean-machine
-NDI test, Windows/vMix manual run, or resource measurement is recorded. The
-browser links also need a Brave two-device check against the configured Worker
-before they are considered manually verified for this branch.
+Windows review run `48531601326` built the updated installer artifact
+`ec-lyrics-windows-review-20` (16,678,895 bytes), with the NDI 6 Runtime staged
+for bundling. Draft release build run `48533520516` refreshed
+`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); the draft remains
+unpublished. These builds confirm Windows compilation and packaging, not a
+clean-machine NDI Runtime load, vMix discovery, cursor exclusion, covered-window
+updates, or 1080p60 CPU/memory behavior. No manual NDI/vMix test on a clean
+Windows machine is recorded. The browser links also need a Brave two-device
+check against the configured Worker before they are considered manually
+verified for this branch.
 
-Before calling NDI ready, test the review installer on a clean Windows 10/11
-machine or VM that has neither NDI Runtime nor NDI Tools installed. Install EC
-Lyrics only, then open Text, Image, and Video prompts, start a feed for each,
-and confirm all three named sources appear and update in vMix. This checks the
-bundled runtime and output path. NDI feed behavior remains unverified until
-that clean-machine test passes.
+Before calling NDI ready, test a newly built installer on a clean Windows
+10/11 machine or VM that has neither NDI Runtime nor NDI Tools installed.
+Install EC Lyrics only, then open Text, Image, and Video prompts, start a feed
+for each, and confirm all three named sources appear and update in vMix. This
+checks the bundled runtime and output path. NDI feed behavior remains
+unverified until that clean-machine test passes.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS

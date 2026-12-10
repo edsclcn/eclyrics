@@ -71,33 +71,37 @@ an HTTPS origin with no path, query, or credentials.
 | Shared Broadcast entry and browser outputs | Implemented for Text, Image, Video | Browser dialog parity passed in Brave. Text link create/copy, anonymous view, live update, and revoke passed in a separate tab using unsaved temporary text. Image/Video sharing and true second-device checks remain pending. |
 | Desktop External display and Broadcast link | Implemented using current output windows and Worker flow | Code tests pass; Windows app link lifecycle check remains pending |
 | Desktop endpoint staging and Worker origins | Implemented in the build script, desktop workflows, and `wrangler.toml` | Source tests pass; production Worker allowlist deployment remains pending, so desktop links are not confirmed live |
-| Native Windows NDI feed | Implemented in `desktop/src/ndi_capture.rs` with Tauri start/stop commands; updated Windows workflows now stage the NDI 6 Runtime DLL and notices | Review run `48499341592` predates runtime staging; it validated compilation/package only before bundling. The updated review workflow still needs to run, followed by a clean-machine and vMix check. |
+| Native Windows NDI feed | Implemented in `desktop/src/ndi_capture.rs` with Tauri start/stop commands; Windows workflows stage the NDI 6 Runtime DLL and notices | Review run `48531601326` built `ec-lyrics-windows-review-20` (16,678,895 bytes) with the Runtime staged for bundling. Draft release run `48533520516` refreshed the v0.1.4 installer. NDI/vMix behavior still needs a manual check on a clean Windows machine. |
 | Documentation | Updated in the feature guide and `desktop/README.md` | Review links and commands with the final branch state |
 
 ## Local checks
 
 The code-level checks reported for this branch passed:
 
-- `npm test`: 277/277.
+- Root `npm test`: 283/283 on Node 24.
+- `node scripts/check-javascript.js`: 115 files checked.
 - In `signaling-worker/`, `npm run check`: passed.
 - In `desktop/`, `cargo check --locked`: passed on macOS host.
 - In `desktop/`, `cargo test --locked`: 10/10.
 - `git diff --check`: passed.
 
-The Windows Rust target could not be checked on the local macOS host because
-its Windows target standard library was not installed. Review run
-`48499341592` passed compilation and uploaded an unsigned test installer
-before the new Runtime staging step; it did not include the staged NDI
-resources. The updated Windows review workflow still needs to run to validate
-the new bundle. A successful build would not prove Google sign-in, admin access,
-runtime loading on a clean machine, or prompt behavior in a live Windows app.
+Windows review run `48531601326` passed native Windows compilation and
+packaging and uploaded `ec-lyrics-windows-review-20` (16,678,895 bytes) with
+the NDI 6 Runtime staged for bundling. Draft release run `48533520516`
+refreshed the v0.1.4 `EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); the
+release remains a draft and is unpublished. These builds do not verify NDI
+runtime loading or vMix behavior on a clean machine. NDI and vMix have not
+been manually tested on a clean Windows machine. Production deployment of the
+Worker origin allowlist is also pending, so desktop Broadcast links are not
+confirmed live. A successful build does not prove Google sign-in, admin
+access, or prompt behavior in a live Windows app.
 
 ## Open Windows and live checks
 
-Do not describe NDI feed behavior or covered-window painting as validated
-until the updated Windows review package has built and an operator has
-completed these checks with vMix on a clean Windows 10/11 machine that has
-neither NDI Runtime nor NDI Tools installed:
+The Windows review package has built, but do not describe NDI feed behavior or
+covered-window painting as validated until an operator completes these checks
+with vMix on a clean Windows 10/11 machine that has neither NDI Runtime nor
+NDI Tools installed:
 
 1. Install EC Lyrics only; do not install NDI Runtime or NDI Tools. Open Text,
    Image, and Video prompts and start a named feed for each.
