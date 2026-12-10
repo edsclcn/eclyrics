@@ -606,7 +606,7 @@ mod windows_backend {
             let settings = Settings::new(
                 capture_window,
                 CursorCaptureSettings::WithoutCursor,
-                DrawBorderSettings::WithoutBorder,
+                DrawBorderSettings::Default,
                 SecondaryWindowSettings::Exclude,
                 MinimumUpdateIntervalSettings::Default,
                 DirtyRegionSettings::Default,
