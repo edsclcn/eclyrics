@@ -37,6 +37,10 @@ async fn google_desktop_sign_in(
         .map(str::trim)
         .filter(|client_id| !client_id.is_empty())
         .ok_or_else(|| "GOOGLE_DESKTOP_CLIENT_ID_MISSING".to_owned())?;
+    let client_secret = option_env!("EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|client_secret| !client_secret.is_empty())
+        .ok_or_else(|| "GOOGLE_DESKTOP_CLIENT_SECRET_MISSING".to_owned())?;
 
     let listener =
         TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "AUTH_CALLBACK_FAILED".to_owned())?;
@@ -97,6 +101,7 @@ async fn google_desktop_sign_in(
         .post(GOOGLE_TOKEN_URL)
         .form(&[
             ("client_id", client_id),
+            ("client_secret", client_secret),
             ("code", callback.code.as_str()),
             ("code_verifier", pkce_verifier.secret()),
             ("grant_type", "authorization_code"),

@@ -81,19 +81,21 @@ function makeHarness({ invokeError, credentialError, browserError, tauri = true 
     return { calls, elements };
 }
 
-test('desktop Google client configuration error explains the missing OAuth setup', async () => {
-    const error = Object.assign(new Error('desktop client id is missing'), {
-        code: 'GOOGLE_DESKTOP_CLIENT_ID_MISSING',
-    });
-    const harness = makeHarness({ invokeError: error });
+test('desktop Google client configuration errors explain the missing OAuth setup safely', async () => {
+    for (const code of ['GOOGLE_DESKTOP_CLIENT_ID_MISSING', 'GOOGLE_DESKTOP_CLIENT_SECRET_MISSING']) {
+        const error = Object.assign(new Error(code), { code });
+        const harness = makeHarness({ invokeError: error });
 
-    await harness.elements.get('auth-sign-in-google').click();
+        await harness.elements.get('auth-sign-in-google').click();
 
-    assert.deepEqual(harness.calls, ['google_desktop_sign_in']);
-    assert.equal(
-        harness.elements.get('auth-error').textContent,
-        'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
-    );
+        assert.deepEqual(harness.calls, ['google_desktop_sign_in']);
+        assert.equal(
+            harness.elements.get('auth-error').textContent,
+            'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
+            code,
+        );
+        assert.doesNotMatch(harness.elements.get('auth-error').textContent, /secret|client_secret/i);
+    }
 });
 
 test('existing desktop timeout and cancellation errors keep their messages', async () => {

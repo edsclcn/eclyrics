@@ -156,16 +156,26 @@ test('release updater public key is a nonempty base64 value and is checked again
         'release preflight rejects a GitHub variable that differs from the packaged updater key');
 });
 
-test('review and release workflows pass the GitHub OAuth variable into the desktop build', () => {
+test('review and release workflows pass the Google OAuth client ID and Actions secret into desktop builds', () => {
     const review = readRepoFile('.github/workflows/desktop-review.yml');
     const release = readRepoFile('.github/workflows/desktop-release.yml');
     const desktopEntry = readRepoFile('desktop/src/main.rs');
-    const setting = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID';
+    const clientId = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID';
+    const clientSecret = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET';
 
-    assert.match(review, new RegExp(`env:\\s*\\n\\s+${setting}: \\\$\\{\\{ vars\\.${setting} \\}\\}\\s*\\n\\s+run: npm run tauri -- build`));
-    assert.match(release, new RegExp(`env:\\s*\\n\\s+${setting}: \\\$\\{\\{ vars\\.${setting} \\}\\}`));
-    assert.match(release, new RegExp(`Name = '${setting}'; Value = \\$env:${setting}`));
-    assert.match(desktopEntry, new RegExp(`option_env!\\("${setting}"\\)`));
+    assert.match(review, new RegExp(`env:\\s*\\n\\s+${clientId}: \\\$\\{\\{ vars\\.${clientId} \\}\\}\\s*\\n\\s+${clientSecret}: \\\$\\{\\{ secrets\\.${clientSecret} \\}\\}\\s*\\n\\s+run: npm run tauri -- build`));
+    assert.match(release, new RegExp(`env:\\s*\\n\\s+${clientId}: \\\$\\{\\{ vars\\.${clientId} \\}\\}`));
+    assert.match(release, new RegExp(`${clientSecret}: \\\$\\{\\{ secrets\\.${clientSecret} \\}\\}`));
+    assert.match(release, new RegExp(`Name = '${clientSecret}'; Value = \\$env:${clientSecret}`));
+    assert.match(desktopEntry, new RegExp(`option_env!\\("${clientId}"\\)`));
+    assert.match(desktopEntry, new RegExp(`option_env!\\("${clientSecret}"\\)`));
+
+    const validation = release.match(/- name: Validate release configuration[\s\S]*?(?=\n      - name: Set up Node.js)/)?.[0];
+    assert.ok(validation, 'release workflow must retain its configuration preflight');
+    assert.match(validation, /IsNullOrWhiteSpace\(\$setting\.Value\)/);
+    assert.match(validation, /Missing required GitHub variable\/secret: \$\(\$setting\.Name\)/);
+    assert.doesNotMatch(validation, /Write-(?:Host|Output)[^\n]*(?:setting\.Value|GOOGLE_DESKTOP_CLIENT_SECRET)/i);
+    assert.doesNotMatch(validation, /throw[^\n]*\$setting\.Value/);
 });
 
 test('desktop release versions stay in sync and rebuild the approved Windows icon', () => {
@@ -178,7 +188,7 @@ test('desktop release versions stay in sync and rebuild the approved Windows ico
 
     const cargoVersion = cargoManifest.match(/^version = "([^"]+)"$/m)?.[1];
     const cargoLockVersion = cargoLock.match(/name = "eclyrics-desktop"\nversion = "([^"]+)"/)?.[1];
-    assert.equal(config.version, '0.1.2');
+    assert.equal(config.version, '0.1.3');
     assert.equal(cargoVersion, config.version);
     assert.equal(cargoLockVersion, config.version);
     assert.equal(packageJson.version, config.version);
