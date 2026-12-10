@@ -41,7 +41,48 @@ function stageHarness({ reducedMotion = false, fontFamilies = ['Satoshi'], tauri
         return { width: node.className === 'video-stage-lyric' ? '1600px' : '100%', lineHeight: `${size * 1.2}px`, paddingTop: `${size * .22}px`, paddingBottom: `${size * .22}px` };
     };
     vm.runInNewContext(read('video-lyrics/stage.js'), { window, document, Blob, URL, getComputedStyle, location: { href: 'https://example.org/', origin: 'https://example.org' }, ResizeObserver: class { observe() {} disconnect() {} }, matchMedia: () => ({ matches: reducedMotion }) });
-    return { api: window.eclyricsVideoStage, renderer: window.eclyricsVideoStage.create(host, message => errors.push(message)), host, nodes, fonts, errors };
+    return { api: window.eclyricsVideoStage, window, renderer: window.eclyricsVideoStage.create(host, message => errors.push(message)), host, nodes, fonts, errors };
+}
+
+function prompterHarness({ tauri = false } = {}) {
+    const h = stageHarness({ tauri });
+    const listeners = {}, updates = [], messages = [], opener = { closed: false, postMessage: message => messages.push(message) };
+    let nativeListener;
+    const stage = { update: async payload => { updates.push(payload); return true; }, invalidate() {}, destroy() {}, play: async () => {} };
+    const renderer = { ...h.api, create: () => stage };
+    h.window.eclyricsVideoStage = renderer;
+    h.window.eclyricsVideoFonts.validDescriptor = () => false;
+    h.window.eclyricsVideoFonts.ensure = async () => true;
+    h.window.opener = opener;
+    h.window.addEventListener = (type, callback) => { listeners[type] = callback; };
+    const location = tauri
+        ? { origin: 'tauri://localhost', href: 'tauri://localhost/video-prompter.html' }
+        : { origin: 'https://example.org', href: 'https://example.org/video-prompter.html' };
+    if (tauri) {
+        h.window.eclyricsTauriBridge = {
+            isTauri: true,
+            isVideoOutput: true,
+            listenForVideoCommands(callback) { nativeListener = callback; },
+            sendVideoMessage(message) { messages.push(message); },
+        };
+    }
+    const start = { hidden: true };
+    const document = {
+        getElementById: id => id === 'video-prompter-start' ? start : {},
+        addEventListener() {},
+    };
+    vm.runInNewContext(read('video-prompter/prompter.js'), { window: h.window, document, location, Blob, URL });
+    return {
+        ...h,
+        listeners,
+        updates,
+        messages,
+        start,
+        send(payload, origin = location.origin) {
+            if (tauri) nativeListener({ type: 'state', payload });
+            else listeners.message({ origin, source: opener, data: { channel: renderer.CHANNEL, type: 'state', payload } });
+        },
+    };
 }
 
 test('stage converts legacy percentage vertical positions to the pixel anchor once', () => {
@@ -241,6 +282,43 @@ test('Tauri rejects altered or credentialed remote video URLs and browser output
     assert.equal(await browserRequest, true);
     assert.deepEqual(browser.errors, ['The video background source is invalid.'], 'the Hosting allowlist is Tauri-only');
     assert.equal(browser.nodes.some(node => node.className === 'video-stage-video'), false);
+});
+
+test('Tauri Video Prompter accepts exact built-in video URLs and Blob videos, rejecting altered URLs', async () => {
+    const h = prompterHarness({ tauri: true });
+    const altered = [
+        'https://attacker.example/assets/videos/white-stars.mp4?v=2',
+        'https://eclyrics.web.app/assets/videos/other.mp4',
+        'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=3',
+        'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2&download=1',
+        'https://user:password@eclyrics.web.app/assets/videos/white-stars.mp4?v=2',
+    ];
+    for (const url of altered) h.send(state(1, 'Rejected remote video', { background: { id: 'rejected', version: '2', url } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.updates.length, 0, 'the native Video Prompter rejects remote URLs outside the exact allowlist');
+
+    const builtInUrl = 'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2';
+    h.send(state(1, 'Built-in video', { background: { id: 'white-stars', version: '2', url: builtInUrl } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.updates.length, 1, 'the exact built-in URL reaches the Video Prompter stage');
+    assert.equal(h.updates[0].background.url, builtInUrl);
+
+    const customBlob = new Blob(['custom video'], { type: 'video/mp4' });
+    h.send(state(2, 'Session video', { background: { id: 'session-custom', version: '1', blob: customBlob } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.updates.length, 2, 'custom session Blob videos keep working in the native Video Prompter');
+    assert.equal(h.updates[1].background.blob, customBlob);
+});
+
+test('browser Video Prompter accepts same-origin video URLs and rejects remote Hosting URLs', async () => {
+    const h = prompterHarness();
+    const sameOriginUrl = 'https://example.org/assets/videos/local.mp4';
+    h.send(state(1, 'Same origin', { background: { id: 'local', version: '1', url: sameOriginUrl } }));
+    h.send(state(2, 'Remote rejected', { background: { id: 'white-stars', version: '2', url: 'https://eclyrics.web.app/assets/videos/white-stars.mp4?v=2' } }));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(h.updates.length, 1, 'only the same-origin browser background reaches the stage');
+    assert.equal(h.updates[0].background.url, sameOriginUrl);
 });
 test('Tauri built-in video errors ask the user to reconnect and retry', async () => {
     const h = stageHarness({ tauri: true });

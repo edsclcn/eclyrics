@@ -4,7 +4,7 @@ compatibility_date = "2026-11-11"
 
 [vars]
 FIREBASE_PROJECT_ID = "eclyrics-e8d68"
-ALLOWED_ORIGINS = "https://eclyrics.web.app,https://eclyrics.firebaseapp.com"
+ALLOWED_ORIGINS = "https://eclyrics.web.app,https://eclyrics.firebaseapp.com,http://tauri.localhost,tauri://localhost"
 
 [[durable_objects.bindings]]
 name = "ROOMS"

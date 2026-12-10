@@ -89,8 +89,9 @@ first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
 
 The release tag must match the desktop version in `desktop/tauri.conf.json`.
-The current v0.1.3 candidate uses tag `v0.1.3`; the published v0.1.2 release
-uses `v0.1.2`. Keep Tauri, Cargo, and npm version files in sync. Before
+The v0.1.3 Windows release is published. The next planned desktop release is
+v0.1.4 and uses tag `v0.1.4`; it is not published yet. Keep Tauri, Cargo, and
+npm version files in sync. Before
 attaching release assets, the Windows workflow regenerates icons from
 `public/assets/images/logo.png` and checks that the built app executable
 contains that icon.
@@ -135,27 +136,22 @@ development builds must set both values in the environment before building.
 ### Windows review artifact
 
 `.github/workflows/desktop-review.yml` builds an unsigned Windows x64 NSIS
-installer when matching changes are pushed to `codex/desktop-app-migration`.
-It uploads the installer as a GitHub Actions artifact for 14 days. The review
-workflow does not create a GitHub Release, publish Firebase Hosting, or deploy
-Firestore rules. It disables updater artifact generation and does not need
-updater signing settings. It uses the OAuth client ID variable and client
-secret Actions secret so the review build can exercise Google sign-in. Windows
-SmartScreen may warn when opening the unsigned installer.
+installer when matching changes are pushed to `codex/desktop-app-migration` or
+`codex/broadcast-output-center`. It uploads the installer as a GitHub Actions
+artifact for 14 days. The review workflow does not create a GitHub Release,
+publish Firebase Hosting, or deploy Firestore rules. It disables updater
+artifact generation and does not need updater signing settings. It uses the
+OAuth client ID variable and client secret Actions secret so the review build
+can exercise Google sign-in. Windows SmartScreen may warn when opening the
+unsigned installer.
 
-The workflow builds both the Tauri installer and the Windows x64 LAN prompt
-sharing helper. The latest successful artifact publication is [review run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410).
-It uploaded installer ZIP `ec-lyrics-windows-review-11` (12,968,498 bytes;
-contains a 12,983,693-byte installer executable) and helper ZIP
-`ec-lyrics-windows-lan-helper-11` (777,589 bytes; contains a 1,896,960-byte
-helper executable).
-Both are unsigned review artifacts. The workflow completed the build and
-artifact upload, but Windows installation, runtime, and covered-output
-painting remain unverified. Tauri's background-throttling policy is unsupported
-on Windows. The helper executable build path is
-`desktop/lan-host/target/x86_64-pc-windows-msvc/release/eclyrics-lan-share-host.exe`.
-Installing the app from this artifact does not validate Google sign-in or
-admin permissions.
+The review workflow now builds the Tauri installer only; it does not build or
+upload a separate sharing helper. It passes the `EC_LYRICS_SHARE_ENDPOINT`
+Actions variable into the desktop build. Because the review build makes this
+setting optional, it can still build when the variable is missing, but desktop
+Broadcast links will not connect without a configured Worker endpoint.
+Installer creation does not validate sign-in, admin permissions, NDI, or
+covered-window painting.
 
 ### Configure a signed Windows release
 
@@ -178,7 +174,8 @@ status is:
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
-| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for the v0.1.3 build; embedded and extractable from the app |
+| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for v0.1.3 and reused for planned v0.1.4; embedded and extractable from the app |
+| `EC_LYRICS_SHARE_ENDPOINT` | Variable | Required for desktop Broadcast links; set to the deployed Cloudflare Worker HTTPS origin |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Must exactly match `plugins.updater.pubkey` in `desktop/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Private signing key; local builds may load it from the protected key file |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
@@ -193,13 +190,13 @@ To prepare a Windows draft release:
    `desktop/Cargo.toml`, `desktop/package.json`, and their lockfiles, then merge
    the version to `main`.
 2. In GitHub Actions, run **Build Windows desktop release** from `main` and
-   enter the matching tag, `v0.1.3` for version `0.1.3`.
+   enter the matching tag, `v0.1.4` for version `0.1.4`.
 3. The workflow checks the tag against the desktop version and requires the
-   OAuth and signing settings above. It builds the Windows x64 NSIS installer
-   and updater artifacts, then attaches the stable installer as
+   OAuth, signing, and `EC_LYRICS_SHARE_ENDPOINT` settings above. It builds the
+   Windows x64 NSIS installer and updater artifacts, then attaches the stable installer as
    `EC-Lyrics-Windows-Setup.exe`. It replaces any earlier copy on the draft
-   release and removes the legacy LAN helper asset. The workflow creates a
-   draft release; it does not publish it. No sharing helper is packaged.
+   release. The workflow creates a draft release; it does not publish it. No
+   separate sharing helper is packaged.
 4. Test the draft installer on Windows 10/11, including Google sign-in,
    administrator access, Text/Image/Video outputs, and covered-window painting.
    The painting check is still required; Tauri's background-throttling policy
@@ -213,15 +210,15 @@ To prepare a Windows draft release:
    not expose the GitHub release URL. Apple silicon Mac remains marked as
    coming soon.
 
-The desktop release workflow does not deploy Firebase Hosting or Firestore
+The v0.1.4 release is planned and has not been published. Its desktop release
+workflow does not deploy Firebase Hosting or Firestore
 rules. The Hosting workflow deploys Firestore rules only for `push` events, not
-when a release is published. The desktop download path does not require a
-Signaling Worker deploy; browser prompt sharing continues to use that separate
-Worker. Updater signing is configured, but successful update installation has
-not been validated on Windows. The published v0.1.2 diagnostic details and the
-v0.1.3 release itself do not establish successful Google sign-in; desktop
-sign-in and admin permissions still need a Windows runtime check against the
-live Firebase project.
+when a release is published. Desktop and browser Broadcast links need the
+Signaling Worker deployed with the current allowed origins; the release
+workflow injects its URL from `EC_LYRICS_SHARE_ENDPOINT`. No helper app is
+required. Updater signing is configured, but successful update installation has
+not been validated on Windows. Desktop sign-in and admin permissions still
+need a Windows runtime check against the live Firebase project.
 
 ## Implemented desktop integrations
 
@@ -245,8 +242,81 @@ live Firebase project.
   nonce check, and Firebase `signInWithCredential`. Firebase remains the
   account and lyrics backend; no offline lyrics database or persistent desktop
   lyrics cache was added.
-- Prompt-share controls are hidden in the Tauri app. Browser prompt sharing
-  remains a website feature.
+- The desktop song library waits for Firebase Auth to restore a signed-in,
+  non-anonymous user and for that user's ID token before reading the `lyrics`
+  collection. Firestore rules require sign-in to read lyrics and admin access
+  to write them; these permissions are unchanged. Browser lyrics caching is
+  unchanged.
+### Broadcast outputs
+
+Text, Image, and Video Lyrics use the same **Broadcast** button in their
+preview toolbar. The dialog keeps each prompt mode's output controls together.
+In a browser, it offers **External display** and **Broadcast link**. In the
+Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
+
+- **External display** opens the current mode's prompt in a separate window.
+  The desktop app can move that window to a selected monitor. Text, Image, and
+  Video continue to use their existing output windows and controller state.
+- **Broadcast link** uses the existing Cloudflare Signaling Worker and viewer
+  pages for Text, Image, or Video. Each mode has an independent link and up to
+  two viewers per link. Viewers do not sign in. The desktop app builds viewer
+  URLs on `https://eclyrics.web.app`; browser links use the current site origin.
+- **NDI feed** captures the selected desktop prompt window with Windows
+  Graphics Capture and passes captured frames from Rust to the NDI sender.
+  The path does not encode frames as base64/JSON or send them over WebView IPC.
+  Its dimensions come from the captured window; the UI reports them after the
+  first frame. The prompt must stay open and not be minimized. Covered-window
+  updates, cursor exclusion, 1080p60 delivery, and CPU/memory use still need
+  validation on Windows 10/11.
+
+NDI works only in the Windows app; browser users do not see NDI, and the
+current macOS app cannot start an NDI feed. The NDI Runtime is not bundled and
+must be installed separately on the Windows controller. The dialog links to
+the [official NDI Tools page](https://ndi.video/tools/). NDI® is a registered
+trademark of Vizrt NDI AB. The runtime is loaded dynamically from standard
+NDI 5/6 installation paths or `NDI_RUNTIME_DIR`, `NDI_RUNTIME_DIR_V5`, and
+`NDI_RUNTIME_DIR_V6`.
+
+The desktop app uses `EC_LYRICS_SHARE_ENDPOINT` to configure its Cloudflare
+Worker origin in the staged frontend. For a local PowerShell build, set the
+endpoint before running Tauri:
+
+```powershell
+$env:EC_LYRICS_SHARE_ENDPOINT = "https://your-worker.workers.dev"
+Set-Location desktop
+npm ci
+npm run tauri -- dev
+```
+
+Replace the last command with `npm run tauri -- build` for a local bundle. The
+value must be the Worker HTTPS origin without a path, query, or credentials.
+If it is omitted, optional local asset staging still completes, but the
+desktop Broadcast link may not connect. Release builds require the Actions
+variable. Deploy the Worker with the exact Tauri origins from
+[`signaling-worker/wrangler.toml`](../signaling-worker/wrangler.toml) before
+relying on desktop links. Broadcast session and prompt data travel over
+encrypted WebRTC, not through Firestore; Firebase remains the account, lyric
+library, and permission backend. See the
+[Broadcast feature guide](../docs/features/prompt-sharing/README.md) for the
+viewer flow and transport details.
+
+### Capturing an output with vMix
+
+For EC Lyrics **NDI feed**, add the named EC Lyrics source in vMix as an NDI
+input. For an **External display** prompt captured as a desktop window, use
+vMix's **Local Desktop Capture** input and select **WindowsGraphicsCapture**.
+vMix notes that GDI may not capture browser surfaces, while
+WindowsGraphicsCapture supports most apps and browsers
+([capture guide](https://www.vmix.com/help29/LocalDesktopCapture.html)).
+When using Local Desktop Capture, turn off **Show Cursor** in the vMix input.
+vMix 27 added cursor control for WindowsGraphicsCapture
+([release notes](https://blog.vmix.com/vmix-27-is-here/)); use vMix 27 or later.
+The EC Lyrics NDI path requests cursor-free capture in code; verify this in the
+actual Windows app before relying on it.
+
+This is capture-software guidance, not confirmation that covered EC Lyrics
+windows repaint correctly. Windows/vMix output, cursor behavior, and prompt
+updates while covered still need a Windows smoke test.
 
 ### Built-in video backgrounds and package size
 
@@ -264,14 +334,11 @@ handling.
 The website still uses its existing relative video paths and IndexedDB cache.
 The seven production Hosting video URLs returned HTTP 200 with `video/mp4` on
 2026-12-08; that confirms asset availability, not playback in a Tauri window.
-The staged desktop frontend is 18.77 MiB, down from the 85.17 MiB website
-directory. The latest local arm64 macOS `.app` measures 18.11 MiB, down from
-82.67 MiB, and has been restarted. This local preview build disabled updater
-artifact generation. Windows review run 11 produced a 12,968,498-byte
-installer ZIP containing a 12,983,693-byte installer executable and a
-777,589-byte helper ZIP containing a 1,896,960-byte helper executable. Both
-are unsigned review artifacts; Windows runtime and covered-output painting
-remain unverified.
+Earlier pre-Broadcast measurements showed a staged frontend size of 18.77 MiB
+and a local arm64 macOS `.app` size of 18.11 MiB. They do not measure this
+feature's final Windows installer. The Windows review workflow no longer
+builds a separate LAN helper; measure the current installer from its successful
+review artifact before using a package-size claim.
 
 #### Built-in video URL retention and versioning
 
@@ -295,33 +362,23 @@ video bytes at the same URL.
 
 ## Validation status
 
-The latest browser sharing checks passed: the focused sharing/token matrix
-passed 59/59, the focused LNA suite passed 8/8, `npm test` passed 240/240,
-`node scripts/check-javascript.js` passed for 102 files, and `git diff --check`
-was clean. Earlier desktop Rust checks passed `cargo fmt --check`,
-`cargo check --locked --offline`, and `cargo test --locked --offline` (17/17).
-The focused prompt-sharing controller validation passed 13/13 checks. The new
-behavior-driven `test/prompt-sharing-controllers.test.js` coverage exercises
-Image/Video asset upload and reuse, prompt and playback updates, revoke and
-recreate, and a stale-video-upload race.
-A focused `node --test test/tauri-output-web-lock.test.js` run passed 5/5 checks.
-It verifies Web Lock requests and that `backgroundThrottling: 'disabled'` is
-passed to all three native output window options; it does not test painting.
-A fresh arm64 macOS `.app` rebuilt at 18.11 MiB and was restarted; updater
-artifact generation was disabled for this local preview build.
-CoreGraphics/AppKit previously observed the main
-window at `(95, 67)`, sized `1280×800` on the primary display. CUA still
-reports `cgWindowNotFound`, so the rendered app content was not inspected and
-sign-in or video playback was not validated. Windows review
-[run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410) uploaded
-the unsigned review installer and helper; Windows installation, runtime, and
-covered-output painting remain unverified. Tauri's background-throttling
-policy is unsupported on Windows. The GitHub OAuth client ID variable is
-configured and its format verified, but desktop Google login and admin
-permissions have not been validated at runtime. No signed release/update or
-updater flow has been built or exercised. Image/Video output readiness and
-close/reopen behavior have not been validated in the application. A published
-signed update and its install/restart flow have not been exercised.
+The code-level checks for this Broadcast implementation passed: `npm test`
+passed 277/277, the Signaling Worker `npm run check` passed, desktop
+`cargo check --locked` passed, desktop `cargo test --locked` passed 10/10, and
+`git diff --check` was clean. These checks validate JavaScript routing,
+configuration, worker-origin handling, native command wiring, and host Rust
+tests; they do not prove output quality in a running Windows app.
+
+The Windows review workflow builds the unsigned NSIS installer and is the
+required cross-target compile/package check. Windows review run `48499341592`
+compiled the native code and uploaded artifact `ec-lyrics-windows-review-18`
+(14,537,561 bytes). This is a test artifact, not a public release. A successful
+installer build alone does not verify Google sign-in, admin access, NDI Runtime
+loading, vMix discovery, cursor exclusion, or covered-window updates. No
+Windows/vMix manual run or resource measurement is recorded for this
+implementation. The browser links also need a Brave two-device check against
+the configured Worker before they are considered manually verified for this
+branch.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS
@@ -340,108 +397,27 @@ unverified. See [Tauri background
 throttling](https://v2.tauri.app/reference/config/#backgroundthrottlingpolicy)
 and [WebView2 controller visibility](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2controller.isvisible?view=webview2-dotnet-1.0.4191.47).
 
-## Browser prompt sharing
+## Broadcast links and deployment
 
-The website has browser-only Text, Image, and Video prompt sharing. The Tauri
-app hides these share controls. A controller signs in with the existing Google
-account; viewers open the relevant website page without signing in. A Windows
-helper runs manually on the controller PC. Each helper process supports one
-active prompt share and up to two connected viewers. The controller can revoke
-the link, and stopping the helper ends the share.
-
-The controller and viewer exchange prompt state directly with the helper over
-the local network. Text state is validated and sanitized by the viewer. Image
-sharing sends the active image and presentation state. Video sharing sends
-lyrics, display settings, and playback position/rate; built-in videos load from
-the website, while a custom video and custom font are uploaded to the helper.
-The helper transfers binary assets in 128 KiB chunks. One media asset is
-limited to 64 MiB and one custom font to 10 MiB; active and staging assets are
-bounded per helper process: the per-session role ceilings are 128 MiB for media
-and 20 MiB for fonts, with a combined hard cap of 138 MiB. Media responses
-support byte ranges and use `Cache-Control: no-store`.
-
-Prompt state and uploaded media stay in helper memory and are discarded when
-the share is revoked or the helper exits. This sharing flow makes no Firestore
-session reads or writes and adds no persistent prompt or media cache. Existing
-browser lyric caching remains unchanged. Desktop lyric-library caching is
-disabled in Tauri; Firebase remains the account and lyric backend.
-
-The helper binds only to detected RFC1918 IPv4 interfaces and requires each
-controller/viewer connection to come from the same subnet as its listener. It
-checks an exact allowed `Origin`; the default is `https://eclyrics.web.app`.
-The website page is HTTPS while the helper WebSocket and media endpoint use
-`ws://` and `http://` on the private network. Chrome or Edge may request Local
-Network Access permission. It was approved once during the manual fresh-link
-Text check below. Windows Firewall and cross-device behavior have not been
-validated on Windows. A subnet check does not prove both devices are on the
-same Wi-Fi SSID. See
-[`desktop/lan-host/README.md`](lan-host/README.md) and
+The feature guide at
 [`docs/features/prompt-sharing/README.md`](../docs/features/prompt-sharing/README.md)
-for setup and implementation details.
+covers the Text, Image, and Video viewer experience, two-viewer limit, link
+lifecycle, mode-specific content, local development, and Worker setup. The
+current flow does not require a separate helper download or a Firestore
+`promptShares` collection. Prompt updates and media use the existing Worker
+signaling and direct WebRTC connection. The lyric library and account
+permissions still use Firebase as before.
 
-The controller and Text, Image, and Video viewers query the browser's
-`local-network` permission when available. The query is safe on unsupported
-browsers and never delays the WebSocket opened by the explicit **Connect**
-action. The permission diagnostic query is bounded to one second for every
-failure reason and distinguishes denied, granted, prompt, and unknown states.
-The controller and viewers start a 15-second watchdog before WebSocket open,
-then start another 15-second watchdog after open while waiting for
-authentication or the prompt. Text, Image, and Video viewers can retry after
-failure. They clear or invalidate old timers after replacement, closure, or
-prompt receipt, so stale timeouts cannot affect a newer attempt. These
-diagnostics do not change the helper protocol, Firestore flow, or Firestore
-rules.
+The production Worker must accept the exact Tauri origins in
+[`signaling-worker/wrangler.toml`](../signaling-worker/wrangler.toml) before
+desktop links will connect. This branch changes that configuration, but a
+source change alone does not deploy it. The production Worker allowlist has not
+yet been deployed, so desktop Broadcast links are not confirmed live. Deploy
+the Worker before relying on the desktop link option. Browser links continue
+to use the site's existing Worker setup.
 
-The current PR Firebase Hosting preview is
-[`https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app`](https://eclyrics--pr30-codex-desktop-app-mi-y38p6ld6.web.app),
-deployed by the latest successful PR Hosting [workflow run
-48091880534](https://github.com/edsclcn/eclyrics/actions/runs/48091880534) on
-commit `461dc0b`. This temporary workflow preview deployed only Hosting; it
-did not deploy production Hosting or Firestore rules. Local and preview
-SHA256 values matched for Text `viewer.js`
-(`c54a209ea385aaf2ba00e5035112e5a55be98b7a8faa80dedd5d1830a111d394`), Image
-`image-viewer.js` (`7b4be94a3cb1d210680a6479e74c225ae8668a972033418bcb2c8ff50955e80a`),
-Video `video-viewer.js`
-(`b98fe08e9ab9ce24b478688428191527df40aa1aa1c2ff9ee37b27ec0f94a129`), LNA
-diagnostics (`829cd28d337cc40cb5c07756123f81b18e3765605e9c51d4f0ad7b04b854fae7`),
-and controller `session.js`
-(`3ab4e161541eb0eacde545d714ec1b70fbae008ebb464378c0cd07dee843006b`). Firebase
-pages use the existing project backend for account and lyric behavior; live
-LAN prompt state uses the local helper and is not stored or relayed through
-Firestore.
-
-An earlier local CLI Hosting deploy attempt failed with expired credentials;
-the preview was subsequently deployed by the GitHub workflow. An earlier
-manual Text smoke test opened an anonymous share and received initial and live
-prompt state after Local Network Access approval; that remains historical
-evidence. In the latest PR-preview QA, the controller signed in with Google
-and showed the Admin navigation. Brave's Local Network Access prompt was
-allowed; the controller then connected to the helper and created a link. In
-Edge, an anonymous viewer's Local Network Access prompt was also allowed, but
-the viewer remained blank after retry. The controller later showed
-disconnected. I stopped the helper and closed the temporary tabs, invalidating
-that test link. Browser end-to-end sharing therefore remains unverified. No
-production data or rules were changed during this QA.
-Windows 10/11 runtime, 1080p60 repaint, cross-device QA, desktop OAuth/admin,
-and updater release/update remain open gates. Production Hosting remains on the
-2026-11-22 release at `https://eclyrics.web.app`; the preview workflow made no
-production Hosting or Firestore rules deployment. The current Windows artifacts
-are unsigned review build [run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410).
-Windows installation, runtime, and covered-output painting remain unverified.
-
-`.github/workflows/firebase-hosting-preview.yml` deploys a seven-day,
-Hosting-only preview to `desktop-app-review` when relevant frontend files
-change on `codex/desktop-app-migration` (including `public/**`, package files,
-Firebase config files, or the workflow). It does not deploy production Hosting
-or Firestore rules.
-
-The checked-in `firestore.rules` has no `promptShares` match; that describes
-repository source and does not establish the current production rules. The
-preview workflow deployed Hosting only, with no production Hosting or Firestore
-rules deployment as part of this review. The LAN transport does not read or
-write Firestore session data. Emulator-only Firebase wiring has been removed,
-restoring the website's existing Firebase project configuration. No Firebase
-Auth deployment was made. The GitHub desktop OAuth client ID variable is
-configured and its format verified, but live desktop Google sign-in and admin
-permissions remain unverified. The existing browser lyric caching was not
-changed.
+The Windows review artifact is a test installer, not a public release. It does
+not deploy Hosting, Firestore rules, or the Worker. The Downloads page publishes
+the desktop installer only after a draft release has been tested and published;
+it does not publish a sharing helper or expose a source-repository link in the
+product UI.

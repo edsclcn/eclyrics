@@ -11,6 +11,11 @@
         '/assets/videos/purple-lense-glare.mp4',
     ]);
     const isTauri = window.eclyricsTauriBridge?.isTauri === true;
+    function isAllowedTauriBuiltInVideoUrl(url) {
+        return isTauri && url instanceof URL && url.origin === TAURI_VIDEO_ORIGIN
+            && !url.username && !url.password && !url.hash
+            && TAURI_VIDEO_ASSETS.has(`${url.pathname}${url.search}`);
+    }
     function validate(payload) {
         if (!payload || !Number.isSafeInteger(payload.revision) || payload.revision < 0 || typeof payload.text !== 'string' || payload.text.length > 20000) return null;
         const value = payload.settings;
@@ -106,9 +111,7 @@
                         sharedMedia = descriptor.shared === true
                             && typeof window.eclyricsPromptShareMediaOrigin === 'string'
                             && url.origin === window.eclyricsPromptShareMediaOrigin;
-                        desktopBuiltIn = isTauri && url.origin === TAURI_VIDEO_ORIGIN
-                            && !url.username && !url.password && !url.hash
-                            && TAURI_VIDEO_ASSETS.has(`${url.pathname}${url.search}`);
+                        desktopBuiltIn = isAllowedTauriBuiltInVideoUrl(url);
                         if ((url.origin !== location.origin && !sharedMedia && !desktopBuiltIn)
                             || !['http:', 'https:'].includes(url.protocol)) throw new Error();
                     }
@@ -193,5 +196,5 @@
         }
         return { update, invalidate() { ++cueGeneration; }, play() { return currentVideo?.play(); }, syncPlayback, getPlaybackState() { return { currentTime: currentVideo?.currentTime || 0, playing: Boolean(currentVideo && !currentVideo.paused), playbackRate: currentVideo?.playbackRate || latestPlaybackRate }; }, destroy() { ++mediaGeneration; ++cueGeneration; playbackAnchor = null; resize.disconnect(); animation?.cancel(); outgoingAnimation?.cancel(); releasePending(); currentVideo?.pause(); if (currentUrl) URL.revokeObjectURL(currentUrl); host.replaceChildren(); } };
     }
-    window.eclyricsVideoStage = { create, validate, CHANNEL };
+    window.eclyricsVideoStage = { create, validate, isAllowedTauriBuiltInVideoUrl, CHANNEL };
 })();

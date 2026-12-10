@@ -12,7 +12,9 @@ const controls=Object.fromEntries(Object.entries(ids).map(([key,id])=>[key,$(id)
 const shareButton=$('image-lyrics-share'), shareDialog=$('image-prompt-share-dialog');
 const shareElements={
     close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),create:$('image-prompt-share-create'),
-    copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status')
+    copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status'),
+    externalDisplay:$('image-broadcast-display'),monitorWrap:$('image-broadcast-monitor-wrap'),monitor:$('image-broadcast-monitor'),
+    ndiCard:$('image-broadcast-ndi-card'),ndiName:$('image-broadcast-ndi-name'),ndiButton:$('image-broadcast-ndi'),ndiStatus:$('image-broadcast-ndi-status'),ndiRuntimeLink:$('image-broadcast-ndi-runtime')
 };
 const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
 const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpeg','image/png','image/webp']);
@@ -20,6 +22,7 @@ let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
 let imageShareTick=0;
+let imageNdiActive=false;
 let pendingImageArrow='', pendingImageArrowAt=0;
 let pendingImageSendHold=null;
 const IMAGE_SEND_HOLD_MS=600, IMAGE_SEND_MOVE_TOLERANCE=8;
@@ -31,6 +34,52 @@ function status(text,error=false){let e=$('image-lyrics-status');if(!text&&!e)re
 function promptSharing(){return window.eclyricsPromptSharing}
 function shareStatus(text,error=false){if(!shareElements.status)return;shareElements.status.textContent=text;shareElements.status.setAttribute('aria-live',error?'assertive':'polite');shareElements.status.classList.toggle('is-error',error);shareElements.status.style.color=error?'var(--danger, #e11d48)':''}
 function imageShareError(text){shareStatus(text,true);status(text,true)}
+function liveImageNdiStatus(output){const width=output?.width,height=output?.height,resolution=Number.isInteger(width)&&width>0&&Number.isInteger(height)&&height>0?` at ${width} × ${height}`:'';return `NDI feed is live${resolution}. Select it in vMix or another NDI receiver.`}
+function updateBroadcastControls(){
+    const desktop=Boolean(nativeOutput);
+    if(shareElements.ndiCard)shareElements.ndiCard.hidden=!desktop;
+    if(shareElements.monitorWrap)shareElements.monitorWrap.hidden=!desktop;
+    if(!desktop)return;
+    const supported=Boolean(tauriBridge.isWindows);
+    if(shareElements.ndiButton)shareElements.ndiButton.disabled=!supported;
+    if(!supported){shareElements.ndiStatus.textContent='NDI feed is available in the Windows app.';shareElements.ndiStatus.classList.remove('is-error')}
+    else if(!imageNdiActive&&!shareElements.ndiStatus.textContent){shareElements.ndiStatus.textContent='Ready to send this prompt to an NDI receiver.';shareElements.ndiStatus.classList.remove('is-error')}
+}
+async function loadOutputMonitors(){
+    if(!nativeOutput||!shareElements.monitor)return;
+    const currentValue=shareElements.monitor.value;
+    try{
+        const monitors=await tauriBridge.listOutputMonitors();
+        shareElements.monitor.replaceChildren(...monitors.map((monitor,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=`${monitor.name||`Display ${index+1}`} (${monitor.size.width} × ${monitor.size.height})`;return option}));
+        if(!monitors.length){const option=document.createElement('option');option.value='';option.textContent='No displays found';shareElements.monitor.append(option)}
+        else if(monitors.some((_,index)=>String(index)===currentValue))shareElements.monitor.value=currentValue;
+    }catch{shareElements.monitor.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='Could not list displays';shareElements.monitor.append(option)}
+}
+async function openImageExternalDisplay(){
+    closeImageShareDialog();
+    sendBtn?.click();
+    if(!nativeOutput)return;
+    if(!shareElements.monitor?.value)return;
+    const monitorIndex=Number(shareElements.monitor?.value);
+    if(!Number.isInteger(monitorIndex))return;
+    try{await new Promise(resolve=>setTimeout(resolve,180));await tauriBridge.moveOutputToMonitor('image',monitorIndex);await tauriBridge.focusControlWindow()}
+    catch(error){shareDialog.hidden=false;shareStatus(error?.message||'Could not move the prompt to that display.',true)}
+}
+async function toggleImageNdiOutput(){
+    if(!nativeOutput||!tauriBridge.isWindows||!shareElements.ndiButton)return;
+    shareElements.ndiButton.disabled=true;
+    try{
+        if(imageNdiActive){await tauriBridge.stopNdiOutput('image');imageNdiActive=false;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');return}
+        if(!lineup().length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
+        sendBtn?.click();
+        await new Promise(resolve=>setTimeout(resolve,180));
+        if(!tauriBridge.isImageOutputOpen())throw new Error('Open the Image prompt before starting an NDI feed.');
+        shareElements.ndiStatus.textContent='Starting NDI feed…';
+        const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image');
+        imageNdiActive=true;shareElements.ndiButton.textContent='Stop NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','true');shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();
+    }catch(error){shareElements.ndiStatus.textContent=error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error')}
+    finally{shareElements.ndiButton.disabled=false;updateBroadcastControls()}
+}
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
 function imageShareSnapshot(){
     const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));
@@ -48,7 +97,7 @@ function shareImageState(){
 }
 function updateImageShareControls(){
     if(!shareButton)return;
-    shareButton.disabled=nativeOutput||!imageShareSignedIn;
+    shareButton.disabled=!imageShareSignedIn;
     if(!shareDialog)return;
     const sharing=shareImageState(),remote=sharing?.remote||{};
     const activeImage=remote.ready&&remote.activeKind==='image';
@@ -61,16 +110,19 @@ function updateImageShareControls(){
     shareElements.link.hidden=!activeImage;
     const link=activeImage?sharing.api.createShareUrl('share-image-prompter.html'):'';
     if(shareElements.link.value!==link)shareElements.link.value=link;
+    updateBroadcastControls();
 }
 function openImageShareDialog(){
     if(!shareDialog)return;
     shareDialog.hidden=false;
+    void loadOutputMonitors();
+    updateBroadcastControls();
     const remote=shareImageState()?.remote;
     updateImageShareControls();
-    if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the current link before sharing this prompt.');
-    else if(remote?.ready)shareStatus('Keep this tab open while people are viewing.');
-    else if(remote?.creating)shareStatus('Creating link…');
-    else if(!currentImageItem()?.blob)shareStatus('Choose an image before creating a share link.');
+    if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the active Broadcast link before creating another one.');
+    else if(remote?.ready)shareStatus('Keep EC Lyrics open while people are viewing.');
+    else if(remote?.creating)shareStatus('Creating Broadcast link…');
+    else if(!currentImageItem()?.blob)shareStatus('Choose an image before creating a Broadcast link.');
     else shareStatus('');
 }
 function closeImageShareDialog(){shareDialog.hidden=true;shareButton?.focus()}
@@ -85,24 +137,24 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
         let assetId=imageShareAssetId;
         if(snapshot.blob){
-            if(!snapshot.mimeType){imageShareError('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
-            if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.');return}
+            if(!snapshot.mimeType){imageShareError('This image type cannot be sent in a Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
+            if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.');return}
             if(imageShareToken!==token||snapshot.blob!==imageShareBlob){
                 const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType,'image');
                 if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
-                if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('Could not share this image.');
+                if(!/^[0-9a-f]{64}$/.test(result?.assetId||''))throw new Error('Could not add this image to the Broadcast.');
                 imageShareToken=token;imageShareBlob=snapshot.blob;imageShareAssetId=result.assetId;assetId=result.assetId;
             }
         }
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
-        if(!assetId){imageShareError('Choose an image before creating a share link.');return}
+        if(!assetId){imageShareError('Choose an image before creating a Broadcast link.');return}
         imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
         const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
         sharing.api.publishState(state);
         imageShareLastState={...snapshot};
         imageShareLastSentAt=Date.now();
         updateImageShareControls();
-    }).catch(error=>{if(sharing.api.getShareState('image').shareToken===token)imageShareError(error?.message||'Could not share the current image.');});
+    }).catch(error=>{if(sharing.api.getShareState('image').shareToken===token)imageShareError(error?.message||'Could not update the Image Broadcast.');});
     return imageShareQueue;
 }
 function queueImageSharePublish(force=false){
@@ -114,26 +166,26 @@ function queueImageSharePublish(force=false){
 async function createImageShare(){
     const api=promptSharing(),remote=api?.getShareState?.('image'),snapshot=imageShareSnapshot();
     if(!api||remote?.activeKind)return;
-    if(!snapshot.blob){shareStatus('Choose an image before creating a share link.',true);return}
-    if(!snapshot.mimeType){shareStatus('This image type cannot be shared. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
-    if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){shareStatus('This image is larger than the 64 MiB sharing limit. It still works in the local prompter.',true);return}
+    if(!snapshot.blob){shareStatus('Choose an image before creating a Broadcast link.',true);return}
+    if(!snapshot.mimeType){shareStatus('This image type cannot be added to the Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
+    if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){shareStatus('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.',true);return}
     let token;
-    shareStatus('Creating link…');
+    shareStatus('Creating Broadcast link…');
     try{
         token=await api.ensureShare('image');
         await publishImageSnapshot(snapshot,true,true);
         const current=api.getShareState('image');
-        if(current.shareToken!==token||!current.ready)throw new Error('Could not create the Image link. Try again.');
-        shareStatus('Link ready. Keep this tab open while people are viewing.');
+        if(current.shareToken!==token||!current.ready)throw new Error('Could not create the Image Broadcast link. Try again.');
+        shareStatus('Broadcast link ready. Keep EC Lyrics open while people are viewing.');
         void queueImageSharePublish();
     }catch(error){
         if(token)api.revoke(token,'image');
-        shareStatus(error?.message||'Could not create the Image link. Try again.',true);
+        shareStatus(error?.message||'Could not create the Image Broadcast link. Try again.',true);
     }
     updateImageShareControls();
 }
 async function copyImageShareLink(){
-    try{await navigator.clipboard.writeText(shareElements.link.value);shareStatus('Image share link copied. Viewers do not need Google sign-in.')}
+    try{await navigator.clipboard.writeText(shareElements.link.value);shareStatus('Image Broadcast link copied. Viewers do not need Google sign-in.')}
     catch{shareElements.link.focus();shareElements.link.select();shareStatus('Copy was blocked. Select and copy the link above.',true)}
 }
 function revokeImageShare(){
@@ -292,37 +344,41 @@ controls.speed.oninput=()=>{speed=Number(controls.speed.value);$('image-lyrics-s
 function closeShortcuts(){shortcutsDialog.hidden=true;shortcutsButton.setAttribute('aria-expanded','false');shortcutsButton.focus()}
 shortcutsButton.onclick=()=>{shortcutsDialog.hidden=false;shortcutsButton.setAttribute('aria-expanded','true');shortcutsClose.focus()};
 shortcutsClose.onclick=closeShortcuts;shortcutsBackdrop.onclick=closeShortcuts;
-if(nativeOutput){shareButton?.remove();shareDialog?.remove()}
-else{
-    shareButton?.addEventListener('click',openImageShareDialog);
-    shareElements.close?.addEventListener('click',closeImageShareDialog);
-    shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
-    shareElements.create?.addEventListener('click',()=>void createImageShare());
-    shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
-    shareElements.revoke?.addEventListener('click',revokeImageShare);
-    shareDialog?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeImageShareDialog()}});
-    document.addEventListener('eclyrics-auth-changed',event=>{
-        const user=event.detail?.user;
-        imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
-        updateImageShareControls();
-    });
-    document.addEventListener('eclyrics-prompt-share-changed',event=>{
-        updateImageShareControls();
-        if(event.detail?.kind==='image'&&event.detail.message)shareStatus(event.detail.message);
-    });
-    if(window.__eclyricsAuth?.ready){
-        const user=window.__eclyricsAuth.user;
-        imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
-    }
-    imageShareTick=window.setInterval(()=>{
-        const sharing=shareImageState();
-        if(sharing?.remote.shareToken&&sharing.remote.activeKind==='image'&&!paused&&Date.now()-imageShareLastSentAt>=250){
-            void queueImageSharePublish(true);
-        }
-    },250);
-    window.addEventListener('pagehide',()=>window.clearInterval(imageShareTick),{once:true});
+shareButton?.addEventListener('click',openImageShareDialog);
+shareElements.close?.addEventListener('click',closeImageShareDialog);
+shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
+shareElements.create?.addEventListener('click',()=>void createImageShare());
+shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
+shareElements.revoke?.addEventListener('click',revokeImageShare);
+shareElements.externalDisplay?.addEventListener('click',()=>void openImageExternalDisplay());
+shareElements.ndiButton?.addEventListener('click',()=>void toggleImageNdiOutput());
+shareElements.ndiRuntimeLink?.addEventListener('click',event=>{
+    if(!nativeOutput)return;
+    event.preventDefault();
+    void tauriBridge.openNdiRuntimePage().catch(()=>{shareElements.ndiStatus.textContent='Could not open the NDI tools page. Visit ndi.video/tools in your browser.';shareElements.ndiStatus.classList.add('is-error')});
+});
+shareDialog?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeImageShareDialog()}});
+document.addEventListener('eclyrics-auth-changed',event=>{
+    const user=event.detail?.user;
+    imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
     updateImageShareControls();
+});
+document.addEventListener('eclyrics-prompt-share-changed',event=>{
+    updateImageShareControls();
+    if(event.detail?.kind==='image'&&event.detail.message)shareStatus(event.detail.message);
+});
+if(window.__eclyricsAuth?.ready){
+    const user=window.__eclyricsAuth.user;
+    imageShareSignedIn=Boolean(user?.uid&&!user.isAnonymous);
 }
+imageShareTick=window.setInterval(()=>{
+    const sharing=shareImageState();
+    if(sharing?.remote.shareToken&&sharing.remote.activeKind==='image'&&!paused&&Date.now()-imageShareLastSentAt>=250){
+        void queueImageSharePublish(true);
+    }
+},250);
+window.addEventListener('pagehide',()=>window.clearInterval(imageShareTick),{once:true});
+updateImageShareControls();
 function handlePrompterMessage(message){
     if(typeof message?.type!=='string'||!message.type.startsWith(prefix))return;
     if(message.type===prefix+'ready'){ready=true;sendInit();return}

@@ -1,73 +1,172 @@
 ---
-name: browser-prompt-sharing
-description: Share Text, Image, or synced Video prompts between browsers through independent links.
+name: broadcast-outputs
+description: Send Text, Image, and Video Lyrics to a display, an NDI receiver, or a browser link.
 ---
 
-# Browser prompt sharing
+# Broadcast outputs
 
-## Share a prompt
+## Scope and sources
 
-1. On the controller, sign in to EC Lyrics with Google and open the Text, Image, or Video prompt you want to share. Image sharing appears in the Image Lyrics toolbar after sign-in; choose an image before creating its link.
-2. Open the sharing dialog, select **Create link**, then select **Copy link**.
-3. Send that link to up to two viewers. They can open it in a browser without signing in, downloading anything, or starting a helper. Each prompt type has its own link, so Text, Image, and Video can be shared at the same time. The Video link carries its lyrics and video together so they stay in sync. Video may require a click to start playback.
-4. Keep the controller tab open while sharing. Select **Revoke link** in that prompt's dialog to end only that share. Closing the controller tab or signing out ends all of its active shares.
+The **Broadcast** button is in the preview toolbar for Text, Image, and Video
+Lyrics. It opens one output dialog with the same layout in every mode. Browser
+users see **External display** and **Broadcast link**. Tauri users also see
+**NDI feed**; it is enabled only in the Windows app. The active mode selects
+which prompt the output carries.
 
-Sharing links are available in the browser version. The [desktop app downloads
-page](/downloads) exposes the Windows 10/11 installer after a signed release
-is tested and published; Apple silicon Mac remains in progress. The page links
-through the signaling Worker, so visitors do not need a GitHub account or see
-a repository URL. See [Windows release and download
-steps](../../../desktop/README.md#windows-installer-and-app-updates) for the
-release order.
+The dialog and mode-specific handlers live in
+[`public/modules/text-lyrics.html`](../../../public/modules/text-lyrics.html),
+[`public/modules/image-lyrics.html`](../../../public/modules/image-lyrics.html),
+[`public/modules/video-lyrics.html`](../../../public/modules/video-lyrics.html),
+[`public/js/features/prompt-sharing/session.js`](../../../public/js/features/prompt-sharing/session.js),
+[`public/js/features/image-lyrics/index.js`](../../../public/js/features/image-lyrics/index.js),
+and [`public/js/features/video-lyrics/output.js`](../../../public/js/features/video-lyrics/output.js).
+Tauri window operations are in
+[`public/js/core/tauri-bridge.js`](../../../public/js/core/tauri-bridge.js).
 
-## What travels between devices
+## Send a prompt to another screen
 
-- **Text:** The current prompt, formatting, and scroll or play state are sent to each viewer. The viewer sanitizes markup and animates the scroll locally.
-- **Image:** The current image and scroll or play state are sent to each viewer. Shared images support AVIF, BMP, GIF, JPEG, PNG, and WebP, up to 64 MiB per file.
-- **Video:** The controller sends the current lyrics, display settings, and playback timing. Viewers load built-in backgrounds from the website. The controller sends custom backgrounds and fonts directly. Shared backgrounds support MP4, Ogg, QuickTime, and WebM, up to 64 MiB per file, and custom fonts can be up to 10 MiB. Playback also depends on the browser's support for the file's codec.
+1. Open Text, Image, or Video Lyrics and prepare the content you want to show.
+2. Select **Broadcast** in the preview toolbar.
+3. Under **External display**, select a monitor in the desktop app if needed,
+   then select **Open prompt**. In a browser, this opens the prompt in a
+   separate browser window. In Tauri, EC Lyrics opens its native prompt window
+   and can move it to the selected monitor.
+4. Keep the prompt window open. Update the current text, image, or video from
+   its controller as usual.
 
-The Cloudflare signaling Worker verifies the controller's Firebase ID token, controls room admission and revocation, and exchanges connection details. Prompt updates and custom media travel over encrypted WebRTC data channels between the browsers. The Worker stores room metadata needed to admit and disconnect viewers. Prompt and media data used by sharing stay in browser memory. Sharing uses zero Firestore reads or writes. The website continues to use Firebase for the lyric library and account permissions, with its existing lyric cache.
+The Text, Image, and Video prompts remain separate windows. Video Lyrics keeps
+its lyrics and video in the same prompt output.
 
-Both devices need internet access to reach the site and signaling service. WebRTC sends prompt updates and media directly between browsers, with no relay fallback. Some Wi-Fi networks, VPNs, or firewalls may block that connection. Anyone with the link who can connect to the controller can use one of the two viewer slots for that link.
+## Create a browser link
 
-## Run the branch locally
+1. Sign in to EC Lyrics in the controller. Select **Broadcast** in Text, Image,
+   or Video Lyrics.
+2. Under **Broadcast link**, select **Create link**, then **Copy link**.
+3. Send the link to viewers. They open it in a browser without signing in or
+   installing anything. Each mode has its own link; up to two viewers can
+   connect to each link at the same time.
+4. Keep the controller open while sharing. Select **Revoke link** in that
+   mode's dialog to end that link. Signing out or closing the controller ends
+   its active links.
 
-In one terminal, serve the website using the repository's existing Firebase Hosting development setup.
+Text links carry the current prompt and scroll state. Image links carry the
+current image and presentation state. Shared images support PNG, JPEG, WebP,
+GIF, BMP, and AVIF, up to 64 MiB each. Video links carry lyrics, display
+settings, playback state, and timing together. Custom video supports MP4, Ogg,
+QuickTime, and WebM up to 64 MiB; custom fonts can be up to 10 MiB. Custom
+images, videos, and fonts are sent directly to viewers during the session.
+
+The controller must be signed in and have the normal EC Lyrics permissions.
+Viewers do not need Google sign-in. The link opens an EC Lyrics viewer page; the
+product UI does not expose the source repository URL.
+
+## Data flow and access
+
+The existing Cloudflare Signaling Worker checks the controller's Firebase ID
+token, admits viewers, and handles revocation and connection setup. Prompt
+updates and custom media then travel between browsers over encrypted WebRTC
+data channels. The Worker keeps room metadata for connection management; it
+does not store the prompt or media. This sharing path uses no Firestore reads
+or writes. Firebase remains the account, lyric-library, and permission
+service; the website's existing lyric cache is unchanged.
+
+Both ends need internet access to load the site and Worker, and their network
+must permit the direct WebRTC connection. The connection has no relay fallback,
+so VPNs, firewalls, and some networks can block a link. The controller needs
+to stay open for the link to remain live.
+
+The desktop viewer link uses `https://eclyrics.web.app`. Its build needs the
+public `EC_LYRICS_SHARE_ENDPOINT` value for the deployed Worker. Worker origin
+allowlisting is in [`signaling-worker/wrangler.toml`](../../../signaling-worker/wrangler.toml);
+the Tauri origins are exact entries, not wildcard origins. The production
+Worker allowlist has not yet been deployed for this branch, so desktop links
+are not confirmed live. Deploy the Worker configuration before relying on
+desktop links. Browser links continue to use the browser's current site origin.
+
+## Windows NDI feed
+
+NDI is an additional output in the Windows 10/11 Tauri app. Open the prompt for
+the selected mode, enter a source name, and select **Start NDI feed**. The
+source appears to NDI receivers such as vMix. Use **Stop NDI feed** to release
+it. The prompt window must stay open and must not be minimized while its feed
+is active. The dialog reports the captured frame dimensions when the first
+frame arrives.
+
+The native path in [`desktop/src/ndi_capture.rs`](../../../desktop/src/ndi_capture.rs)
+uses Windows Graphics Capture and a Rust NDI sender. Frames stay out of WebView
+IPC; the code maps a frame into a reusable D3D staging texture and synchronously
+passes it to the sender. It does not serialize each frame as base64 or JSON.
+For scale, uncompressed 1920×1080 BGRA at 60 frames per second is about
+498 MB/s before base64 expansion or other copies. This calculation is a reason
+to avoid per-frame WebView IPC, not a performance measurement of EC Lyrics.
+
+The NDI Runtime is not bundled with EC Lyrics and must be installed separately
+on the Windows controller. The app checks the standard NDI 5/6 locations and
+the `NDI_RUNTIME_DIR` environment variables. The dialog links to the [official
+NDI Tools page](https://ndi.video/tools/). NDI® is a registered trademark of
+Vizrt NDI AB.
+
+Windows review run `48499341592` compiled the native code and uploaded an
+unsigned installer for review. This does not validate vMix discovery,
+covered-window updates, cursor exclusion, 1080p60 throughput, or CPU/memory
+use; those still need a Windows 10/11 manual check. The captured dimensions
+are reported from the window; they are not forced to 1920×1080. Do not treat
+the feed as production-verified until that Windows check passes. NDI is not
+available in the browser or the current macOS app.
+
+## Local checks and setup
+
+Run browser and Worker tests from the repository root and
+`signaling-worker/`, respectively:
 
 ```sh
-npm ci
-npm run dev
-```
-
-In another terminal, start the local signaling Worker. The example assumes the website is open at `http://localhost:5501`. If using a different address, pass its exact origin, including port, in `ALLOWED_ORIGINS`.
-
-```sh
+npm test
 cd signaling-worker
-npm ci
-npm run dev -- --port 8787 --var 'ALLOWED_ORIGINS:http://localhost:5501'
+npm run check
 ```
 
-The browser defaults to the local Worker at `http://127.0.0.1:8787` when the website is served at localhost or 127.0.0.1. Room creation requires a Google-authenticated ID token for the Firebase project configured in the Worker. Use a local origin already authorized for your development sign-in, or use an authorized HTTPS branch preview for a two-device check. [Firebase Authentication troubleshooting](https://firebase.google.com/docs/auth/faq-and-troubleshooting)
+Run the desktop Rust checks from the `desktop/` directory:
 
-## Enable sharing on a branch preview
+```sh
+cargo check --locked
+cargo test --locked
+```
 
-1. Deploy the Worker from `signaling-worker/` using an authenticated Cloudflare account. It allows production origins from [wrangler.toml](../../../signaling-worker/wrangler.toml) and the project's `desktop-app-review` Firebase Hosting preview channel.
+To run or build a local Tauri app with Broadcast links enabled, configure the
+Worker endpoint before starting the Tauri command. The value is an HTTPS origin
+only, with no path, query, or credentials. In PowerShell, from the repository
+root:
 
-   ```sh
-   npm ci
-   npm run deploy
-   ```
+```powershell
+$env:EC_LYRICS_SHARE_ENDPOINT = "https://your-worker.workers.dev"
+Set-Location desktop
+npm ci
+npm run tauri -- dev
+```
 
-2. In GitHub repository settings, set the Actions variable `EC_LYRICS_SHARE_ENDPOINT` to the deployed Worker's HTTPS origin. Use only the origin, with no path.
-3. Open the [branch preview workflow](../../../.github/workflows/firebase-hosting-preview.yml) in GitHub Actions, choose **Run workflow**, and use the branch `codex/desktop-app-migration`. The workflow stops if the endpoint variable is missing.
-4. Open the preview URL from the successful workflow run in Brave. Verify Google sign-in on the controller, then use a second internet-connected device to check the viewer. Test Text updates, Image scrolling, Video lyric and playback sync with a custom background and font, two viewers per link, a third viewer being refused, and independent revocation. Create fresh links and confirm that closing the controller tab ends all shares.
+Use `npm run tauri -- build` instead of the final command to build the local
+desktop bundle. If the variable is omitted, the optional staging step allows
+the app to build but keeps the default prompt-sharing config; desktop links may
+not connect. The Windows review and release workflows inject this value from
+the GitHub Actions variable `EC_LYRICS_SHARE_ENDPOINT`.
 
-The checkout contains the feature code and deployment configuration. A successful build or legacy helper test does not establish that the browser-only flow works on a hosted preview. Treat the two-device Brave check as pending until it has been run against the configured Worker.
+The current code-level checks passed 277/277 root tests, the Signaling Worker
+check, 10/10 desktop Rust tests, host `cargo check`, and `git diff --check`.
+Those checks do not replace a Windows installer run, a Brave two-device link
+check, or vMix validation. Windows compilation and installer packaging passed
+in review run `48499341592`. Native NDI runtime/vMix behavior and the Brave
+two-device link check remain pending.
 
 ## Implementation references
 
-- [Controller session](../../../public/js/features/prompt-sharing/session.js) creates and revokes links and publishes prompt state.
-- [WebRTC transport](../../../public/js/features/prompt-sharing/rtc-transport.js) handles direct connections, prompt updates, in-memory media, and cleanup.
-- [Signaling Worker](../../../signaling-worker/src/worker.js) routes room admission, connection messages, and revocation.
-- [Preview workflow](../../../.github/workflows/firebase-hosting-preview.yml) passes the configured Worker origin to the branch build.
-- [Built-in backgrounds](../../../public/js/features/video-lyrics/backgrounds.js) and the [Video viewer](../../../public/js/features/prompt-sharing/video-viewer.js) must agree on each background's ID and version. When changing the video bytes, publish a versioned asset path and update the related controller and stage mappings together.
+- [Prompt-share controller](../../../public/js/features/prompt-sharing/session.js)
+  creates/revokes Text links and publishes prompt state.
+- [WebRTC transport](../../../public/js/features/prompt-sharing/rtc-transport.js)
+  handles direct connections, state updates, and session cleanup.
+- [Image Lyrics controller](../../../public/js/features/image-lyrics/index.js)
+  and [Video Lyrics controller](../../../public/js/features/video-lyrics/output.js)
+  publish their mode-specific content.
+- [Signaling Worker](../../../signaling-worker/src/worker.js) routes room and
+  connection messages.
+- [Desktop Broadcast bridge](../../../public/js/core/tauri-bridge.js) selects
+  native output windows and starts or stops NDI.

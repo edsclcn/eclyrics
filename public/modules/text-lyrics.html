@@ -88,9 +88,9 @@
                                             <span class="preview-send-btn-label">Send to prompter</span>
                                         </button>
                                         <button type="button" class="btn-toolbar" id="share-text-prompt-btn"
-                                            title="Create a view-only link for this Text prompt">
-                                            <i class="fa-solid fa-link" aria-hidden="true"></i>
-                                            <span>Share prompt</span>
+                                            title="Open Broadcast options for Text Lyrics">
+                                            <i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i>
+                                            <span>Broadcast</span>
                                         </button>
                                         <span class="lyrics-sync-feedback" id="lyrics-sync-feedback" role="status" aria-live="polite" hidden></span>
                                         <div class="preview-toolbar-group" role="group" aria-label="Playback">
@@ -222,29 +222,43 @@
                             <div class="lineup-dialog__card">
                                 <header class="lineup-dialog__head">
                                     <div>
-                                        <p class="lineup-dialog__eyebrow">Text prompt sharing</p>
-                                        <h3 id="share-text-prompt-title">Share the current prompt</h3>
+                                        <h3 id="share-text-prompt-title">Broadcast Text Lyrics</h3>
                                     </div>
                                     <button type="button" class="lineup-dialog__close" id="share-text-prompt-close"
                                         aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                                 </header>
-                                <p class="lineup-dialog__lede">Share the current Text prompt with up to two people. They can open the link in a browser without signing in.</p>
-                                <p class="lineup-dialog__lede">Both devices need internet access. Some networks may block sharing. Keep this tab open while sharing.</p>
-                                <div class="lineup-dialog__actions">
-                                    <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="share-text-prompt-create" disabled>
-                                        <i class="fa-solid fa-link" aria-hidden="true"></i>
-                                        <span>Create link</span>
-                                    </button>
-                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-copy" hidden>
-                                        <i class="fa-solid fa-copy" aria-hidden="true"></i>
-                                        <span>Copy link</span>
-                                    </button>
-                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-revoke" hidden>
-                                        <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
-                                        <span>Revoke link</span>
-                                    </button>
+                                <p class="lineup-dialog__lede">Choose where the live prompt should appear.</p>
+                                <div class="broadcast-output-grid">
+                                    <section class="broadcast-output-card" aria-labelledby="text-broadcast-display-title">
+                                        <div class="broadcast-output-card__heading"><i class="fa-solid fa-display" aria-hidden="true"></i><h4 id="text-broadcast-display-title">External display</h4></div>
+                                        <p>Open the live prompt in its own window.</p>
+                                        <label class="broadcast-monitor-control" id="text-broadcast-monitor-wrap" hidden>Display
+                                            <select id="text-broadcast-monitor" class="broadcast-monitor-select" aria-label="Choose an external display"></select>
+                                        </label>
+                                        <button type="button" class="btn-toolbar lineup-dialog__action" id="text-broadcast-display">Open prompt</button>
+                                    </section>
+                                    <section class="broadcast-output-card broadcast-output-card--ndi" id="text-broadcast-ndi-card" hidden aria-labelledby="text-broadcast-ndi-title">
+                                        <div class="broadcast-output-card__heading"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><h4 id="text-broadcast-ndi-title">NDI feed</h4></div>
+                                        <p>Send this prompt to vMix or another NDI receiver.</p>
+                                        <label class="broadcast-source-control">Source name
+                                            <input id="text-broadcast-ndi-name" type="text" maxlength="80" value="EC Lyrics - Text" autocomplete="off">
+                                        </label>
+                                        <button type="button" class="btn-toolbar lineup-dialog__action" id="text-broadcast-ndi" aria-pressed="false">Start NDI feed</button>
+                                        <p class="broadcast-output-status" id="text-broadcast-ndi-status" role="status" aria-live="polite"></p>
+                                        <p>Need the NDI Runtime? <a id="text-broadcast-ndi-runtime" href="https://ndi.video/tools/" target="_blank" rel="noopener noreferrer">Get NDI Runtime</a>.</p><p class="broadcast-ndi-attribution">NDI® is a registered trademark of Vizrt NDI AB.</p>
+                                    </section>
+                                    <section class="broadcast-output-card" aria-labelledby="text-broadcast-link-title">
+                                        <div class="broadcast-output-card__heading"><i class="fa-solid fa-link" aria-hidden="true"></i><h4 id="text-broadcast-link-title">Broadcast link</h4></div>
+                                        <p>Let up to two people follow this prompt in a browser.</p>
+                                        <div class="lineup-dialog__actions">
+                                            <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="share-text-prompt-create" disabled><i class="fa-solid fa-link" aria-hidden="true"></i><span>Create link</span></button>
+                                            <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-copy" hidden><i class="fa-solid fa-copy" aria-hidden="true"></i><span>Copy link</span></button>
+                                            <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-revoke" hidden><i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>Revoke link</span></button>
+                                        </div>
+                                    </section>
                                 </div>
-                                <input type="text" id="share-text-prompt-link" class="block-source-search" readonly hidden aria-label="Share link">
+                                <p class="lineup-dialog__lede">Links stay active while EC Lyrics is open. Revoke a link here to end access.</p>
+                                <input type="text" id="share-text-prompt-link" class="block-source-search" readonly hidden aria-label="Text Broadcast link">
                                 <p class="lineup-dialog__count" id="share-text-prompt-status" role="status" aria-live="polite"></p>
                             </div>
                         </div>

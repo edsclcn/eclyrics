@@ -263,6 +263,7 @@
 
     const api = {
         isTauri: true,
+        isWindows: /windows/i.test(window.navigator.userAgent),
         isTextOutput,
         isImageOutput,
         isVideoOutput,
@@ -399,7 +400,7 @@
         },
         sendVideoMessage,
         sendToVideoOutput,
-        openVideoOutput(url, { title = 'EC Lyrics Video Prompter', width = 1280, height = 720 } = {}) {
+        openVideoOutput(url, { title = 'EC Lyrics Video Prompter', width = 1920, height = 1080 } = {}) {
             if (currentWindow.label !== 'main') return null;
             if (!videoChannel) {
                 console.error('eclyrics: BroadcastChannel is unavailable for Video Lyrics output');
@@ -448,6 +449,32 @@
         },
         isVideoOutputOpen() {
             return videoOutputWindowAlive;
+        },
+        async listOutputMonitors() {
+            return tauri.window.availableMonitors();
+        },
+        async moveOutputToMonitor(kind, monitorIndex) {
+            const output = ({ text: outputWindow, image: imageOutputWindow, video: videoOutputWindow })[kind];
+            if (!output) throw new Error('Open the prompt window before choosing a display.');
+            const monitors = await tauri.window.availableMonitors();
+            const monitor = monitors[monitorIndex];
+            if (!monitor) throw new Error('That display is no longer available. Refresh the display list and try again.');
+            await output.setFullscreen(false);
+            await output.setPosition(new tauri.window.PhysicalPosition(monitor.position.x, monitor.position.y));
+            await output.setSize(new tauri.window.PhysicalSize(monitor.size.width, monitor.size.height));
+            await output.setFullscreen(true);
+        },
+        focusControlWindow() {
+            return currentWindow.setFocus();
+        },
+        startNdiOutput(kind, sourceName) {
+            return tauri.core.invoke('ndi_start_output', { kind, sourceName });
+        },
+        stopNdiOutput(kind) {
+            return tauri.core.invoke('ndi_stop_output', { kind });
+        },
+        openNdiRuntimePage() {
+            return tauri.core.invoke('open_ndi_runtime_page');
         },
     };
 

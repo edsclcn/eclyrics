@@ -49,7 +49,7 @@ test('song model omits original versions and formats named versions in uppercase
     assert.equal(model.formatSongVersionDisplay('K&T, Original'), 'K&T, ORIGINAL');
 });
 
-test('Text, Image, and Video share dialogs use the same plain-language cross-platform flow', () => {
+test('Text, Image, and Video use the same Broadcast choices with NDI hidden outside desktop', () => {
     const dialogs = [
         {
             kind: 'Text',
@@ -77,26 +77,39 @@ test('Text, Image, and Video share dialogs use the same plain-language cross-pla
         assert.ok(dialog, `${kind} share dialog is present`);
 
         const visibleText = dialog.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-        assert.match(visibleText, new RegExp(`Share the current ${kind} prompt with up to two people`, 'i'));
-        assert.match(visibleText, /They can open the link in a browser without signing in/i);
-        assert.match(visibleText, /Both devices need internet access/i);
-        assert.match(visibleText, /Some networks may block sharing/i);
-        assert.match(visibleText, /Keep this tab open/i);
-        assert.doesNotMatch(visibleText, /download|helper|credential/i);
+        assert.match(visibleText, new RegExp(`Broadcast ${kind} Lyrics`, 'i'));
+        assert.match(visibleText, /External display/i);
+        assert.match(visibleText, /Broadcast link/i);
+        assert.match(visibleText, /Let up to two people follow this prompt in a browser/i);
+        assert.match(visibleText, /Revoke a link here to end access/i);
+        assert.doesNotMatch(visibleText, /download|helper|credential|private address|one-time/i);
+        assert.match(dialog, /id="[a-z-]+-broadcast-ndi-card"[^>]*hidden/,
+            `${kind} NDI card starts hidden until the desktop UI enables it`);
         for (const suffix of ['create', 'copy', 'revoke', 'link', 'status']) {
             assert.ok(dialog.includes(`id="${idPrefix}-${suffix}"`), `${kind} retains ${idPrefix}-${suffix}`);
         }
     }
+
+    const textController = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/session.js'), 'utf8');
+    const imageController = fs.readFileSync(path.join(repoRoot, 'public/js/features/image-lyrics/index.js'), 'utf8');
+    const videoController = fs.readFileSync(path.join(repoRoot, 'public/js/features/video-lyrics/output.js'), 'utf8');
+    for (const controller of [textController, imageController, videoController]) {
+        assert.match(controller, /ndiCard\.hidden\s*=\s*!desktop/,
+            'browser Broadcast dialogs keep NDI hidden; desktop shows it');
+    }
 });
 
-test('Downloads page clearly lists planned platforms without exposing repository links or fake installers', () => {
+test('Downloads page stays discoverable after sign-in while the shared login fragment omits the app link', () => {
     const downloads = fs.readFileSync(path.join(repoRoot, 'public/downloads.html'), 'utf8');
     const app = fs.readFileSync(path.join(repoRoot, 'public/index.html'), 'utf8');
     const signIn = fs.readFileSync(path.join(repoRoot, 'public/modules/sign-in.html'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
 
-    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i);
-    assert.match(signIn, /<a href="\/downloads">Looking for the desktop app\? See downloads<\/a>/i);
+    assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i,
+        'the signed-in sidebar keeps its desktop downloads link');
+    assert.doesNotMatch(signIn, /href=["'][^"']*downloads/i,
+        'the shared sign-in fragment has no desktop download link in browser or Tauri');
+    assert.doesNotMatch(signIn, /Looking for the desktop app/i);
     assert.match(downloads, /<h1>Downloads<\/h1>/i);
     assert.match(downloads, /Windows 10\/11[\s\S]*?Coming soon/i);
     assert.match(downloads, /Apple silicon Mac[\s\S]*?Coming soon/i);

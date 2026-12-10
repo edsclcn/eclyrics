@@ -141,7 +141,7 @@ test('sign-in fragment mounts into the auth gate before auth scripts load', () =
 
     assert.match(shell, /<div id="auth-gate-mount"><\/div>/);
     assert.match(shell, /<script defer src="js\/core\/app-bootstrap\.js(?:\?[^\"]*)?"><\/script>/);
-    assert.match(bootstrap, /\{ file: 'sign-in\.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261209-multi-share' \}/);
+    assert.match(bootstrap, /\{ file: 'sign-in\.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261210-remove-login-download' \}/);
     assert.match(signIn, /<div id="auth-gate" class="auth-gate"/);
     assert.match(signIn, /id="auth-sign-in-google"/);
     assert.match(signIn, /id="auth-gate-status"/);

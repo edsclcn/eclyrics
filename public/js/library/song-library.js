@@ -19,6 +19,8 @@
         fromCache: false,
         error: '',
         unsubscribe: null,
+        authUnsubscribe: null,
+        authUid: null,
         started: false,
         snapshotReady: false,
     };
@@ -250,6 +252,69 @@
         notify();
     }
 
+    function attachLyricsListener() {
+        state.unsubscribe = firebase
+            .firestore()
+            .collection(FIRESTORE_LYRICS_COLLECTION)
+            .onSnapshot(
+                (snap) => {
+                    if (!state.snapshotReady) {
+                        applyInitialSnapshot(snap);
+                        return;
+                    }
+                    applyDocChanges(snap.docChanges());
+                    state.fromCache = false;
+                    state.syncing = false;
+                    state.error = '';
+                },
+                applyError,
+            );
+    }
+
+    function handleDesktopAuthState(user) {
+        if (!state.started) return;
+
+        if (!user || user.isAnonymous) {
+            if (typeof state.unsubscribe === 'function') state.unsubscribe();
+            state.unsubscribe = null;
+            state.authUid = null;
+            state.snapshotReady = false;
+            state.syncing = false;
+            state.error = '';
+            if (state.songs.length > 0) {
+                state.songs = [];
+                state.searchIndex = null;
+                state.loaded = false;
+                state.fromCache = false;
+            }
+            notify();
+            return;
+        }
+
+        if (state.authUid === user.uid && state.unsubscribe) return;
+        if (typeof state.unsubscribe === 'function') state.unsubscribe();
+        state.unsubscribe = null;
+        state.authUid = user.uid;
+        state.snapshotReady = false;
+        state.songs = [];
+        state.searchIndex = null;
+        state.loaded = false;
+        state.fromCache = false;
+        state.error = '';
+        state.syncing = true;
+        notify();
+        void Promise.resolve()
+            .then(() => typeof user.getIdToken === 'function' ? user.getIdToken() : undefined)
+            .then(() => {
+                if (!state.started || state.authUid !== user.uid) return;
+                attachLyricsListener();
+            })
+            .catch((error) => {
+                if (!state.started || state.authUid !== user.uid) return;
+                applyError(error);
+            });
+    }
+
     async function start(options = {}) {
         if (state.started) return;
         const shouldSync = options.sync ?? isAutoSyncEnabled();
@@ -288,32 +353,32 @@
             return;
         }
 
+        if (isTauriDesktop()) {
+            const auth = firebase.auth();
+            if (!auth || typeof auth.onAuthStateChanged !== 'function') {
+                state.error = 'Sign in to load the song database.';
+                state.loaded = true;
+                state.syncing = false;
+                notify();
+                return;
+            }
+            state.authUnsubscribe = auth.onAuthStateChanged(handleDesktopAuthState, applyError);
+            return;
+        }
+
         if (typeof state.unsubscribe === 'function') {
             state.unsubscribe();
             state.unsubscribe = null;
         }
-
-        state.unsubscribe = firebase
-            .firestore()
-            .collection(FIRESTORE_LYRICS_COLLECTION)
-            .onSnapshot(
-                (snap) => {
-                    if (!state.snapshotReady) {
-                        applyInitialSnapshot(snap);
-                        return;
-                    }
-                    applyDocChanges(snap.docChanges());
-                    state.fromCache = false;
-                    state.syncing = false;
-                    state.error = '';
-                },
-                applyError,
-            );
+        attachLyricsListener();
     }
 
     function stop() {
         if (typeof state.unsubscribe === 'function') state.unsubscribe();
+        if (typeof state.authUnsubscribe === 'function') state.authUnsubscribe();
         state.unsubscribe = null;
+        state.authUnsubscribe = null;
+        state.authUid = null;
         state.started = false;
         state.snapshotReady = false;
         clearTimeout(cacheSaveTimer);

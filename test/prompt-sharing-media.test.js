@@ -789,6 +789,7 @@ test('Image and Video controllers bound shared asset types, sizes, and synchroni
     assert.match(video, /VIDEO_MIME_TYPES = new Set\(\['video\/mp4', 'video\/ogg', 'video\/quicktime', 'video\/webm'\]\)/);
     assert.match(video, /source\.blob\.size > MAX_VIDEO_BYTES/);
     assert.match(video, /snapshot\.font\.blob\.size > 10 \* 1024 \* 1024/);
-    assert.match(video, /useNativeOutput\) return Promise\.resolve\(\)/);
+    assert.doesNotMatch(video, /if \(useNativeOutput\) return Promise\.resolve\(\)/,
+        'desktop Video Broadcast links use the same Cloudflare publisher as browser links');
     assert.match(video, /kind: 'video',[\s\S]*?background,[\s\S]*?mediaAssetId,[\s\S]*?font,[\s\S]*?fontAssetId,[\s\S]*?playback: snapshot\.playback/);
 });
