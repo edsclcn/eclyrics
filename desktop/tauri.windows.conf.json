@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/ndi/Processing.NDI.Lib.x64.dll": "ndi/Processing.NDI.Lib.x64.dll",
+      "resources/ndi/Processing.NDI.Lib.Licenses.txt": "ndi/Processing.NDI.Lib.Licenses.txt"
+    },
+    "licenseFile": "NDI-SDK-Terms.txt"
+  }
+}

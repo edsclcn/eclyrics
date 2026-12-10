@@ -18,8 +18,6 @@ jobs:
       EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
       EC_LYRICS_SHARE_ENDPOINT: ${{ vars.EC_LYRICS_SHARE_ENDPOINT }}
       EC_LYRICS_TAURI_UPDATER_PUBKEY: ${{ vars.EC_LYRICS_TAURI_UPDATER_PUBKEY }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     steps:
       - name: Check out release source
@@ -33,6 +31,7 @@ jobs:
           DISPATCH_REF: ${{ github.ref }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY_PRESENT: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           if ($env:DISPATCH_REF -ne 'refs/heads/main') {
             throw 'Run this workflow from the main branch to create a desktop draft release.'
@@ -42,14 +41,17 @@ jobs:
             @{ Name = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID'; Value = $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID },
             @{ Name = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET'; Value = $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET },
             @{ Name = 'EC_LYRICS_SHARE_ENDPOINT'; Value = $env:EC_LYRICS_SHARE_ENDPOINT },
-            @{ Name = 'EC_LYRICS_TAURI_UPDATER_PUBKEY'; Value = $env:EC_LYRICS_TAURI_UPDATER_PUBKEY },
-            @{ Name = 'TAURI_SIGNING_PRIVATE_KEY'; Value = $env:TAURI_SIGNING_PRIVATE_KEY }
+            @{ Name = 'EC_LYRICS_TAURI_UPDATER_PUBKEY'; Value = $env:EC_LYRICS_TAURI_UPDATER_PUBKEY }
           )
 
           foreach ($setting in $required) {
             if ([string]::IsNullOrWhiteSpace($setting.Value)) {
               throw "Missing required GitHub variable/secret: $($setting.Name)"
             }
+          }
+
+          if ($env:TAURI_SIGNING_PRIVATE_KEY_PRESENT -ne 'true') {
+            throw 'Missing required GitHub secret: TAURI_SIGNING_PRIVATE_KEY'
           }
 
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
@@ -87,19 +89,25 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Stage official NDI 6 Runtime
+        shell: pwsh
+        run: ./desktop/scripts/prepare-ndi-runtime.ps1
+
       - name: Build Windows installer and draft release
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: desktop
           tagName: ${{ inputs.release_tag }}
           releaseName: EC Lyrics ${{ inputs.release_tag }}
           releaseDraft: true
           uploadUpdaterJson: true
-          args: --bundles nsis
+          args: --bundles nsis --config tauri.windows.conf.json
 
       - name: Set up Python for PE resource verification
         uses: actions/setup-python@v5

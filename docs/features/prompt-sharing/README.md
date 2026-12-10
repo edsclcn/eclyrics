@@ -100,19 +100,33 @@ For scale, uncompressed 1920×1080 BGRA at 60 frames per second is about
 498 MB/s before base64 expansion or other copies. This calculation is a reason
 to avoid per-frame WebView IPC, not a performance measurement of EC Lyrics.
 
-The NDI Runtime is not bundled with EC Lyrics and must be installed separately
-on the Windows controller. The app checks the standard NDI 5/6 locations and
-the `NDI_RUNTIME_DIR` environment variables. The dialog links to the [official
-NDI Tools page](https://ndi.video/tools/). NDI® is a registered trademark of
+The Windows review and release workflows stage the official NDI 6 Runtime and
+bundle its x64 DLL and runtime license notices with the app, along with the EC
+Lyrics NDI SDK terms. A user installing the Windows app does not need to
+install NDI Runtime separately. The package contains the NDI Runtime component,
+not the full NDI Tools suite; NDI Tools are optional and are not a prerequisite
+for vMix to receive the EC Lyrics feed. NDI® is a registered trademark of
 Vizrt NDI AB.
 
+Development builds may not include the bundled runtime. They can use an NDI
+Runtime installed on the development machine or `NDI_RUNTIME_DIR`,
+`NDI_RUNTIME_DIR_V5`, or `NDI_RUNTIME_DIR_V6`. Browser and macOS builds do not
+include or support NDI. The full NDI Tools suite is a separate optional
+download from the [official NDI Tools page](https://ndi.video/tools/).
+
 Windows review run `48499341592` compiled the native code and uploaded an
-unsigned installer for review. This does not validate vMix discovery,
-covered-window updates, cursor exclusion, 1080p60 throughput, or CPU/memory
-use; those still need a Windows 10/11 manual check. The captured dimensions
-are reported from the window; they are not forced to 1920×1080. Do not treat
-the feed as production-verified until that Windows check passes. NDI is not
-available in the browser or the current macOS app.
+unsigned installer before NDI Runtime bundling was added. It does not verify
+the current package contents or vMix discovery, covered-window updates, cursor
+exclusion, 1080p60 throughput, or CPU/memory use. The updated Windows
+workflows are configured to stage and bundle the Runtime, but still need to
+run and produce an artifact for clean-machine testing. The captured dimensions
+are reported from the window; they are not forced to 1920×1080.
+
+Before calling NDI ready, install the review build on a clean Windows 10/11
+machine or VM with neither NDI Runtime nor NDI Tools installed. Install EC
+Lyrics only, then start Text, Image, and Video feeds and confirm all three
+sources appear and update in vMix. NDI feed behavior remains unverified until
+this check passes.
 
 ## Local checks and setup
 

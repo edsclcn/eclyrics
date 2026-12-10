@@ -77,7 +77,7 @@ async function toggleImageNdiOutput(){
         shareElements.ndiStatus.textContent='Starting NDI feed…';
         const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image');
         imageNdiActive=true;shareElements.ndiButton.textContent='Stop NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','true');shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();
-    }catch(error){shareElements.ndiStatus.textContent=error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error')}
+    }catch(error){shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error')}
     finally{shareElements.ndiButton.disabled=false;updateBroadcastControls()}
 }
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
@@ -355,7 +355,7 @@ shareElements.ndiButton?.addEventListener('click',()=>void toggleImageNdiOutput(
 shareElements.ndiRuntimeLink?.addEventListener('click',event=>{
     if(!nativeOutput)return;
     event.preventDefault();
-    void tauriBridge.openNdiRuntimePage().catch(()=>{shareElements.ndiStatus.textContent='Could not open the NDI tools page. Visit ndi.video/tools in your browser.';shareElements.ndiStatus.classList.add('is-error')});
+    void tauriBridge.openNdiRuntimePage().catch(()=>{shareElements.ndiStatus.textContent='Could not open the NDI page. Visit ndi.video in your browser.';shareElements.ndiStatus.classList.add('is-error')});
 });
 shareDialog?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeImageShareDialog()}});
 document.addEventListener('eclyrics-auth-changed',event=>{

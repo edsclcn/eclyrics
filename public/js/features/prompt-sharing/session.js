@@ -173,7 +173,7 @@
             setNdiStatus(liveNdiStatus(output));
             await tauriBridge.focusControlWindow();
         } catch (error) {
-            setNdiStatus(error?.message || 'Could not start the NDI feed.', true);
+            setNdiStatus(typeof error === 'string' ? error : error?.message || 'Could not start the NDI feed.', true);
         } finally {
             elements.ndiButton.disabled = false;
             updateNdiControls();
@@ -388,7 +388,7 @@
         if (!tauriBridge?.isTauri) return;
         event.preventDefault();
         void tauriBridge.openNdiRuntimePage().catch(() => {
-            setNdiStatus('Could not open the NDI tools page. Visit ndi.video/tools in your browser.', true);
+            setNdiStatus('Could not open the NDI page. Visit ndi.video in your browser.', true);
         });
     });
     updateControls();

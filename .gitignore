@@ -51,6 +51,7 @@ desktop/target/
 desktop/lan-host/target/
 desktop/icons/
 desktop/desktop-frontend/
+desktop/resources/ndi/
 public/js/core/desktop-updater.bundle.js
 public/downloads/EC-Lyrics-Windows-Setup.exe
 
