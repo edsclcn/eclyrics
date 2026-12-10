@@ -55,6 +55,7 @@
         const messages = {
             AUTH_CANCELLED: 'Sign-in was cancelled. Try again when you are ready.',
             GOOGLE_DESKTOP_CLIENT_ID_MISSING: 'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
+            GOOGLE_DESKTOP_CLIENT_SECRET_MISSING: 'This desktop app is missing its Google sign-in setup. Please install the latest version or contact support.',
             SYSTEM_BROWSER_OPEN_FAILED: 'We couldn’t open your browser. Check that Brave or another browser opens, then try again.',
             AUTH_CALLBACK_TIMEOUT: 'Google sign-in timed out. Finish the sign-in in your browser, then try again.',
             AUTH_CALLBACK_FAILED: 'The app couldn’t receive Google’s sign-in response. Reopen EC Lyrics and try again.',

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Version tag to build, for example v0.1.2
+        description: Version tag to build, for example v0.1.3
         required: true
         type: string
 
@@ -31,6 +31,7 @@ jobs:
         env:
           DISPATCH_REF: ${{ github.ref }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
         run: |
           if ($env:DISPATCH_REF -ne 'refs/heads/main') {
             throw 'Run this workflow from the main branch to create a desktop draft release.'
@@ -38,6 +39,7 @@ jobs:
 
           $required = @(
             @{ Name = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID'; Value = $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID },
+            @{ Name = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET'; Value = $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET },
             @{ Name = 'EC_LYRICS_TAURI_UPDATER_PUBKEY'; Value = $env:EC_LYRICS_TAURI_UPDATER_PUBKEY },
             @{ Name = 'TAURI_SIGNING_PRIVATE_KEY'; Value = $env:TAURI_SIGNING_PRIVATE_KEY }
           )
@@ -49,7 +51,7 @@ jobs:
           }
 
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
-            throw 'Release tag must use SemVer, for example v0.1.2.'
+            throw 'Release tag must use SemVer, for example v0.1.3.'
           }
 
           $config = Get-Content 'desktop/tauri.conf.json' -Raw | ConvertFrom-Json
@@ -82,6 +84,8 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
+          EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
         with:
           projectPath: desktop
           tagName: ${{ inputs.release_tag }}

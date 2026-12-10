@@ -1,7 +1,7 @@
 {
   "name": "eclyrics-desktop",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "scripts": {
     "tauri": "tauri",
     "build:desktop-assets": "tauri icon ../public/assets/images/logo.png --output icons && esbuild frontend/desktop-updater.mjs --bundle --format=iife --minify --outfile=../public/js/core/desktop-updater.bundle.js && node scripts/stage-desktop-frontend.mjs"

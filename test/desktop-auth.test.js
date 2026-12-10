@@ -21,6 +21,22 @@ test('desktop sign-in exposes a safe Google token error code for support', () =>
     assert.match(login, /errorCode === 'GOOGLE_AUTHORIZATION_CODE_REJECTED'[\s\S]*?Google rejected the sign-in response \(\$\{providerCode\}\)[\s\S]*?share code \$\{errorCode\} \(\$\{providerCode\}\)/);
 });
 
+test('desktop sign-in requires a nonblank client secret and sends it only in the token form', () => {
+    const rust = readRepoFile('desktop/src/main.rs');
+    const secretName = 'EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET';
+
+    assert.match(rust, new RegExp(
+        `option_env!\\("${secretName}"\\)[\\s\\S]*?map\\(str::trim\\)[\\s\\S]*?filter\\(\\|client_secret\\| !client_secret\\.is_empty\\(\\)\\)[\\s\\S]*?ok_or_else\\(\\|\\| "GOOGLE_DESKTOP_CLIENT_SECRET_MISSING"\\.to_owned\\(\\)\\)`
+    ), 'unset and whitespace-only build values must use the safe missing-secret code');
+    assert.match(
+        rust,
+        /\.post\(GOOGLE_TOKEN_URL\)[\s\S]*?\.form\(&\[[\s\S]*?\("client_secret", client_secret\)/,
+        'the configured secret must be included in the OAuth token form',
+    );
+    assert.doesNotMatch(rust, /(?:println!|eprintln!)\([^)]*client_secret/);
+    assert.doesNotMatch(rust, /(?:dbg!|debug!)\([^)]*client_secret/);
+});
+
 test('Rust sanitizes and bounds Google error descriptions before returning them', () => {
     const rust = readRepoFile('desktop/src/main.rs');
 

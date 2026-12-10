@@ -31,10 +31,12 @@ Desktop sign-in opens Google in the system browser and returns to the app using
 an ephemeral loopback callback. The desktop OAuth client ID is public and must
 also be accepted by the same Firebase Authentication project.
 
-Set the client ID before launching. For macOS or Linux:
+Set both OAuth values before launching. Use the secret paired with this same
+Google Desktop OAuth client. For macOS or Linux:
 
 ```sh
 export EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID="YOUR_DESKTOP_CLIENT_ID.apps.googleusercontent.com"
+export EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET="YOUR_DESKTOP_CLIENT_SECRET"
 cd desktop
 npm run tauri -- dev
 ```
@@ -43,21 +45,33 @@ For PowerShell:
 
 ```powershell
 $env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID = "YOUR_DESKTOP_CLIENT_ID.apps.googleusercontent.com"
+$env:EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET = "YOUR_DESKTOP_CLIENT_SECRET"
 Set-Location desktop
 npm run tauri -- dev
 ```
 
-If the client ID is absent, the app reports that desktop sign-in is not
-configured. No OAuth client secret is embedded in the app.
+The client ID and secret are read while the app is built. If either value is
+missing, desktop sign-in is not configured. The v0.1.3 Windows release workflow
+reads `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` from a GitHub Actions variable and
+`EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` from a GitHub Actions secret. The
+secret must belong to the same Desktop OAuth client as the client ID.
 
-The `0.1.2` diagnostic candidate shows a safe Google error code in parentheses
-when it can read a token-exchange error. For generic token-exchange failures,
-it may also show Google's sanitized `error_description`, filtered and limited
-to 180 characters. Unreadable responses can still show a generic message. These
-details help diagnose the failure but do not establish successful Windows
-sign-in. Share only the displayed provider code and short message with support;
-never share a browser callback code, token, or client secret. Test sign-in
-against the live Firebase project before calling it fixed.
+Google Desktop OAuth secrets cannot be kept confidential in a distributed app:
+the configured value is embedded in the built desktop binary and can be
+extracted from it. GitHub Actions keeps the value out of tracked source and
+masks it in workflow logs, but does not hide it from someone who has the
+installed app. Never commit the secret or paste it into chat, an issue, or a
+log.
+
+The published v0.1.2 build predates the client-secret fix. The v0.1.3 candidate
+shows a safe Google error code in parentheses when it can read a
+token-exchange error. For generic token-exchange failures, it may also show
+Google's sanitized `error_description`, filtered and limited to 180 characters.
+Unreadable responses can still show a generic message. These details help
+diagnose failures but do not establish successful Windows sign-in. Share only
+the displayed provider code and short message with support; never share a
+browser callback code, token, or client secret. Test sign-in against the live
+Firebase project before calling it fixed.
 
 On macOS, if Cargo is missing from the terminal path after installing Rust,
 open a new terminal or load rustup's environment:
@@ -74,10 +88,11 @@ bootstrapper. If WebView2 is not already installed, setup downloads it, so that
 first installation needs an internet connection. The updater endpoint is the
 GitHub Release `latest.json` for this repository.
 
-The release tag must match the desktop version in `desktop/tauri.conf.json`
-(`v0.1.2` for version `0.1.2`). Keep Tauri, Cargo, and npm version files in
-sync. Before attaching release assets, the Windows workflow regenerates icons
-from `public/assets/images/logo.png` and checks that the built app executable
+The release tag must match the desktop version in `desktop/tauri.conf.json`.
+The current v0.1.3 candidate uses tag `v0.1.3`; the published v0.1.2 release
+uses `v0.1.2`. Keep Tauri, Cargo, and npm version files in sync. Before
+attaching release assets, the Windows workflow regenerates icons from
+`public/assets/images/logo.png` and checks that the built app executable
 contains that icon.
 
 On a production Hosting deploy with a published Windows release, the workflow
@@ -111,10 +126,11 @@ not Authenticode-sign the Windows installer. The published `v0.1.0` release
 contains signed updater artifacts; Windows may still show a SmartScreen warning
 when opening the installer. The GitHub repository
 variable `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` is configured and its value
-matches the expected Google Desktop OAuth client ID format. This does not
-validate desktop sign-in; the app still needs a runtime Google sign-in and
-admin-permissions check. Local development builds must set the variable in
-their environment.
+matches the expected Google Desktop OAuth client ID format. The matching
+`EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` is stored as a GitHub Actions secret
+for the v0.1.3 build. These settings do not validate desktop sign-in; the app
+still needs a runtime Google sign-in and admin-permissions check. Local
+development builds must set both values in the environment before building.
 
 ### Windows review artifact
 
@@ -122,9 +138,10 @@ their environment.
 installer when matching changes are pushed to `codex/desktop-app-migration`.
 It uploads the installer as a GitHub Actions artifact for 14 days. The review
 workflow does not create a GitHub Release, publish Firebase Hosting, or deploy
-Firestore rules. It disables updater artifact generation and does not need the
-OAuth or updater signing settings. Windows SmartScreen may warn when opening
-the unsigned installer.
+Firestore rules. It disables updater artifact generation and does not need
+updater signing settings. It uses the OAuth client ID variable and client
+secret Actions secret so the review build can exercise Google sign-in. Windows
+SmartScreen may warn when opening the unsigned installer.
 
 The workflow builds both the Tauri installer and the Windows x64 LAN prompt
 sharing helper. The latest successful artifact publication is [review run 11](https://github.com/edsclcn/eclyrics/actions/runs/48094126410).
@@ -161,6 +178,7 @@ status is:
 | GitHub setting | Type | Value / status |
 | --- | --- | --- |
 | `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID` | Variable | Configured; expected client ID format verified |
+| `EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET` | Secret | Configured for the v0.1.3 build; embedded and extractable from the app |
 | `EC_LYRICS_TAURI_UPDATER_PUBKEY` | Variable | Must exactly match `plugins.updater.pubkey` in `desktop/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY` | Secret | Private signing key; local builds may load it from the protected key file |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret, optional | Not set; the generated key has no passphrase |
@@ -175,7 +193,7 @@ To prepare a Windows draft release:
    `desktop/Cargo.toml`, `desktop/package.json`, and their lockfiles, then merge
    the version to `main`.
 2. In GitHub Actions, run **Build Windows desktop release** from `main` and
-   enter the matching tag, such as `v0.1.2` for version `0.1.2`.
+   enter the matching tag, `v0.1.3` for version `0.1.3`.
 3. The workflow checks the tag against the desktop version and requires the
    OAuth and signing settings above. It builds the Windows x64 NSIS installer
    and updater artifacts, then attaches the stable installer as
@@ -200,9 +218,10 @@ rules. The Hosting workflow deploys Firestore rules only for `push` events, not
 when a release is published. The desktop download path does not require a
 Signaling Worker deploy; browser prompt sharing continues to use that separate
 Worker. Updater signing is configured, but successful update installation has
-not been validated on Windows. The `0.1.2` diagnostic details do not establish
-successful Google sign-in; desktop sign-in and admin permissions still need a
-Windows runtime check against the live Firebase project.
+not been validated on Windows. The published v0.1.2 diagnostic details and the
+v0.1.3 build itself do not establish successful Google sign-in; desktop
+sign-in and admin permissions still need a Windows runtime check against the
+live Firebase project.
 
 ## Implemented desktop integrations
 

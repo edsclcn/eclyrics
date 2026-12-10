@@ -57,6 +57,7 @@ jobs:
         working-directory: desktop
         env:
           EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_ID }}
+          EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.EC_LYRICS_GOOGLE_DESKTOP_CLIENT_SECRET }}
         run: npm run tauri -- build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Upload review installer
