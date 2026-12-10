@@ -180,7 +180,7 @@ fn request_header<'request>(
         .get(name)
         .ok_or_else(|| format!("NDI frame metadata is missing `{name}`."))?
         .to_str()
-        .map_err(|_| format!("NDI frame metadata `{name}` is invalid.".to_owned()))
+        .map_err(|_| format!("NDI frame metadata `{name}` is invalid."))
 }
 
 #[cfg(windows)]
