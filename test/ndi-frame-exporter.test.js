@@ -122,24 +122,15 @@ class FakeCanvas extends FakeElement {
 function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fetchImpl, videoFontBlob } = {}) {
     const rafs = new Map();
     const cancelled = [];
-    const urls = { revoked: [], created: [], blobs: [] };
+    const svgSources = [];
     const fetchRequests = [];
     const fileReaderCalls = [];
     const canvas = new FakeCanvas(() => { if (readbackError) throw readbackError; });
     let frameId = 0;
 
-    class TestURL extends URL {}
-    TestURL.createObjectURL = blob => {
-        const url = `blob:ndi-frame-${urls.created.length + 1}`;
-        urls.created.push(url);
-        urls.blobs.push(blob);
-        return url;
-    };
-    TestURL.revokeObjectURL = url => urls.revoked.push(url);
-
     class FakeImage {
         set src(value) {
-            this.value = value;
+            svgSources.push(value);
             queueMicrotask(() => this.onload?.());
         }
     }
@@ -212,7 +203,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         document,
         HTMLElement: FakeHTMLElement,
         Node: { ELEMENT_NODE: 1 },
-        URL: TestURL,
+        URL,
         Blob,
         FileReader: FakeFileReader,
         Image: FakeImage,
@@ -261,7 +252,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         scrim,
         FakeImage,
         canvas,
-        urls,
+        svgSources,
         fetchRequests,
         fileReaderCalls,
         cancelled,
@@ -334,7 +325,7 @@ test('Image export draws the prompt Blob image directly with stage-relative scro
     assert.deepEqual(h.canvas.draws[0].slice(1), [60, -50, WIDTH, HEIGHT],
         'the displayed image bounds map to the 1920x1080 stage, including scroll offset');
     assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
-    assert.equal(h.urls.created.length, 0, 'the uploaded Blob is not nested in a serialized SVG');
+    assert.equal(h.svgSources.length, 0, 'the uploaded Blob is not nested in a serialized SVG');
 });
 
 test('Image export falls back to the existing SVG prompt renderer when no image is present', async () => {
@@ -348,7 +339,7 @@ test('Image export falls back to the existing SVG prompt renderer when no image 
     assert.equal(pixels.byteLength, BYTE_LENGTH);
     assert.equal(h.canvas.draws.length, 1);
     assert.equal(h.canvas.draws[0][0] instanceof h.FakeImage, true);
-    assert.equal(h.urls.created.length, 1);
+    assert.equal(h.svgSources.length, 1);
     assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
 });
 
@@ -371,7 +362,7 @@ test('Image load and error events request a fresh NDI frame and listeners are re
     assert.equal(h.queuedFrames, 0, 'stopped exporter has no image listeners');
 });
 
-test('Text export caches fetched lyricsBg and active font Blob URLs across frames', async () => {
+test('Text export caches fetched lyricsBg and active font data URLs across frames', async () => {
     const activeFontRule = {
         type: 5,
         style: { getPropertyValue: name => name === 'font-family' ? '"Satoshi"' : '' },
@@ -402,15 +393,10 @@ test('Text export caches fetched lyricsBg and active font Blob URLs across frame
 
     await exporter.renderOnce();
 
-    const backgroundUrl = h.urls.created.find((url, index) => h.urls.blobs[index]?.type === 'image/png');
-    const fontUrl = h.urls.created.find((url, index) => h.urls.blobs[index]?.type === 'font/woff2');
-    assert.ok(backgroundUrl?.startsWith('blob:'), 'background asset is represented by an object URL');
-    assert.ok(fontUrl?.startsWith('blob:'), 'font asset is represented by an object URL');
-    assert.ok(h.svgMarkup.includes(backgroundUrl));
-    assert.ok(h.svgMarkup.includes(fontUrl));
-    assert.doesNotMatch(h.svgMarkup, /base64,/i);
-    assert.doesNotMatch(h.svgMarkup, /lyrics-bg\.png|Satoshi\.woff2|unused\.woff2/);
-    assert.equal(h.fileReaderCalls.length, 0, 'assets do not pass through FileReader or Base64');
+    assert.match(h.svgSources[0], /^data:image\/svg\+xml/);
+    assert.match(h.svgMarkup, /data:image\/png;base64,/);
+    assert.match(h.svgMarkup, /data:font\/woff2;base64,/);
+    assert.doesNotMatch(h.svgMarkup, /lyrics-bg\.png|Satoshi\.woff2|unused\.woff2|blob:/);
     assert.deepEqual(h.fetchRequests.sort(), [
         'https://example.test/assets/images/lyrics-bg.png',
         'https://example.test/assets/fonts/Satoshi.woff2',
@@ -419,11 +405,8 @@ test('Text export caches fetched lyricsBg and active font Blob URLs across frame
     const requestCount = h.fetchRequests.length;
     await exporter.renderOnce();
 
-    assert.equal(h.fetchRequests.length, requestCount, 'the same background and font URLs use cached object URLs');
-    assert.ok(h.svgMarkup.includes(backgroundUrl), 'the background object URL stays stable across frames');
-    assert.ok(h.svgMarkup.includes(fontUrl), 'the font object URL stays stable across frames');
-    assert.equal(h.urls.created.filter((url, index) => h.urls.blobs[index]?.type === 'image/png').length, 1);
-    assert.equal(h.urls.created.filter((url, index) => h.urls.blobs[index]?.type === 'font/woff2').length, 1);
+    assert.equal(h.fetchRequests.length, requestCount);
+    assert.equal(h.fileReaderCalls.length, 2, 'background and font are each encoded once');
     assert.equal(h.fetchRequests.some(url => url.endsWith('/unused.woff2')), false, 'unused font files are not fetched');
 });
 
@@ -443,7 +426,7 @@ test('Text export explains when a prompt background cannot be fetched for NDI', 
     );
 });
 
-test('Video export reuses one object URL for its selected custom Blob font', async () => {
+test('Video export encodes its selected custom Blob font once', async () => {
     const family = 'ECVideoFont_0123456789abcdef0123456789abcdef';
     const fontBlob = new Blob(['custom font'], { type: 'font/woff2' });
     const h = makeHarness({ kind: 'video', videoFontBlob: fontBlob });
@@ -451,19 +434,12 @@ test('Video export reuses one object URL for its selected custom Blob font', asy
     const exporter = h.api.create({ kind: 'video', stage: h.stage });
 
     await exporter.renderOnce();
-    const fontUrl = h.urls.created.find((url, index) => h.urls.blobs[index] === fontBlob);
-    assert.ok(fontUrl?.startsWith('blob:'));
-    assert.ok(h.svgMarkup.includes(fontUrl));
-
+    assert.match(h.svgMarkup, /data:font\/woff2;base64,/);
     await exporter.renderOnce();
-
-    assert.ok(h.svgMarkup.includes(fontUrl));
-    assert.equal(h.urls.created.filter((url, index) => h.urls.blobs[index] === fontBlob).length, 1);
-    assert.equal(h.fileReaderCalls.length, 0);
-    assert.doesNotMatch(h.svgMarkup, /base64,/i);
+    assert.deepEqual(h.fileReaderCalls, [fontBlob]);
 });
 
-test('destroy waits for in-flight frame delivery before revoking and clearing asset URLs', async () => {
+test('destroy waits for in-flight frame delivery before completing', async () => {
     const activeFontRule = {
         type: 5,
         style: { getPropertyValue: name => name === 'font-family' ? '"Satoshi"' : '' },
@@ -488,35 +464,18 @@ test('destroy waits for in-flight frame delivery before revoking and clearing as
 
     const runningFrame = h.runFrame(1_000);
     await deliveryStarted;
-    const resourceUrls = h.urls.created.filter((url, index) => {
-        const mime = h.urls.blobs[index]?.type;
-        return mime === 'image/png' || mime === 'font/woff2';
-    });
-    assert.equal(resourceUrls.length, 2);
-    assert.equal(resourceUrls.some(url => h.urls.revoked.includes(url)), false,
-        'asset and font object URLs stay alive while native frame delivery is pending');
-
     let destroyFinished = false;
     const destroying = exporter.destroy().then(() => { destroyFinished = true; });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(destroyFinished, false, 'destroy waits for in-flight frame delivery');
-    assert.equal(resourceUrls.some(url => h.urls.revoked.includes(url)), false);
 
     releaseDelivery();
     await Promise.all([runningFrame, destroying]);
 
-    assert.equal(resourceUrls.every(url => h.urls.revoked.includes(url)), true,
-        'destroy revokes background and font URLs after delivery completes');
-    assert.deepEqual(h.urls.revoked.slice().sort(), h.urls.created.slice().sort(),
-        'destroy or frame completion revokes every generated object URL');
-    await exporter.destroy();
-    assert.deepEqual(h.urls.revoked.slice().sort(), h.urls.created.slice().sort(),
-        'destroy clears URL tracking so later destroy calls do not revoke again');
-    assert.equal(h.fileReaderCalls.length, 0);
     await assert.rejects(exporter.renderOnce(), /frame exporter has stopped/i);
 });
 
-test('destroy after frame failure resolves and revokes cached background and font URLs', async () => {
+test('destroy after frame failure resolves', async () => {
     const activeFontRule = {
         type: 5,
         style: { getPropertyValue: name => name === 'font-family' ? '"Satoshi"' : '' },
@@ -538,20 +497,20 @@ test('destroy after frame failure resolves and revokes cached background and fon
 
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /blocks canvas access/i);
-    const resourceUrls = h.urls.created.filter((url, index) => {
-        const mime = h.urls.blobs[index]?.type;
-        return mime === 'image/png' || mime === 'font/woff2';
-    });
-    assert.equal(resourceUrls.length, 2);
-    assert.equal(resourceUrls.some(url => h.urls.revoked.includes(url)), false);
-
     await assert.doesNotReject(exporter.destroy(), 'destroy resolves after a failed frame');
+    await assert.rejects(exporter.renderOnce(), /frame exporter has stopped/i);
+});
 
-    assert.equal(resourceUrls.every(url => h.urls.revoked.includes(url)), true);
-    assert.deepEqual(h.urls.revoked.slice().sort(), h.urls.created.slice().sort());
+test('Image frame pacing accepts slightly short 60 Hz intervals', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    let sent = 0;
+    exporter.start(() => { sent++; });
+    await h.runFrame(0);
+    h.stage.dispatchEvent('load');
+    await h.runFrame(16.5);
+    assert.equal(sent, 2);
     await exporter.destroy();
-    assert.deepEqual(h.urls.revoked.slice().sort(), h.urls.created.slice().sort(),
-        'a second destroy call does not revoke cleared URLs again');
 });
 
 test('a stopped NDI pump cancels its queued frame and does not send or reschedule', async () => {

@@ -336,7 +336,8 @@ mod windows_backend {
             let request = NdiSendCreate {
                 p_ndi_name: name.as_ptr(),
                 p_groups: std::ptr::null(),
-                clock_video: true,
+                // The prompt renderer already paces frames and awaits each send.
+                clock_video: false,
                 clock_audio: false,
             };
             let instance = unsafe { (library.send_create)(&request) };

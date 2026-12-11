@@ -12,17 +12,18 @@
         return new Error(`NDI could not embed the prompt ${label}. Make sure it loads in EC Lyrics, then restart the NDI feed.`);
     }
 
-    function objectUrlForBlob(blob, label, objectUrls) {
-        try {
-            const url = URL.createObjectURL(blob);
-            objectUrls.add(url);
-            return url;
-        } catch {
-            throw assetError(label);
-        }
+    function blobAsDataUrl(blob, label) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === 'string'
+                ? resolve(reader.result)
+                : reject(assetError(label));
+            reader.onerror = () => reject(assetError(label));
+            reader.readAsDataURL(blob);
+        });
     }
 
-    async function embeddedAssetUrl(value, baseUrl, label, assetUrls, objectUrls) {
+    async function embeddedAssetUrl(value, baseUrl, label, assetUrls) {
         if (/^data:/i.test(value)) return value;
 
         let url;
@@ -40,7 +41,7 @@
                     if (!response.ok) throw new Error('Prompt asset request failed.');
                     return response.blob();
                 })
-                .then(blob => objectUrlForBlob(blob, label, objectUrls))
+                .then(blob => blobAsDataUrl(blob, label))
                 .catch(() => {
                     assetUrls.delete(url.href);
                     throw assetError(label);
@@ -50,15 +51,15 @@
         return assetUrls.get(url.href);
     }
 
-    async function inlineCssUrls(value, baseUrl, label, assetUrls, objectUrls) {
+    async function inlineCssUrls(value, baseUrl, label, assetUrls) {
         const css = String(value);
         const matches = [...css.matchAll(/url\((['"]?)(.*?)\1\)/g)];
         let result = '';
         let cursor = 0;
         for (const match of matches) {
             result += css.slice(cursor, match.index);
-            const assetUrl = await embeddedAssetUrl(match[2], baseUrl, label, assetUrls, objectUrls);
-            result += `url("${assetUrl}")`;
+            const dataUrl = await embeddedAssetUrl(match[2], baseUrl, label, assetUrls);
+            result += `url("${dataUrl}")`;
             cursor = match.index + match[0].length;
         }
         return result + css.slice(cursor);
@@ -98,7 +99,7 @@
         }
     }
 
-    async function fontFaceRules(usedFamilies, assetUrls, objectUrls) {
+    async function fontFaceRules(usedFamilies, assetUrls) {
         const rules = [];
         for (const sheet of document.styleSheets) {
             let sheetUrl;
@@ -118,15 +119,15 @@
                     .replace(/^['"]|['"]$/g, '')
                     .toLowerCase();
                 if (!usedFamilies.has(family)) continue;
-                rules.push(await inlineCssUrls(rule.cssText, sheetUrl, 'font', assetUrls, objectUrls));
+                rules.push(await inlineCssUrls(rule.cssText, sheetUrl, 'font', assetUrls));
             }
         }
         return rules.join('\n');
     }
 
-    async function inlineBackgroundImages(backgroundImages, assetUrls, objectUrls) {
+    async function inlineBackgroundImages(backgroundImages, assetUrls) {
         await Promise.all(backgroundImages.map(async ({ element, value }) => {
-            const embedded = await inlineCssUrls(value, location.href, 'background image', assetUrls, objectUrls);
+            const embedded = await inlineCssUrls(value, location.href, 'background image', assetUrls);
             element.style.setProperty('background-image', embedded);
         }));
     }
@@ -163,27 +164,27 @@
         if (kind === 'video') clone.style.background = 'transparent';
     }
 
-    async function customFontFaceRule(family, fontObjectUrls, objectUrls) {
+    async function customFontFaceRule(family, fontDataUrls) {
         if (!/^ECVideoFont_[a-f0-9]{32}$/.test(family)) return '';
 
         const descriptor = window.eclyricsVideoFonts?.descriptor(family);
         if (!descriptor?.blob) return '';
 
-        let objectUrl = fontObjectUrls.get(family);
-        if (!objectUrl) {
-            objectUrl = objectUrlForBlob(descriptor.blob, 'selected Video Lyrics font', objectUrls);
-            fontObjectUrls.set(family, objectUrl);
+        let dataUrl = fontDataUrls.get(family);
+        if (!dataUrl) {
+            dataUrl = await blobAsDataUrl(descriptor.blob, 'selected Video Lyrics font');
+            fontDataUrls.set(family, dataUrl);
         }
-        return `@font-face{font-family:"${family}";src:url("${objectUrl}");font-weight:400;font-style:normal;font-display:block;}`;
+        return `@font-face{font-family:"${family}";src:url("${dataUrl}");font-weight:400;font-style:normal;font-display:block;}`;
     }
 
-    async function makeSvg(source, kind, fontObjectUrls, assetUrls, objectUrls) {
+    async function makeSvg(source, kind, fontDataUrls, assetUrls) {
         const clone = source.cloneNode(true);
         const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
         inlineComputedStyles(source, clone, assets);
-        await inlineBackgroundImages(assets.backgroundImages, assetUrls, objectUrls);
+        await inlineBackgroundImages(assets.backgroundImages, assetUrls);
         const customFontRule = kind === 'video'
-            ? await customFontFaceRule(assets.videoFontFamily, fontObjectUrls, objectUrls)
+            ? await customFontFaceRule(assets.videoFontFamily, fontDataUrls)
             : '';
         fixedLogicalSize(clone, kind);
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
@@ -225,26 +226,20 @@
         }
 
         const style = document.createElementNS(XHTML_NS, 'style');
-        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls, objectUrls)}\n${customFontRule}`;
+        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls)}\n${customFontRule}`;
         htmlRoot.prepend(style);
         foreignObject.append(htmlRoot);
         svg.append(foreignObject);
-        return new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
+        return new XMLSerializer().serializeToString(svg);
     }
 
-    function loadImage(blob) {
+    function loadImage(svg) {
         return new Promise((resolve, reject) => {
-            const url = URL.createObjectURL(blob);
             const image = new Image();
-            image.onload = () => {
-                URL.revokeObjectURL(url);
-                resolve(image);
-            };
-            image.onerror = () => {
-                URL.revokeObjectURL(url);
-                reject(new Error('EC Lyrics could not copy the prompt layout into the NDI frame.'));
-            };
-            image.src = url;
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('EC Lyrics could not copy the prompt layout into the NDI frame.'));
+            // Chromium can taint canvas when a Blob-backed SVG contains foreignObject.
+            image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
         });
     }
 
@@ -306,7 +301,7 @@
         let destroyed = false;
         let inFlight = false;
         let frameId = null;
-        let lastFrameAt = 0;
+        let lastFrameAt = -Infinity;
         let fps = 60;
         let frameCallback = null;
         let failureCallback = onError;
@@ -317,9 +312,10 @@
         let videoFrameCallbackId = null;
         let fallbackFrameId = null;
         let animationWatchFrameId = null;
-        const fontObjectUrls = new Map();
-        const assetObjectUrls = new Map();
-        const objectUrls = new Set();
+        const fontDataUrls = new Map();
+        const assetDataUrls = new Map();
+        let videoOverlay = null;
+        let overlayRevision = 0;
         const onVideoStateChange = () => {
             requestFrame();
             followVideoFrames();
@@ -331,7 +327,16 @@
             if (destroyed) throw new Error('The NDI frame exporter has stopped.');
             if (document.fonts?.ready) await document.fonts.ready;
             const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
-            const svgImage = promptImage ? null : await loadImage(await makeSvg(source, kind, fontObjectUrls, assetObjectUrls, objectUrls));
+            let svgImage = null;
+            if (!promptImage) {
+                const revision = overlayRevision;
+                if (active && kind === 'video' && videoOverlay?.revision === revision && !hasActiveAnimations()) {
+                    svgImage = videoOverlay.image;
+                } else {
+                    svgImage = await loadImage(await makeSvg(source, kind, fontDataUrls, assetDataUrls));
+                    if (active && kind === 'video') videoOverlay = { revision, image: svgImage };
+                }
+            }
             context.setTransform(1, 0, 0, 1, 0, 0);
             context.clearRect(0, 0, WIDTH, HEIGHT);
             if (kind === 'image') {
@@ -369,6 +374,11 @@
             scheduleRender();
         }
 
+        function requestPromptFrame() {
+            if (kind === 'video') overlayRevision++;
+            requestFrame();
+        }
+
         function hasActiveAnimations() {
             if (kind !== 'video' || typeof source.getAnimations !== 'function') return false;
             return source.getAnimations({ subtree: true }).some(animation =>
@@ -381,7 +391,7 @@
                 animationWatchFrameId = null;
                 if (!active || destroyed) return;
                 const stillActive = hasActiveAnimations();
-                requestFrame();
+                requestPromptFrame();
                 if (stillActive) followAnimationFrames();
             });
         }
@@ -402,7 +412,7 @@
             fallbackFrameId = requestAnimationFrame((now) => {
                 fallbackFrameId = null;
                 if (!active || destroyed) return;
-                if (now - lastFrameAt >= interval && !video.paused && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+                if (now - lastFrameAt + 0.5 >= interval && !video.paused && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                     requestFrame();
                 }
                 scheduleVideoFallback(video);
@@ -437,7 +447,7 @@
         function observePromptChanges() {
             mutationObserver?.disconnect();
             mutationObserver = new MutationObserver(() => {
-                requestFrame();
+                requestPromptFrame();
                 followVideoFrames();
                 followAnimationFrames();
             });
@@ -456,7 +466,7 @@
                     source.addEventListener(eventName, onImageStateChange, true);
                 }
             }
-            window.addEventListener('resize', requestFrame);
+            window.addEventListener('resize', requestPromptFrame);
         }
 
         function stopObserving() {
@@ -471,7 +481,7 @@
                     source.removeEventListener(eventName, onImageStateChange, true);
                 }
             }
-            window.removeEventListener('resize', requestFrame);
+            window.removeEventListener('resize', requestPromptFrame);
             if (animationWatchFrameId !== null) cancelAnimationFrame(animationWatchFrameId);
             animationWatchFrameId = null;
             stopVideoFrames();
@@ -481,7 +491,7 @@
             frameId = null;
             if (!active || destroyed || !dirty || inFlight) return;
             const interval = 1000 / fps;
-            if (now - lastFrameAt < interval) {
+            if (now - lastFrameAt + 0.5 < interval) {
                 frameId = requestAnimationFrame(tick);
                 return;
             }
@@ -521,12 +531,11 @@
             try {
                 await stop();
             } catch {
-                // Frame errors are reported through failureCallback; cleanup must still release assets.
+                // Frame failures have already been reported.
             } finally {
-                for (const url of objectUrls) URL.revokeObjectURL(url);
-                objectUrls.clear();
-                fontObjectUrls.clear();
-                assetObjectUrls.clear();
+                fontDataUrls.clear();
+                assetDataUrls.clear();
+                videoOverlay = null;
             }
         }
 
@@ -542,9 +551,9 @@
                 failureCallback = typeof options.onError === 'function' ? options.onError : onError;
                 frameCallback = callback;
                 active = true;
-                lastFrameAt = 0;
+                lastFrameAt = -Infinity;
                 observePromptChanges();
-                requestFrame();
+                requestPromptFrame();
                 followVideoFrames();
                 followAnimationFrames();
             },

@@ -280,21 +280,18 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   prompt must remain open. Covered-window repaint, pixel parity, actual frame
   cadence, and CPU/memory use still need validation on Windows 10/11.
 
-Text and Video SVG frames fetch same-origin CSS background images and active
-`@font-face` files once, then reference cached Blob URLs for each exporter's
-frames. The URLs are revoked when the exporter is destroyed. Image Lyrics draws
-its uploaded prompt image directly into the 1920×1080 frame canvas using the
-image's displayed position and scroll. These paths avoid external asset URLs or
-the uploaded image Blob in the SVG export, where they could taint canvas
-readback. Empty and error messages still use the existing SVG prompt renderer.
-Automated tests cover these readback paths; Windows WebView2 and vMix still need
-manual validation.
+Text and Video render self-contained SVG overlays. The exporter embeds
+same-origin background images and active fonts as data URLs so canvas readback
+does not rely on loading external assets from the SVG. Video draws the active
+video onto the canvas and reuses the decoded lyrics overlay until the prompt
+changes. Built-in video files use the CORS header configured for
+`/assets/videos/**` in [firebase.json](../firebase.json).
 
-The frame exporter reads built-in Video backgrounds into a canvas. This branch
-adds `Access-Control-Allow-Origin: *` for `/assets/videos/**` in
-[`firebase.json`](../firebase.json), which must be included in the Firebase
-Hosting deployment before testing built-in Video NDI. No cache headers are
-changed by that rule.
+Image Lyrics draws the uploaded image directly into the frame at its displayed
+position and scroll offset. The exporter tolerates small timing variations near
+60 fps, and the native NDI sender uses the exporter's frame pacing. Windows
+WebView2 readback, visual parity, and scrolling smoothness in vMix still need
+manual validation.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
 current macOS app cannot start an NDI feed. The Windows CI builds bundle the
