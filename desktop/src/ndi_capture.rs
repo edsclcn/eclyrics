@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 #[cfg(any(windows, test))]
-const FRAME_WIDTH: u32 = 1920;
+const FRAME_WIDTH: u32 = 1280;
 #[cfg(any(windows, test))]
-const FRAME_HEIGHT: u32 = 1080;
+const FRAME_HEIGHT: u32 = 720;
 #[cfg(any(windows, test))]
 const BYTES_PER_PIXEL: usize = 4;
 #[cfg(any(windows, test))]
@@ -90,7 +90,7 @@ pub(crate) fn ndi_start_output(
     }
 }
 
-/// Accept a raw 1920x1080 RGBA frame from an EC Lyrics prompt output.
+/// Accept a raw 1280x720 RGBA frame from an EC Lyrics prompt output.
 /// Metadata travels in request headers to keep the pixel buffer binary.
 #[tauri::command]
 pub(crate) async fn ndi_push_frame(
@@ -193,7 +193,7 @@ fn parse_dimension(value: &str) -> Result<u32, String> {
 #[cfg(any(windows, test))]
 fn validate_rgba_frame(width: u32, height: u32, byte_len: usize) -> Result<(), String> {
     if width != FRAME_WIDTH || height != FRAME_HEIGHT {
-        return Err("NDI frames must be 1920 × 1080 pixels.".to_owned());
+        return Err("NDI frames must be 1280 × 720 pixels.".to_owned());
     }
     if byte_len != FRAME_BYTE_LEN {
         return Err("The NDI frame data is incomplete or has the wrong pixel format.".to_owned());
@@ -634,13 +634,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_exact_1080p_rgba_frame_length() {
-        assert_eq!(FRAME_BYTE_LEN, 8_294_400);
+    fn accepts_exact_720p_rgba_frame_length() {
+        assert_eq!(FRAME_BYTE_LEN, 3_686_400);
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN).is_ok());
     }
 
     #[test]
-    fn rejects_non_1080p_frame_dimensions() {
+    fn rejects_non_720p_frame_dimensions() {
         assert!(validate_rgba_frame(FRAME_WIDTH - 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT - 1, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH + 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());

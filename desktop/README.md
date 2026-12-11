@@ -272,13 +272,13 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   pages for Text, Image, or Video. Each mode has an independent link and up to
   two viewers per link. Viewers do not sign in. The desktop app builds viewer
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
-- **NDI feed** uses the selected Text, Image, or Video output DOM as the source
-  for 1920×1080 RGBA frames. The prompt page sends raw frame bytes through
-  Tauri IPC to the Rust NDI sender; frames are not base64-encoded or sent as
-  JSON. The source runs at a configured 60 fps, with a per-output gate that
-  drops a new frame while a previous send is still in flight. The selected
-  prompt must remain open. Covered-window repaint, pixel parity, actual frame
-  cadence, and CPU/memory use still need validation on Windows 10/11.
+- **NDI feed** targets 60 fps at 1280×720 RGBA from the selected Text, Image,
+  or Video output. The logical prompt layout stays at 1920×1080. Each frame
+  contains 3,686,400 raw bytes, reducing the bytes read back, transferred
+  through Tauri IPC, and copied per frame by 55.6% versus 1080p. The sender
+  processes one frame at a time and can skip updates if processing falls
+  behind. Keep the selected prompt open while broadcasting. Actual vMix
+  latency, frame cadence, and resource usage still need Windows testing.
 
 Text and Video render self-contained SVG overlays. The exporter embeds
 same-origin background images and active fonts as data URLs so canvas readback

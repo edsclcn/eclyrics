@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const exporterSource = fs.readFileSync(path.join(root, 'public/js/core/ndi-frame-exporter.js'), 'utf8');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const WIDTH = 1920;
-const HEIGHT = 1080;
+const WIDTH = 1280;
+const HEIGHT = 720;
 const BYTE_LENGTH = WIDTH * HEIGHT * 4;
 
 function makeStyle(values = {}) {
@@ -273,7 +273,7 @@ test('all three desktop prompt pages load the NDI frame exporter', () => {
     }
 });
 
-test('Text, Image, and Video export from their existing EC Lyrics output stages at 1920x1080', async () => {
+test('Text, Image, and Video export from their existing EC Lyrics output stages into 1280x720 frames', async () => {
     for (const kind of ['text', 'image', 'video']) {
         const h = makeHarness({ kind });
         const exporter = h.api.create({ kind, stage: h.stage });
@@ -294,7 +294,7 @@ test('Video export draws the active background first, then the existing lyrics a
     assert.equal(h.canvas.draws.length, 2, 'the video frame and DOM overlay are drawn');
     assert.equal(h.canvas.draws[0][0], h.video, 'the current active video element is drawn first');
     assert.equal(h.canvas.draws[1][0] instanceof h.FakeImage, true, 'the EC Lyrics lyric/scrim SVG image is drawn over the video');
-    assert.deepEqual(h.canvas.draws[0].slice(1), [960, 0, 1920, 1080, 0, 0, 1920, 1080],
+    assert.deepEqual(h.canvas.draws[0].slice(1), [960, 0, 1920, 1080, 0, 0, WIDTH, HEIGHT],
         'wide videos use the same object-cover crop as the prompt stage');
     assert.equal(h.video.removed, false, 'the visible output video element is left untouched');
 });
@@ -322,8 +322,8 @@ test('Image export draws the prompt Blob image directly with stage-relative scro
 
     assert.equal(pixels.byteLength, BYTE_LENGTH);
     assert.equal(h.canvas.draws[0][0], image);
-    assert.deepEqual(h.canvas.draws[0].slice(1), [60, -50, WIDTH, HEIGHT],
-        'the displayed image bounds map to the 1920x1080 stage, including scroll offset');
+    assert.deepEqual(h.canvas.draws[0].slice(1), [40, -25 * (720 / 540), WIDTH, HEIGHT],
+        'the displayed image bounds map to the 1280x720 output raster, including scroll offset');
     assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
     assert.equal(h.svgSources.length, 0, 'the uploaded Blob is not nested in a serialized SVG');
 });

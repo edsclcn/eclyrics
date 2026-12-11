@@ -2,8 +2,10 @@
 (function () {
     'use strict';
 
-    const WIDTH = 1920;
-    const HEIGHT = 1080;
+    const WIDTH = 1280;
+    const HEIGHT = 720;
+    const STAGE_WIDTH = 1920;
+    const STAGE_HEIGHT = 1080;
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
@@ -150,10 +152,10 @@
             left: '0px',
             right: 'auto',
             bottom: 'auto',
-            width: `${WIDTH}px`,
-            height: `${HEIGHT}px`,
-            minWidth: `${WIDTH}px`,
-            minHeight: `${HEIGHT}px`,
+            width: `${STAGE_WIDTH}px`,
+            height: `${STAGE_HEIGHT}px`,
+            minWidth: `${STAGE_WIDTH}px`,
+            minHeight: `${STAGE_HEIGHT}px`,
             maxWidth: 'none',
             maxHeight: 'none',
             margin: '0px',
@@ -193,17 +195,17 @@
         svg.setAttribute('xmlns', SVG_NS);
         svg.setAttribute('width', String(WIDTH));
         svg.setAttribute('height', String(HEIGHT));
-        svg.setAttribute('viewBox', `0 0 ${WIDTH} ${HEIGHT}`);
+        svg.setAttribute('viewBox', `0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`);
         const foreignObject = document.createElementNS(SVG_NS, 'foreignObject');
         foreignObject.setAttribute('x', '0');
         foreignObject.setAttribute('y', '0');
-        foreignObject.setAttribute('width', String(WIDTH));
-        foreignObject.setAttribute('height', String(HEIGHT));
+        foreignObject.setAttribute('width', String(STAGE_WIDTH));
+        foreignObject.setAttribute('height', String(STAGE_HEIGHT));
 
         const htmlRoot = document.createElementNS(XHTML_NS, 'div');
         Object.assign(htmlRoot.style, {
-            width: `${WIDTH}px`,
-            height: `${HEIGHT}px`,
+            width: `${STAGE_WIDTH}px`,
+            height: `${STAGE_HEIGHT}px`,
             overflow: 'hidden',
             margin: '0',
             padding: '0',
@@ -215,8 +217,8 @@
             Object.assign(wrapper.style, {
                 position: 'absolute',
                 inset: '0',
-                width: `${WIDTH}px`,
-                height: `${HEIGHT}px`,
+                width: `${STAGE_WIDTH}px`,
+                height: `${STAGE_HEIGHT}px`,
                 background: 'transparent',
             });
             wrapper.append(clone);

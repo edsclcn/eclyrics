@@ -343,7 +343,7 @@
         }
     }
 
-    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080 } = {}) {
+    function pushNdiFrame(kind, sessionId, pixels, { width = 1280, height = 720 } = {}) {
         if (!isTauri || currentWindow.label === 'main') throw new Error('NDI frames can only be sent by a prompt output.');
         return tauri.core.invoke('ndi_push_frame', pixels, {
             headers: {

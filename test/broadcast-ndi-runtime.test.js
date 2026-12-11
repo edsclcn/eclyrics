@@ -81,9 +81,9 @@ test('all three NDI success messages show the frame size returned by the native 
             .exec(source);
         assert.ok(match, `${file} defines the NDI size status formatter`);
         const format = vm.runInNewContext(`(${match[0]})`);
-        assert.equal(format({ width: 1920, height: 1080 }),
-            'NDI feed is live at 1920 × 1080. Select it in vMix or another NDI receiver.');
-        assert.equal(format({ width: 0, height: 1080 }),
+        assert.equal(format({ width: 1280, height: 720 }),
+            'NDI feed is live at 1280 × 720. Select it in vMix or another NDI receiver.');
+        assert.equal(format({ width: 0, height: 720 }),
             'NDI feed is live. Select it in vMix or another NDI receiver.');
     }
 
