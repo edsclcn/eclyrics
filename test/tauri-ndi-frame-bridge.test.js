@@ -75,6 +75,15 @@ test('NDI frame bridge sends raw bytes with metadata headers', async () => {
     });
 });
 
+test('NDI frame bridge defaults to 1080p when dimensions are omitted', async () => {
+    const { bridge, invocations } = loadBridge('text-prompter');
+
+    await bridge.pushNdiFrame('text', 'session-42', new Uint8Array(4));
+
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-width'], '1920');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-height'], '1080');
+});
+
 test('NDI frame bridge rejects calls from the control window', () => {
     const { bridge, invocations } = loadBridge('main');
     const pixels = new Uint8Array(4);

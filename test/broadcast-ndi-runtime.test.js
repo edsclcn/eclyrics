@@ -91,6 +91,16 @@ test('all three NDI success messages show the frame size returned by the native 
     assert.match(native, /pub\(crate\) struct NdiFrameSize[\s\S]*?pub\(crate\) width: u32,[\s\S]*?pub\(crate\) height: u32/);
     assert.match(native, /pub\(crate\) fn ndi_start_output[\s\S]*?Result<NdiFrameSize, String>/);
     assert.match(native, /pub\(crate\) session_id: String/);
+    assert.match(native, /const FRAME_WIDTH: u32 = 1920/);
+    assert.match(native, /const FRAME_HEIGHT: u32 = 1080/);
+    assert.match(native, /const FRAME_RATE: i32 = 30/);
+    assert.match(native, /frame_rate_n: super::FRAME_RATE,[\s\S]*?frame_rate_d: 1/);
+
+    const exporter = read('public/js/core/ndi-frame-exporter.js');
+    assert.match(exporter, /const WIDTH = 1920/);
+    assert.match(exporter, /const HEIGHT = 1080/);
+    assert.match(exporter, /const MAX_FPS = 30/);
+    assert.match(exporter, /Math\.min\(MAX_FPS, options\.fps\)/);
 });
 
 test('Windows Tauri overlay maps the NDI 6 runtime DLL and its license notices', () => {
@@ -145,7 +155,7 @@ test('bundled NDI DLL lookup precedes environment and installed-runtime fallback
 
 test('Text, Image, and Video handlers display string native errors directly', () => {
     const handlers = [
-        ['public/js/features/prompt-sharing/session.js', /setNdiStatus\(typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the NDI feed\.'/],
+        ['public/js/features/prompt-sharing/session.js', /setStatus\(typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the selected outputs/],
         ['public/js/features/image-lyrics/index.js', /ndiStatus\.textContent=typeof error==='string'\?error:error\?\.message\|\|'Could not start the NDI feed\.'/],
         ['public/js/features/video-lyrics/output.js', /ndiStatus\.textContent = typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the NDI feed\.'/],
     ];

@@ -24,7 +24,6 @@
     flex: 0 0 auto;
     padding: 0.8rem 1rem 0.85rem;
     border: 1px solid var(--border);
-    border-left: 2px solid var(--blue-mid);
     border-radius: var(--radius-lg);
     background: var(--card);
     box-shadow: var(--shadow-sm);
@@ -358,31 +357,6 @@
     background: transparent;
     box-shadow: none;
     cursor: pointer;
-}
-
-.image-lyrics-send-hold-indicator {
-    position: absolute;
-    z-index: 3;
-    right: 10px;
-    bottom: 10px;
-    display: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: conic-gradient(var(--blue-mid) 0deg var(--image-send-hold-progress, 0deg), color-mix(in srgb, var(--blue-mid) 18%, transparent) var(--image-send-hold-progress, 0deg) 360deg);
-    pointer-events: none;
-}
-
-.image-lyrics-send-hold-indicator::after {
-    position: absolute;
-    inset: 2.5px;
-    border-radius: inherit;
-    background: var(--card);
-    content: '';
-}
-
-.image-lyrics-send-hold-indicator.is-pending {
-    display: block;
 }
 
 .image-lyrics-block:focus-visible {

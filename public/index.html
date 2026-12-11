@@ -111,6 +111,10 @@
                     <span class="nav-icon" aria-hidden="true"><i class="fa-solid fa-clapperboard"></i></span>
                     <span class="nav-label">Video Lyrics</span>
                 </button>
+                <a class="sidebar-nav-download" id="sidebar-desktop-download" href="/downloads" aria-label="Desktop app downloads">
+                    <span class="nav-icon" aria-hidden="true"><i class="fa-solid fa-download"></i></span>
+                    <span class="nav-label">Desktop app</span>
+                </a>
                 <button type="button" data-panel="admin" aria-label="Admin" id="sidebar-nav-admin" hidden>
                     <span class="nav-icon" aria-hidden="true"><i class="fa-solid fa-shield"></i></span>
                     <span class="nav-label">Admin</span>
@@ -118,10 +122,6 @@
             </nav>
             <div class="sidebar-utilities" id="sidebar-utilities">
                 <span class="sidebar-auth-user" id="auth-user-label" aria-live="polite"></span>
-                <a class="sidebar-utility-btn" href="/downloads" aria-label="Desktop app downloads">
-                    <i class="fa-solid fa-download" aria-hidden="true"></i>
-                    <span class="sidebar-utility-label">Desktop app</span>
-                </a>
                 <button type="button" class="sidebar-utility-btn sidebar-help-btn" id="workspace-tour-btn"
                     title="Help" aria-label="Help">
                     <i class="fa-solid fa-circle-question" aria-hidden="true"></i>
@@ -202,7 +202,7 @@
     <!-- Workspace fragments mount before app scripts bind to their DOM. -->
     <script defer src="js/core/tauri-bridge.js?v=20261210-ndi-runtime-link"></script>
     <script defer src="js/core/desktop-updater-loader.js"></script>
-    <script defer src="js/core/app-bootstrap.js?v=20261210-broadcast-outputs"></script>
+    <script defer src="js/core/app-bootstrap.js?v=20261211-live-latency"></script>
 </body>
 
 </html>

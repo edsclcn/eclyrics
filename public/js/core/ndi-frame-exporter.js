@@ -4,6 +4,11 @@
 
     const WIDTH = 1920;
     const HEIGHT = 1080;
+    const MAX_FPS = 30;
+    const STAGE_WIDTH = 1920;
+    const STAGE_HEIGHT = 1080;
+    const MAX_TEXT_CACHE_HEIGHT = 8192;
+    const TEXT_CACHE_PADDING = 36; // Logical stage pixels at the 1080p output scale.
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
@@ -12,17 +17,18 @@
         return new Error(`NDI could not embed the prompt ${label}. Make sure it loads in EC Lyrics, then restart the NDI feed.`);
     }
 
-    function objectUrlForBlob(blob, label, objectUrls) {
-        try {
-            const url = URL.createObjectURL(blob);
-            objectUrls.add(url);
-            return url;
-        } catch {
-            throw assetError(label);
-        }
+    function blobAsDataUrl(blob, label) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === 'string'
+                ? resolve(reader.result)
+                : reject(assetError(label));
+            reader.onerror = () => reject(assetError(label));
+            reader.readAsDataURL(blob);
+        });
     }
 
-    async function embeddedAssetUrl(value, baseUrl, label, assetUrls, objectUrls) {
+    async function embeddedAssetUrl(value, baseUrl, label, assetUrls) {
         if (/^data:/i.test(value)) return value;
 
         let url;
@@ -40,7 +46,7 @@
                     if (!response.ok) throw new Error('Prompt asset request failed.');
                     return response.blob();
                 })
-                .then(blob => objectUrlForBlob(blob, label, objectUrls))
+                .then(blob => blobAsDataUrl(blob, label))
                 .catch(() => {
                     assetUrls.delete(url.href);
                     throw assetError(label);
@@ -50,15 +56,15 @@
         return assetUrls.get(url.href);
     }
 
-    async function inlineCssUrls(value, baseUrl, label, assetUrls, objectUrls) {
+    async function inlineCssUrls(value, baseUrl, label, assetUrls) {
         const css = String(value);
         const matches = [...css.matchAll(/url\((['"]?)(.*?)\1\)/g)];
         let result = '';
         let cursor = 0;
         for (const match of matches) {
             result += css.slice(cursor, match.index);
-            const assetUrl = await embeddedAssetUrl(match[2], baseUrl, label, assetUrls, objectUrls);
-            result += `url("${assetUrl}")`;
+            const dataUrl = await embeddedAssetUrl(match[2], baseUrl, label, assetUrls);
+            result += `url("${dataUrl}")`;
             cursor = match.index + match[0].length;
         }
         return result + css.slice(cursor);
@@ -98,7 +104,7 @@
         }
     }
 
-    async function fontFaceRules(usedFamilies, assetUrls, objectUrls) {
+    async function fontFaceRules(usedFamilies, assetUrls) {
         const rules = [];
         for (const sheet of document.styleSheets) {
             let sheetUrl;
@@ -118,15 +124,15 @@
                     .replace(/^['"]|['"]$/g, '')
                     .toLowerCase();
                 if (!usedFamilies.has(family)) continue;
-                rules.push(await inlineCssUrls(rule.cssText, sheetUrl, 'font', assetUrls, objectUrls));
+                rules.push(await inlineCssUrls(rule.cssText, sheetUrl, 'font', assetUrls));
             }
         }
         return rules.join('\n');
     }
 
-    async function inlineBackgroundImages(backgroundImages, assetUrls, objectUrls) {
+    async function inlineBackgroundImages(backgroundImages, assetUrls) {
         await Promise.all(backgroundImages.map(async ({ element, value }) => {
-            const embedded = await inlineCssUrls(value, location.href, 'background image', assetUrls, objectUrls);
+            const embedded = await inlineCssUrls(value, location.href, 'background image', assetUrls);
             element.style.setProperty('background-image', embedded);
         }));
     }
@@ -149,10 +155,10 @@
             left: '0px',
             right: 'auto',
             bottom: 'auto',
-            width: `${WIDTH}px`,
-            height: `${HEIGHT}px`,
-            minWidth: `${WIDTH}px`,
-            minHeight: `${HEIGHT}px`,
+            width: `${STAGE_WIDTH}px`,
+            height: `${STAGE_HEIGHT}px`,
+            minWidth: `${STAGE_WIDTH}px`,
+            minHeight: `${STAGE_HEIGHT}px`,
             maxWidth: 'none',
             maxHeight: 'none',
             margin: '0px',
@@ -163,59 +169,71 @@
         if (kind === 'video') clone.style.background = 'transparent';
     }
 
-    async function customFontFaceRule(family, fontObjectUrls, objectUrls) {
+    async function customFontFaceRule(family, fontDataUrls) {
         if (!/^ECVideoFont_[a-f0-9]{32}$/.test(family)) return '';
 
         const descriptor = window.eclyricsVideoFonts?.descriptor(family);
         if (!descriptor?.blob) return '';
 
-        let objectUrl = fontObjectUrls.get(family);
-        if (!objectUrl) {
-            objectUrl = objectUrlForBlob(descriptor.blob, 'selected Video Lyrics font', objectUrls);
-            fontObjectUrls.set(family, objectUrl);
+        let dataUrl = fontDataUrls.get(family);
+        if (!dataUrl) {
+            dataUrl = await blobAsDataUrl(descriptor.blob, 'selected Video Lyrics font');
+            fontDataUrls.set(family, dataUrl);
         }
-        return `@font-face{font-family:"${family}";src:url("${objectUrl}");font-weight:400;font-style:normal;font-display:block;}`;
+        return `@font-face{font-family:"${family}";src:url("${dataUrl}");font-weight:400;font-style:normal;font-display:block;}`;
     }
 
-    async function makeSvg(source, kind, fontObjectUrls, assetUrls, objectUrls) {
-        const clone = source.cloneNode(true);
+    async function makeSvg(source, kind, fontDataUrls, assetUrls, textLayer) {
+        const clone = source.cloneNode(textLayer?.type !== 'background');
         const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
         inlineComputedStyles(source, clone, assets);
-        await inlineBackgroundImages(assets.backgroundImages, assetUrls, objectUrls);
+        if (textLayer?.type === 'lyrics') {
+            assets.backgroundImages = assets.backgroundImages.filter(({ element }) => element !== clone);
+        }
+        await inlineBackgroundImages(assets.backgroundImages, assetUrls);
         const customFontRule = kind === 'video'
-            ? await customFontFaceRule(assets.videoFontFamily, fontObjectUrls, objectUrls)
+            ? await customFontFaceRule(assets.videoFontFamily, fontDataUrls)
             : '';
         fixedLogicalSize(clone, kind);
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
+        if (textLayer?.type === 'lyrics') {
+            clone.style.background = 'transparent';
+            clone.style.overflow = 'visible';
+            const lyricsStyle = clone.querySelector('#prompter-content').style;
+            // Computed styles include both physical and logical positioning.
+            lyricsStyle.top = lyricsStyle.insetBlockStart = `${TEXT_CACHE_PADDING}px`;
+        }
+        const logicalHeight = textLayer?.logicalHeight ?? STAGE_HEIGHT;
+        const rasterHeight = textLayer?.rasterHeight ?? HEIGHT;
 
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('xmlns', SVG_NS);
         svg.setAttribute('width', String(WIDTH));
-        svg.setAttribute('height', String(HEIGHT));
-        svg.setAttribute('viewBox', `0 0 ${WIDTH} ${HEIGHT}`);
+        svg.setAttribute('height', String(rasterHeight));
+        svg.setAttribute('viewBox', `0 0 ${STAGE_WIDTH} ${logicalHeight}`);
         const foreignObject = document.createElementNS(SVG_NS, 'foreignObject');
         foreignObject.setAttribute('x', '0');
         foreignObject.setAttribute('y', '0');
-        foreignObject.setAttribute('width', String(WIDTH));
-        foreignObject.setAttribute('height', String(HEIGHT));
+        foreignObject.setAttribute('width', String(STAGE_WIDTH));
+        foreignObject.setAttribute('height', String(logicalHeight));
 
         const htmlRoot = document.createElementNS(XHTML_NS, 'div');
         Object.assign(htmlRoot.style, {
-            width: `${WIDTH}px`,
-            height: `${HEIGHT}px`,
+            width: `${STAGE_WIDTH}px`,
+            height: `${logicalHeight}px`,
             overflow: 'hidden',
             margin: '0',
             padding: '0',
             position: 'relative',
-            background: kind === 'video' ? 'transparent' : '#000',
+            background: kind === 'video' || textLayer?.type === 'lyrics' ? 'transparent' : '#000',
         });
         if (kind === 'video') {
             const wrapper = document.createElementNS(XHTML_NS, 'div');
             Object.assign(wrapper.style, {
                 position: 'absolute',
                 inset: '0',
-                width: `${WIDTH}px`,
-                height: `${HEIGHT}px`,
+                width: `${STAGE_WIDTH}px`,
+                height: `${STAGE_HEIGHT}px`,
                 background: 'transparent',
             });
             wrapper.append(clone);
@@ -225,26 +243,45 @@
         }
 
         const style = document.createElementNS(XHTML_NS, 'style');
-        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls, objectUrls)}\n${customFontRule}`;
+        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls)}\n${customFontRule}`;
         htmlRoot.prepend(style);
         foreignObject.append(htmlRoot);
         svg.append(foreignObject);
-        return new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
+        return new XMLSerializer().serializeToString(svg);
     }
 
-    function loadImage(blob) {
+    function textLayoutStyle(content) {
+        return Array.from(content.style)
+            .filter(property => property !== 'top')
+            .map(property => [
+                property,
+                content.style.getPropertyValue(property),
+                content.style.getPropertyPriority(property),
+            ].join(':'))
+            .join(';');
+    }
+
+    function readTextTop(content) {
+        return /^-?(?:\d+\.?\d*|\.\d+)px$/.test(content.style.top) ? Number.parseFloat(content.style.top) : null;
+    }
+
+    function rasterizeImage(image, height) {
+        const raster = document.createElement('canvas');
+        raster.width = WIDTH;
+        raster.height = height;
+        const context = raster.getContext('2d');
+        if (!context) return null;
+        context.drawImage(image, 0, 0);
+        return raster;
+    }
+
+    function loadImage(svg) {
         return new Promise((resolve, reject) => {
-            const url = URL.createObjectURL(blob);
             const image = new Image();
-            image.onload = () => {
-                URL.revokeObjectURL(url);
-                resolve(image);
-            };
-            image.onerror = () => {
-                URL.revokeObjectURL(url);
-                reject(new Error('EC Lyrics could not copy the prompt layout into the NDI frame.'));
-            };
-            image.src = url;
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('EC Lyrics could not copy the prompt layout into the NDI frame.'));
+            // Chromium can taint canvas when a Blob-backed SVG contains foreignObject.
+            image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
         });
     }
 
@@ -304,22 +341,28 @@
 
         let active = false;
         let destroyed = false;
-        let inFlight = false;
+        let renderTask = null;
+        let sendTask = null;
+        let pendingPixels = null;
         let frameId = null;
-        let lastFrameAt = 0;
-        let fps = 60;
+        let lastFrameAt = -Infinity;
+        let fps = MAX_FPS;
         let frameCallback = null;
         let failureCallback = onError;
         let dirty = false;
-        let inFlightTask = Promise.resolve();
         let mutationObserver = null;
         let observedVideo = null;
         let videoFrameCallbackId = null;
         let fallbackFrameId = null;
         let animationWatchFrameId = null;
-        const fontObjectUrls = new Map();
-        const assetObjectUrls = new Map();
-        const objectUrls = new Set();
+        const fontDataUrls = new Map();
+        const assetDataUrls = new Map();
+        let videoOverlay = null;
+        let overlayRevision = 0;
+        let textLayers = null;
+        let textRevision = 0;
+        let textContent = null;
+        let textStyle = '';
         const onVideoStateChange = () => {
             requestFrame();
             followVideoFrames();
@@ -327,11 +370,46 @@
         };
         const onImageStateChange = () => requestFrame();
 
+        async function renderTextLayers() {
+            if (!textContent || readTextTop(textContent) === null) return null;
+            if (textLayers?.revision === textRevision) return textLayers;
+            const revision = textRevision;
+            const contentHeight = Math.max(textContent.offsetHeight, textContent.scrollHeight);
+            const rasterHeight = Math.ceil((contentHeight + 2 * TEXT_CACHE_PADDING) * HEIGHT / STAGE_HEIGHT);
+            if (!contentHeight || rasterHeight > MAX_TEXT_CACHE_HEIGHT) return null;
+            const layer = {
+                type: 'lyrics',
+                logicalHeight: rasterHeight * STAGE_HEIGHT / HEIGHT,
+                rasterHeight,
+            };
+            // The background and lyric bitmaps stay fixed while the live DOM's top drives scrolling.
+            const [backgroundImage, lyricsImage] = await Promise.all([
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, { type: 'background' }).then(loadImage),
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, layer).then(loadImage),
+            ]);
+            const background = rasterizeImage(backgroundImage, HEIGHT);
+            const lyrics = rasterizeImage(lyricsImage, rasterHeight);
+            if (!background || !lyrics || revision !== textRevision) return null;
+            textLayers = { revision, background, lyrics };
+            return textLayers;
+        }
+
         async function renderFrame() {
             if (destroyed) throw new Error('The NDI frame exporter has stopped.');
             if (document.fonts?.ready) await document.fonts.ready;
             const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
-            const svgImage = promptImage ? null : await loadImage(await makeSvg(source, kind, fontObjectUrls, assetObjectUrls, objectUrls));
+            const layers = active && kind === 'text' ? await renderTextLayers() : null;
+            const textTop = layers ? readTextTop(textContent) : null;
+            let svgImage = null;
+            if (!promptImage && textTop === null) {
+                const revision = overlayRevision;
+                if (active && kind === 'video' && videoOverlay?.revision === revision && !hasActiveAnimations()) {
+                    svgImage = videoOverlay.image;
+                } else {
+                    svgImage = await loadImage(await makeSvg(source, kind, fontDataUrls, assetDataUrls));
+                    if (active && kind === 'video') videoOverlay = { revision, image: svgImage };
+                }
+            }
             context.setTransform(1, 0, 0, 1, 0, 0);
             context.clearRect(0, 0, WIDTH, HEIGHT);
             if (kind === 'image') {
@@ -343,6 +421,9 @@
                 context.fillRect(0, 0, WIDTH, HEIGHT);
                 drawCover(context, activeVideo(source));
                 context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
+            } else if (textTop !== null) {
+                context.drawImage(layers.background, 0, 0);
+                context.drawImage(layers.lyrics, 0, (textTop - TEXT_CACHE_PADDING) * HEIGHT / STAGE_HEIGHT);
             } else {
                 context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
             }
@@ -360,13 +441,19 @@
         }
 
         function scheduleRender() {
-            if (!active || destroyed || !dirty || inFlight || frameId !== null) return;
+            if (!active || destroyed || !dirty || renderTask || frameId !== null) return;
             frameId = requestAnimationFrame(tick);
         }
 
         function requestFrame() {
             dirty = true;
             scheduleRender();
+        }
+
+        function requestPromptFrame() {
+            if (kind === 'video') overlayRevision++;
+            if (kind === 'text') textRevision++;
+            requestFrame();
         }
 
         function hasActiveAnimations() {
@@ -381,7 +468,7 @@
                 animationWatchFrameId = null;
                 if (!active || destroyed) return;
                 const stillActive = hasActiveAnimations();
-                requestFrame();
+                requestPromptFrame();
                 if (stillActive) followAnimationFrames();
             });
         }
@@ -402,7 +489,7 @@
             fallbackFrameId = requestAnimationFrame((now) => {
                 fallbackFrameId = null;
                 if (!active || destroyed) return;
-                if (now - lastFrameAt >= interval && !video.paused && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+                if (now - lastFrameAt + 0.5 >= interval && !video.paused && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                     requestFrame();
                 }
                 scheduleVideoFallback(video);
@@ -436,8 +523,21 @@
 
         function observePromptChanges() {
             mutationObserver?.disconnect();
-            mutationObserver = new MutationObserver(() => {
-                requestFrame();
+            mutationObserver = new MutationObserver((records = []) => {
+                if (kind === 'text') {
+                    const content = source.querySelector('#prompter-content');
+                    const style = content ? textLayoutStyle(content) : '';
+                    const scrollOnly = content && content === textContent && style === textStyle && records.length
+                        && records.every(record => record.type === 'attributes'
+                            && record.attributeName === 'style' && record.target === textContent);
+                    textContent = content;
+                    textStyle = style;
+                    if (scrollOnly) {
+                        requestFrame();
+                        return;
+                    }
+                }
+                requestPromptFrame();
                 followVideoFrames();
                 followAnimationFrames();
             });
@@ -456,7 +556,7 @@
                     source.addEventListener(eventName, onImageStateChange, true);
                 }
             }
-            window.addEventListener('resize', requestFrame);
+            window.addEventListener('resize', requestPromptFrame);
         }
 
         function stopObserving() {
@@ -471,49 +571,71 @@
                     source.removeEventListener(eventName, onImageStateChange, true);
                 }
             }
-            window.removeEventListener('resize', requestFrame);
+            window.removeEventListener('resize', requestPromptFrame);
             if (animationWatchFrameId !== null) cancelAnimationFrame(animationWatchFrameId);
             animationWatchFrameId = null;
             stopVideoFrames();
         }
 
-        async function tick(now) {
+        function failFrame(error) {
+            if (!active) return;
+            halt();
+            failureCallback(error);
+        }
+
+        function sendLatestFrame(pixels) {
+            if (!active || !frameCallback) return;
+            if (sendTask) {
+                // Keep only the latest frame while IPC is busy.
+                pendingPixels = pixels;
+                return;
+            }
+            sendTask = Promise.resolve()
+                .then(() => {
+                    if (active && frameCallback) return frameCallback(pixels, { width: WIDTH, height: HEIGHT });
+                })
+                .catch(failFrame)
+                .finally(() => {
+                    sendTask = null;
+                    const next = pendingPixels;
+                    pendingPixels = null;
+                    if (next) sendLatestFrame(next);
+                });
+        }
+
+        function tick(now) {
             frameId = null;
-            if (!active || destroyed || !dirty || inFlight) return;
+            if (!active || destroyed || !dirty || renderTask) return;
             const interval = 1000 / fps;
-            if (now - lastFrameAt < interval) {
+            if (now - lastFrameAt + 0.5 < interval) {
                 frameId = requestAnimationFrame(tick);
                 return;
             }
             dirty = false;
             lastFrameAt = now;
-            inFlight = true;
-            inFlightTask = (async () => {
-                const pixels = await renderFrame();
-                if (active && frameCallback) await frameCallback(pixels, { width: WIDTH, height: HEIGHT });
-            })();
-            try {
-                await inFlightTask;
-            } catch (error) {
-                if (active) {
-                    active = false;
-                    stopObserving();
-                    failureCallback(error);
-                }
-            } finally {
-                inFlight = false;
-                if (active && dirty) scheduleRender();
-            }
+            renderTask = renderFrame()
+                .then(sendLatestFrame)
+                .catch(failFrame)
+                .finally(() => {
+                    renderTask = null;
+                    scheduleRender();
+                });
+            return renderTask;
         }
 
-        async function stop() {
+        function halt() {
             active = false;
             dirty = false;
             frameCallback = null;
+            pendingPixels = null;
             if (frameId !== null) cancelAnimationFrame(frameId);
             frameId = null;
             stopObserving();
-            await inFlightTask;
+        }
+
+        async function stop() {
+            halt();
+            await Promise.all([renderTask, sendTask]);
         }
 
         async function destroy() {
@@ -521,12 +643,12 @@
             try {
                 await stop();
             } catch {
-                // Frame errors are reported through failureCallback; cleanup must still release assets.
+                // Frame failures have already been reported.
             } finally {
-                for (const url of objectUrls) URL.revokeObjectURL(url);
-                objectUrls.clear();
-                fontObjectUrls.clear();
-                assetObjectUrls.clear();
+                fontDataUrls.clear();
+                assetDataUrls.clear();
+                videoOverlay = null;
+                textLayers = null;
             }
         }
 
@@ -538,13 +660,18 @@
                 if (destroyed) throw new Error('The NDI frame exporter has stopped.');
                 if (typeof callback !== 'function') throw new TypeError('An NDI frame callback is required.');
                 if (active) return;
-                fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(60, options.fps)) : 60;
+                if (renderTask || sendTask) throw new Error('Wait for the NDI frame exporter to stop.');
+                fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(MAX_FPS, options.fps)) : MAX_FPS;
                 failureCallback = typeof options.onError === 'function' ? options.onError : onError;
                 frameCallback = callback;
                 active = true;
-                lastFrameAt = 0;
+                lastFrameAt = -Infinity;
+                if (kind === 'text') {
+                    textContent = source.querySelector('#prompter-content');
+                    textStyle = textContent ? textLayoutStyle(textContent) : '';
+                }
                 observePromptChanges();
-                requestFrame();
+                requestPromptFrame();
                 followVideoFrames();
                 followAnimationFrames();
             },

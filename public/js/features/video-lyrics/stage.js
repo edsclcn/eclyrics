@@ -142,7 +142,7 @@
                 let target = anchor.currentTime;
                 if (anchor.playing && Number.isFinite(anchor.sentAt)) target += Math.max(0, Date.now() - anchor.sentAt) / 1000 * anchor.playbackRate;
                 if (Number.isFinite(video.duration) && video.duration > 0) target %= video.duration;
-                try { if (Math.abs(video.currentTime - target) > 0.2) video.currentTime = target; } catch { /* The browser will apply the next time anchor after metadata loads. */ }
+                try { if (Math.abs(video.currentTime - target) > (anchor.seek ? 0.01 : 0.2)) video.currentTime = target; } catch { /* The browser will apply the next time anchor after metadata loads. */ }
             }
             if (anchor.playing && video.paused) video.play().catch(() => onError('Video playback needs a click. Click the prompter to start the background.', true));
             else if (!anchor.playing && !video.paused) video.pause();
@@ -154,6 +154,7 @@
                 sentAt: Number.isFinite(anchor.sentAt) ? anchor.sentAt : Date.now(),
                 playing: anchor.playing,
                 playbackRate: anchor.playbackRate,
+                seek: anchor.seek === true,
             };
             latestPlaybackRate = anchor.playbackRate;
             if (currentVideo) applyPlaybackAnchor(currentVideo, playbackAnchor);

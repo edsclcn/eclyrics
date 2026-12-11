@@ -55,23 +55,23 @@ test('Text, Image, and Video use the same Broadcast choices with NDI hidden outs
             kind: 'Text',
             path: 'public/modules/text-lyrics.html',
             dialogId: 'share-text-prompt-dialog',
-            idPrefix: 'share-text-prompt',
+            legacyPrefix: 'share-text-prompt',
         },
         {
             kind: 'Image',
             path: 'public/modules/image-lyrics.html',
             dialogId: 'image-prompt-share-dialog',
-            idPrefix: 'image-prompt-share',
+            legacyPrefix: 'image-prompt-share',
         },
         {
             kind: 'Video',
             path: 'public/modules/video-lyrics.html',
             dialogId: 'video-prompt-share-dialog',
-            idPrefix: 'video-prompt-share',
+            legacyPrefix: 'video-prompt-share',
         },
     ];
 
-    for (const { kind, path: modulePath, dialogId, idPrefix } of dialogs) {
+    for (const { kind, path: modulePath, dialogId, legacyPrefix } of dialogs) {
         const source = fs.readFileSync(path.join(repoRoot, modulePath), 'utf8');
         const dialog = divById(source, dialogId);
         assert.ok(dialog, `${kind} share dialog is present`);
@@ -84,9 +84,13 @@ test('Text, Image, and Video use the same Broadcast choices with NDI hidden outs
         assert.match(visibleText, /Revoke a link here to end access/i);
         assert.doesNotMatch(visibleText, /download|helper|credential|private address|one-time/i);
         assert.match(dialog, /id="[a-z-]+-broadcast-ndi-card"[^>]*hidden/,
-            `${kind} NDI card starts hidden until the desktop UI enables it`);
-        for (const suffix of ['create', 'copy', 'revoke', 'link', 'status']) {
-            assert.ok(dialog.includes(`id="${idPrefix}-${suffix}"`), `${kind} retains ${idPrefix}-${suffix}`);
+            `${kind} NDI card starts hidden until Windows desktop capability is confirmed`);
+        for (const output of ['display', 'ndi', 'link']) {
+            assert.ok(dialog.includes(`id="${kind.toLowerCase()}-broadcast-select-${output}"`), `${kind} can select ${output}`);
+        }
+        assert.ok(dialog.includes(`id="${kind.toLowerCase()}-broadcast-apply"`), `${kind} applies selected outputs together`);
+        for (const suffix of ['copy', 'revoke', 'link', 'status']) {
+            assert.ok(dialog.includes(`id="${legacyPrefix}-${suffix}"`), `${kind} retains ${legacyPrefix}-${suffix}`);
         }
     }
 
@@ -94,9 +98,29 @@ test('Text, Image, and Video use the same Broadcast choices with NDI hidden outs
     const imageController = fs.readFileSync(path.join(repoRoot, 'public/js/features/image-lyrics/index.js'), 'utf8');
     const videoController = fs.readFileSync(path.join(repoRoot, 'public/js/features/video-lyrics/output.js'), 'utf8');
     for (const controller of [textController, imageController, videoController]) {
-        assert.match(controller, /ndiCard\.hidden\s*=\s*!desktop/,
-            'browser Broadcast dialogs keep NDI hidden; desktop shows it');
+        assert.match(controller, /ndiCard\.hidden\s*=\s*!?(?:supported|windowsSupported)/,
+            'NDI visibility follows the platform capability');
+        assert.match(controller, /desktop\s*&&\s*tauriBridge\.isWindows/,
+            'NDI is offered only in the Windows desktop app; browser options remain display and link');
     }
+
+    assert.match(textController, /async function applySelectedOutputs\(\)[\s\S]*?externalSelected\.checked[\s\S]*?ndiSelected\.checked[\s\S]*?linkSelected\.checked/);
+    assert.match(imageController, /async function applyImageBroadcastOutputs\(\)[\s\S]*?externalSelected\.checked[\s\S]*?ndiSelected\.checked[\s\S]*?linkSelected\.checked/);
+    assert.match(videoController, /async function applyVideoBroadcastOutputs\(\)[\s\S]*?externalSelected\.checked[\s\S]*?ndiSelected\.checked[\s\S]*?linkSelected\.checked/);
+    assert.match(textController, /setOutputChoice\(elements\.externalSelected, externalActive\)/,
+        'reopening the chooser reflects an already-active external display');
+    assert.match(imageController, /setImageOutputChoice\(shareElements\.externalSelected,\s*imageExternalActive\)/,
+        'adding a destination to Image Lyrics reflects the active prompt');
+    assert.match(videoController, /setVideoOutputChoice\(shareElements\.externalSelected, Boolean\(promptOpen && \(externalActive \|\| textSyncExternal\)\)\)/,
+        'adding a destination to Video Lyrics reflects the active prompt and Text sync state');
+    assert.match(videoController, /textSyncExternal[\s\S]*?eclyricsIsTextOutputExternal/,
+        'Video sync can use the existing Text prompt as its paired destination');
+
+    const index = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/session.js'), 'utf8');
+    assert.match(videoController, /getShareState\?\.\('video'\)/);
+    assert.match(index, /text:\s*'share-prompter\.html'/);
+    assert.match(videoController, /createShareUrl\('share-video-prompter\.html'\)/);
+    assert.match(index, /rooms\.get\('text'\)\?\.ready/);
 });
 
 test('Downloads page stays discoverable after sign-in while the shared login fragment omits the app link', () => {
@@ -105,8 +129,14 @@ test('Downloads page stays discoverable after sign-in while the shared login fra
     const signIn = fs.readFileSync(path.join(repoRoot, 'public/modules/sign-in.html'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
 
+    const nav = app.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1] || '';
+    assert.match(nav, /data-panel="video"[\s\S]*?id="sidebar-desktop-download"[\s\S]*?data-panel="admin"/,
+        'desktop downloads appears after Video and before Admin in the sidebar');
     assert.match(app, /href="\/downloads"[^>]*aria-label="Desktop app downloads"/i,
         'the signed-in sidebar keeps its desktop downloads link');
+    const bootstrap = fs.readFileSync(path.join(repoRoot, 'public/js/core/app-bootstrap.js'), 'utf8');
+    assert.match(bootstrap, /desktopDownloadLink\s*&&\s*window\.eclyricsTauriBridge\?\.isTauri[\s\S]*?desktopDownloadLink\.hidden\s*=\s*true/,
+        'the desktop app hides its own download link');
     assert.doesNotMatch(signIn, /href=["'][^"']*downloads/i,
         'the shared sign-in fragment has no desktop download link in browser or Tauri');
     assert.doesNotMatch(signIn, /Looking for the desktop app/i);
@@ -117,6 +147,81 @@ test('Downloads page stays discoverable after sign-in while the shared login fra
     assert.doesNotMatch(downloads, /https?:\/\/[^\s"']*github\.com/i);
     assert.doesNotMatch(downloads, /\.exe|\.dmg|download="/i, 'the WIP page does not advertise unavailable binaries');
     assert.ok(config.hosting.rewrites.some(rewrite => rewrite.source === '/downloads' && rewrite.destination === '/downloads.html'));
+});
+
+test('decorative blue toolbar stripes are removed while visible keyboard focus remains', () => {
+    const textCss = fs.readFileSync(path.join(repoRoot, 'public/assets/css/index.css'), 'utf8');
+    const imageCss = fs.readFileSync(path.join(repoRoot, 'public/assets/css/image-lyrics.css'), 'utf8');
+    const ruleBody = (css, selector) => css.match(new RegExp(`${selector}\\s*\\{([^}]+)\\}`))?.[1] || '';
+    const textToolbar = ruleBody(textCss, '\\.lyrics-toolbar');
+    const imageToolbar = ruleBody(imageCss, '\\.image-lyrics-toolbar');
+
+    assert.ok(textToolbar);
+    assert.ok(imageToolbar);
+    assert.doesNotMatch(textToolbar, /border-left[^;]*var\(--blue-mid\)/);
+    assert.doesNotMatch(imageToolbar, /border-left[^;]*var\(--blue-mid\)/);
+    assert.match(textCss, /\.block-toolbar-title-btn:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--lyrics-focus-ring\)/s);
+    assert.match(imageCss, /\.image-lyrics-block:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--blue-mid\)/s);
+
+    const auth = fs.readFileSync(path.join(repoRoot, 'public/js/auth/auth.js'), 'utf8');
+    assert.match(auth, /setAdminNavVisibility\(window\.__eclyricsAuth\.isAdmin\)/,
+        'Admin navigation remains controlled by the existing admin permission check');
+});
+
+test('closing the Text external prompt clears its active display state', () => {
+    const editor = fs.readFileSync(path.join(repoRoot, 'public/js/features/editor/index.js'), 'utf8');
+    const openCheck = editor.match(/function isPrompterWindowOpen\(\)\s*\{[\s\S]*?\n\}/)?.[0] || '';
+    const activeGetter = editor.match(/window\.eclyricsIsTextOutputExternal\s*=\s*\(\)\s*=>\s*\{[\s\S]*?\n\};/)?.[0] || '';
+    assert.ok(openCheck && activeGetter, 'Text output tracks its external window state');
+
+    const window = {};
+    const context = {
+        window,
+        prompterPopupWindow: { closed: true },
+        prompterBoundTabId: 7,
+        textExternalOutputActive: true,
+    };
+    vm.runInNewContext(`${openCheck}\n${activeGetter}`, context);
+
+    assert.equal(window.eclyricsIsTextOutputExternal(), false);
+    assert.equal(context.prompterPopupWindow, null);
+    assert.equal(context.prompterBoundTabId, null);
+    assert.equal(context.textExternalOutputActive, false);
+});
+
+test('stopping Text NDI clears On while preserving an inactive pending Broadcast link choice', () => {
+    const controller = fs.readFileSync(path.join(repoRoot, 'public/js/features/prompt-sharing/session.js'), 'utf8');
+    const snippets = ['setOutputChoice', 'refreshOutputSelections', 'updateNdiControls'].map(name =>
+        controller.match(new RegExp(`function ${name}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n    \\}`))?.[0] || '');
+    assert.ok(snippets.every(Boolean), 'Text exposes the output refresh path used by its NDI stop handler');
+
+    const choice = () => ({ checked: false, disabled: false, nextElementSibling: { textContent: '' } });
+    const elements = {
+        dialog: { hidden: false }, ndiCard: {}, monitorWrap: {}, ndiStop: {}, ndiStatus: { textContent: '' },
+        externalSelected: choice(), ndiSelected: choice(), linkSelected: choice(),
+    };
+    const context = {
+        elements,
+        externalActive: false,
+        ndiActive: true,
+        tauriBridge: { isTauri: true, isWindows: true },
+        rooms: new Map(),
+        setNdiStatus() {},
+        window: { eclyricsIsTextOutputExternal: () => false },
+    };
+    vm.runInNewContext(`${snippets.join('\n')}\nthis.refreshOutputSelections = refreshOutputSelections; this.updateNdiControls = updateNdiControls;`, context);
+    context.updateNdiControls();
+    assert.equal(elements.ndiSelected.checked, true);
+    assert.equal(elements.ndiSelected.disabled, true);
+    assert.equal(elements.ndiSelected.nextElementSibling.textContent, 'On');
+
+    elements.linkSelected.checked = true;
+    context.ndiActive = false;
+    context.updateNdiControls();
+    assert.equal(elements.ndiSelected.checked, false, 'stopping NDI clears its active On state');
+    assert.equal(elements.ndiSelected.disabled, false);
+    assert.equal(elements.ndiSelected.nextElementSibling.textContent, 'Add');
+    assert.equal(elements.linkSelected.checked, true, 'refreshing NDI does not discard a pending link selection');
 });
 
 test('smart quote normalization converts apostrophe and double-quote variants by context', () => {
@@ -1186,7 +1291,7 @@ test('Video Lyrics preview keeps its output controls, selected background label,
 
     const previewActionStart = html.indexOf('<div class="video-lyrics-preview-actions">');
     const previewActions = html.slice(previewActionStart, html.indexOf('<section class="video-lyrics-appearance">', previewActionStart));
-    assert.match(previewActions, /id="video-lyrics-open"[^>]*>[\s\S]*?OPEN PROMPTER/);
+    assert.match(previewActions, /id="video-lyrics-open"[^>]*>[\s\S]*?Broadcast/);
     assert.match(previewActions, /id="video-lyrics-blank"/);
     assert.match(previewActions, /id="video-lyrics-font-trigger"/);
     assert.match(previewActions, /id="video-lyrics-background"/);

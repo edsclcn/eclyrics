@@ -157,11 +157,16 @@
         if (amount > 0 && paused) setPaused(false);
     }
 
-    function notifyState() {
+    let broadcastSeekVersion = 0;
+
+    function notifyState(seek = false) {
+        if (seek) broadcastSeekVersion++;
         sendToOpener({
             type: MESSAGE.state,
             currentIndex,
             scrollTop,
+            sampledAt: Date.now(),
+            seekVersion: broadcastSeekVersion,
             paused,
             speed,
         });
@@ -245,7 +250,7 @@
         notifyState();
     }
 
-    function setPaused(nextPaused) {
+    function setPaused(nextPaused, report = true) {
         paused = Boolean(nextPaused);
         if (paused) {
             cancelAnimationFrame(animationFrame);
@@ -255,7 +260,7 @@
             lastFrameTime = 0;
             animationFrame = requestAnimationFrame(tick);
         }
-        notifyState();
+        if (report) notifyState();
     }
 
     function tick(timestamp) {
@@ -297,16 +302,16 @@
                 setCurrentIndex(message.index);
                 break;
             case 'scrollBy':
-                setPaused(true);
+                setPaused(true, false);
                 scrollTop -= Number(message.delta) || 0;
                 renderScroll();
-                notifyState();
+                notifyState(true);
                 break;
             case 'top':
-                setPaused(true);
+                setPaused(true, false);
                 scrollTop = 0;
                 renderScroll();
-                notifyState();
+                notifyState(true);
                 break;
             case 'speed': {
                 setSpeed(message.speed);
@@ -364,10 +369,10 @@
     stage.addEventListener('wheel', (event) => {
         if (event.ctrlKey || event.metaKey) return;
         event.preventDefault();
-        setPaused(true);
+        setPaused(true, false);
         scrollTop = Math.max(0, Math.min(maxScrollTop(), scrollTop + event.deltaY));
         renderScroll();
-        notifyState();
+        notifyState(true);
     }, { passive: false });
     window.addEventListener('beforeunload', () => {
         cancelAnimationFrame(animationFrame);
@@ -425,24 +430,24 @@
                 break;
             case 'ArrowUp':
                 event.preventDefault();
-                setPaused(true);
+                setPaused(true, false);
                 scrollTop = Math.max(0, scrollTop - MANUAL_SCROLL_PX);
                 renderScroll();
-                notifyState();
+                notifyState(true);
                 break;
             case 'ArrowDown':
                 event.preventDefault();
-                setPaused(true);
+                setPaused(true, false);
                 scrollTop += MANUAL_SCROLL_PX;
                 renderScroll();
-                notifyState();
+                notifyState(true);
                 break;
             case 'KeyT':
                 event.preventDefault();
-                setPaused(true);
+                setPaused(true, false);
                 scrollTop = 0;
                 renderScroll();
-                notifyState();
+                notifyState(true);
                 break;
             case 'NumpadAdd':
                 event.preventDefault();

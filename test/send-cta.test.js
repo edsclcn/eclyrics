@@ -134,15 +134,15 @@ test('Image Send CTA remains disabled without images and enabled for a populated
 
     window.updatePreview();
     assert.equal(sendButton.disabled, true);
-    assert.equal(sendButton.title, 'Add content to the active lineup before sending');
+    assert.equal(sendButton.title, 'Add content to the active lineup before broadcasting');
 
     blocks[0].file = { name: 'photo.png', type: 'image/png' };
     window.updatePreview();
     assert.equal(sendButton.disabled, false);
-    assert.equal(sendButton.title, 'Send the active lineup to the prompter');
+    assert.equal(sendButton.title, 'Choose where to broadcast Image Lyrics');
 });
 
-test('Text and Image Send CTAs share label, dimensions, and disabled styling', () => {
+test('Text and Image Broadcast CTAs share label, dimensions, and disabled styling', () => {
     const textHtml = fs.readFileSync(path.join(repoRoot, 'public/modules/text-lyrics.html'), 'utf8');
     const imageHtml = fs.readFileSync(path.join(repoRoot, 'public/modules/image-lyrics.html'), 'utf8');
     const css = fs.readFileSync(path.join(repoRoot, 'public/assets/css/index.css'), 'utf8');
@@ -155,8 +155,8 @@ test('Text and Image Send CTAs share label, dimensions, and disabled styling', (
     assert.ok(textButton && imageButton);
     assert.match(textButton[0], /class="[^"]*preview-send-btn/);
     assert.match(imageButton[0], /class="[^"]*preview-send-btn/);
-    assert.match(textButton[1], /<span class="preview-send-btn-label">Send to prompter<\/span>/);
-    assert.match(imageButton[1], /<span class="preview-send-btn-label">Send to prompter<\/span>/);
+    assert.match(textButton[1], /<span class="preview-send-btn-label">Broadcast<\/span>/);
+    assert.match(imageButton[1], /<span class="preview-send-btn-label">Broadcast<\/span>/);
     assert.ok(dimensions && disabledStyle);
     for (const expected of ['width: 10rem', 'min-width: 10rem', 'height: 2.5rem']) {
         assert.ok(dimensions[1].includes(expected), `shared CTA style should include ${expected}`);

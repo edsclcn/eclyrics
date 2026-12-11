@@ -65,7 +65,7 @@ function createRouteHarness(pathname, { search = '', hash = '', ready = true, us
     };
 
     const start = editorSource.indexOf('    const panelRoutes = {');
-    const end = editorSource.indexOf("    const sendBtn = document.getElementById('send-prompter-btn');", start);
+    const end = editorSource.indexOf("    document.getElementById('selected-block-title-btn')?.addEventListener", start);
     assert.ok(start >= 0 && end > start, 'expected to locate the workspace route controller');
     vm.runInNewContext(editorSource.slice(start, end), { window, document, URL, URLSearchParams });
     return { window, document, navButtons, panels, listeners, historyCalls };

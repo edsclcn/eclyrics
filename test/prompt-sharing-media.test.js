@@ -783,7 +783,7 @@ test('Image and Video controllers bound shared asset types, sizes, and synchroni
     assert.match(image, /RASTER_MIME_TYPES=new Set\(\['image\/avif','image\/bmp','image\/gif','image\/jpeg','image\/png','image\/webp'\]\)/);
     assert.match(image, /snapshot\.blob\.size>MAX_SHARED_IMAGE_BYTES/);
     assert.match(image, /uploadAsset\(snapshot\.blob,'media',snapshot\.mimeType,'image'\)/);
-    assert.match(image, /kind:'image',mediaAssetId:assetId,blank:!snapshot\.blob,currentIndex:snapshot\.currentIndex,scrollTop:snapshot\.scrollTop,speed:snapshot\.speed,playing:snapshot\.playing,revision:imageShareRevision/);
+    assert.match(image, /kind:'image',mediaAssetId:assetId,blank:!snapshot\.blob,currentIndex:snapshot\.currentIndex,scrollTop:snapshot\.scrollTop,speed:snapshot\.speed,playing:snapshot\.playing,sampledAt:snapshot\.sampledAt,seekVersion:snapshot\.seekVersion,revision:imageShareRevision/);
 
     assert.match(video, /MAX_VIDEO_BYTES = 64 \* 1024 \* 1024/);
     assert.match(video, /VIDEO_MIME_TYPES = new Set\(\['video\/mp4', 'video\/ogg', 'video\/quicktime', 'video\/webm'\]\)/);

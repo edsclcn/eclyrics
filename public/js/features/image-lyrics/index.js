@@ -9,23 +9,22 @@ const empty=$('image-lyrics-preview-empty'), stage=$('image-lyrics-preview-stage
 const tauriBridge=window.eclyricsTauriBridge, nativeOutput=Boolean(tauriBridge?.isTauri);
 const ids={play:'image-lyrics-play',prev:'image-lyrics-prev',next:'image-lyrics-next',up:'image-lyrics-scroll-up',down:'image-lyrics-scroll-down',top:'image-lyrics-scroll-top',speed:'image-lyrics-speed'};
 const controls=Object.fromEntries(Object.entries(ids).map(([key,id])=>[key,$(id)]));
-const shareButton=$('image-lyrics-share'), shareDialog=$('image-prompt-share-dialog');
+const shareButton=sendBtn, shareDialog=$('image-prompt-share-dialog');
 const shareElements={
-    close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),create:$('image-prompt-share-create'),
+    close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),
     copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status'),
-    externalDisplay:$('image-broadcast-display'),monitorWrap:$('image-broadcast-monitor-wrap'),monitor:$('image-broadcast-monitor'),
-    ndiCard:$('image-broadcast-ndi-card'),ndiName:$('image-broadcast-ndi-name'),ndiButton:$('image-broadcast-ndi'),ndiStatus:$('image-broadcast-ndi-status'),ndiRuntimeLink:$('image-broadcast-ndi-runtime')
+    externalSelected:$('image-broadcast-select-display'),ndiSelected:$('image-broadcast-select-ndi'),linkSelected:$('image-broadcast-select-link'),apply:$('image-broadcast-apply'),ndiStop:$('image-broadcast-ndi-stop'),
+    monitorWrap:$('image-broadcast-monitor-wrap'),monitor:$('image-broadcast-monitor'),
+    ndiCard:$('image-broadcast-ndi-card'),ndiName:$('image-broadcast-ndi-name'),ndiStatus:$('image-broadcast-ndi-status'),ndiRuntimeLink:$('image-broadcast-ndi-runtime')
 };
 const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
 const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpeg','image/png','image/webp']);
 let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true, speed=.5, scrollTop=0;
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
-let imageShareTick=0;
-let imageNdiActive=false,imageNdiSessionId=null;
+let imageShareTick=0, imageShareSampledAt=0, imageShareSeekVersion=0;
+let imageNdiActive=false,imageNdiSessionId=null,imageExternalActive=false,imageChooserStateTimer=0;
 let pendingImageArrow='', pendingImageArrowAt=0;
-let pendingImageSendHold=null;
-const IMAGE_SEND_HOLD_MS=600, IMAGE_SEND_MOVE_TOLERANCE=8;
 function matchImageArrow(code,repeat=false){if(repeat)return false;if(code!=='ArrowLeft'&&code!=='ArrowRight'){pendingImageArrow='';pendingImageArrowAt=0;return false}const now=Date.now(),matched=pendingImageArrow===code&&now-pendingImageArrowAt<=400;pendingImageArrow=matched?'':code;pendingImageArrowAt=matched?0:now;return matched}
 function resetImageArrow(){pendingImageArrow='';pendingImageArrowAt=0}
 const tab=()=>tabs.find(t=>t.id===active), block=()=>tab()?.blocks[selected];
@@ -37,13 +36,13 @@ function imageShareError(text){shareStatus(text,true);status(text,true)}
 function liveImageNdiStatus(output){const width=output?.width,height=output?.height,resolution=Number.isInteger(width)&&width>0&&Number.isInteger(height)&&height>0?` at ${width} × ${height}`:'';return `NDI feed is live${resolution}. Select it in vMix or another NDI receiver.`}
 function updateBroadcastControls(){
     const desktop=Boolean(nativeOutput);
-    if(shareElements.ndiCard)shareElements.ndiCard.hidden=!desktop;
+    const supported=Boolean(desktop&&tauriBridge.isWindows);
+    if(shareElements.ndiCard)shareElements.ndiCard.hidden=!supported;
     if(shareElements.monitorWrap)shareElements.monitorWrap.hidden=!desktop;
-    if(!desktop)return;
-    const supported=Boolean(tauriBridge.isWindows);
-    if(shareElements.ndiButton)shareElements.ndiButton.disabled=!supported;
-    if(!supported){shareElements.ndiStatus.textContent='NDI feed is available in the Windows app.';shareElements.ndiStatus.classList.remove('is-error')}
-    else if(!imageNdiActive&&!shareElements.ndiStatus.textContent){shareElements.ndiStatus.textContent='Ready to send this prompt to an NDI receiver.';shareElements.ndiStatus.classList.remove('is-error')}
+    if(!supported){refreshImageOutputChoices();return}
+    if(shareElements.ndiStop)shareElements.ndiStop.hidden=!imageNdiActive;
+    if(!imageNdiActive&&!shareElements.ndiStatus.textContent){shareElements.ndiStatus.textContent='Ready to send this prompt to an NDI receiver.';shareElements.ndiStatus.classList.remove('is-error')}
+    refreshImageOutputChoices();
 }
 async function loadOutputMonitors(){
     if(!nativeOutput||!shareElements.monitor)return;
@@ -56,41 +55,59 @@ async function loadOutputMonitors(){
     }catch{shareElements.monitor.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='Could not list displays';shareElements.monitor.append(option)}
 }
 async function openImageExternalDisplay(){
-    closeImageShareDialog();
-    sendBtn?.click();
-    if(!nativeOutput)return;
-    if(!shareElements.monitor?.value)return;
-    const monitorIndex=Number(shareElements.monitor?.value);
-    if(!Number.isInteger(monitorIndex))return;
-    try{await new Promise(resolve=>setTimeout(resolve,180));await tauriBridge.moveOutputToMonitor('image',monitorIndex);await tauriBridge.focusControlWindow()}
-    catch(error){shareDialog.hidden=false;shareStatus(error?.message||'Could not move the prompt to that display.',true)}
+    open();
+    if(nativeOutput&&shareElements.monitor?.value){
+        const monitorIndex=Number(shareElements.monitor.value);
+        if(!Number.isInteger(monitorIndex))throw new Error('Choose an available display.');
+        await new Promise(resolve=>setTimeout(resolve,180));
+        await tauriBridge.moveOutputToMonitor('image',monitorIndex);
+        await tauriBridge.focusControlWindow();
+    }
+    imageExternalActive=true;
 }
-async function toggleImageNdiOutput(){
-    if(!nativeOutput||!tauriBridge.isWindows||!shareElements.ndiButton)return;
-    shareElements.ndiButton.disabled=true;
+async function startImageNdiOutput(){
+    if(imageNdiActive)return;
+    if(!nativeOutput||!tauriBridge.isWindows)throw new Error('NDI is available in the Windows app.');
     try{
-        if(imageNdiActive){await tauriBridge.stopNdiOutput('image');imageNdiActive=false;imageNdiSessionId=null;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');return}
         if(!lineup().length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
-        sendBtn?.click();
+        open();
         await new Promise(resolve=>setTimeout(resolve,180));
         if(!tauriBridge.isImageOutputOpen())throw new Error('Open the Image prompt before starting an NDI feed.');
         shareElements.ndiStatus.textContent='Starting NDI feed…';
         const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image');
-        imageNdiActive=true;imageNdiSessionId=output.sessionId;shareElements.ndiButton.textContent='Stop NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','true');shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();
-    }catch(error){shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error')}
-    finally{shareElements.ndiButton.disabled=false;updateBroadcastControls()}
+        imageNdiActive=true;imageNdiSessionId=output.sessionId;shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();updateBroadcastControls();
+    }catch(error){shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error');throw error}
+}
+async function stopImageNdiOutput(){
+    if(!imageNdiActive)return;
+    await tauriBridge.stopNdiOutput('image');imageNdiActive=false;imageNdiSessionId=null;
+    shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');updateBroadcastControls();
+}
+async function applyImageBroadcastOutputs(){
+    if(!shareElements.externalSelected.checked&&!shareElements.ndiSelected.checked&&!shareElements.linkSelected.checked){shareStatus('Choose at least one output.');return}
+    shareElements.apply.disabled=true;shareStatus('Starting selected outputs…');
+    try{
+        if(shareElements.externalSelected.checked&&!imageExternalActive)await openImageExternalDisplay();
+        if(shareElements.ndiSelected.checked&&!imageNdiActive)await startImageNdiOutput();
+        if(shareElements.linkSelected.checked&&!promptSharing()?.getShareState?.('image')?.ready){
+            if(!imageShareSnapshot().blob)throw new Error('Choose an image before creating a Broadcast link.');
+            await createImageShare();
+            if(!promptSharing()?.getShareState?.('image')?.ready)throw new Error('Could not create the Image Broadcast link. Try again.');
+        }
+        closeImageShareDialog();
+    }catch(error){shareStatus(typeof error==='string'?error:error?.message||'Could not start the selected outputs. Try again.',true)}
+    finally{shareElements.apply.disabled=false;updateImageShareControls()}
 }
 window.addEventListener('eclyrics-ndi-output-closed',event=>{
     const detail=event.detail;
     if(detail?.kind!=='image'||!imageNdiSessionId||detail.sessionId!==imageNdiSessionId)return;
     imageNdiActive=false;imageNdiSessionId=null;
-    shareElements.ndiButton.disabled=false;shareElements.ndiButton.textContent='Start NDI feed';shareElements.ndiButton.setAttribute('aria-pressed','false');
     shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped because the Image prompt closed.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateBroadcastControls();
 });
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
 function imageShareSnapshot(){
     const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));
-    return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
+    return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,sampledAt:imageShareSampledAt||Date.now(),seekVersion:imageShareSeekVersion,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
 }
 function sharedRasterMime(type,name=''){
     const value=String(type||'').split(';',1)[0].trim().toLowerCase();
@@ -108,44 +125,60 @@ function updateImageShareControls(){
     if(!shareDialog)return;
     const sharing=shareImageState(),remote=sharing?.remote||{};
     const activeImage=remote.ready&&remote.activeKind==='image';
-    const activeOther=Boolean(remote.activeKind&&remote.activeKind!=='image');
     if(!remote.shareToken&&imageShareToken){imageShareToken='';imageShareBlob=null;imageShareAssetId='';imageShareLastState=null}
-    shareElements.create.hidden=Boolean(activeImage||activeOther);
-    shareElements.create.disabled=!imageShareSignedIn||Boolean(remote.creating)||!currentImageItem()?.blob;
     shareElements.copy.hidden=!activeImage;
     shareElements.revoke.hidden=!activeImage;
     shareElements.link.hidden=!activeImage;
     const link=activeImage?sharing.api.createShareUrl('share-image-prompter.html'):'';
     if(shareElements.link.value!==link)shareElements.link.value=link;
+    if(shareElements.apply)shareElements.apply.disabled=!imageShareSignedIn;
     updateBroadcastControls();
 }
 function openImageShareDialog(){
     if(!shareDialog)return;
     shareDialog.hidden=false;
+    if(!imageChooserStateTimer)imageChooserStateTimer=window.setInterval(refreshImageOutputChoices,500);
     void loadOutputMonitors();
     updateBroadcastControls();
     const remote=shareImageState()?.remote;
     updateImageShareControls();
+    imageExternalActive=Boolean(popup&&!popup.closed&&imageExternalActive);
+    refreshImageOutputChoices();
+    shareElements.apply.disabled=!imageShareSignedIn;
     if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the active Broadcast link before creating another one.');
     else if(remote?.ready)shareStatus('Keep EC Lyrics open while people are viewing.');
     else if(remote?.creating)shareStatus('Creating Broadcast link…');
     else if(!currentImageItem()?.blob)shareStatus('Choose an image before creating a Broadcast link.');
     else shareStatus('');
 }
-function closeImageShareDialog(){shareDialog.hidden=true;shareButton?.focus()}
-function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
+function closeImageShareDialog(){shareDialog.hidden=true;if(imageChooserStateTimer){window.clearInterval(imageChooserStateTimer);imageChooserStateTimer=0}shareButton?.focus()}
+function isImagePromptOpen(){return nativeOutput?tauriBridge.isImageOutputOpen():Boolean(popup&&!popup.closed)}
+function refreshImageOutputChoices(){
+    if(!shareDialog||shareDialog.hidden)return;
+    if(imageExternalActive&&!isImagePromptOpen())imageExternalActive=false;
+    setImageOutputChoice(shareElements.externalSelected,imageExternalActive);
+    setImageOutputChoice(shareElements.ndiSelected,imageNdiActive);
+    const remote=shareImageState()?.remote;
+    setImageOutputChoice(shareElements.linkSelected,Boolean(remote?.ready&&remote.activeKind==='image'));
+}
+function setImageOutputChoice(input,active){
+    if(active){input.checked=true;input.disabled=true}
+    else if(input.disabled){input.checked=false;input.disabled=false}
+    input.nextElementSibling.textContent=active?'On':'Add'
+}
+function publishImageSnapshot(snapshot,allowPendingShare=false,force=false,propagateError=false){
     const sharing=shareImageState();
     if(!sharing?.remote.shareToken||(!allowPendingShare&&sharing.remote.activeKind!=='image'))return Promise.resolve();
     const key=snapshot.blob;
     const previous=imageShareLastState;
-    if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
+    if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&previous.seekVersion===snapshot.seekVersion&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
     const generation=++imageShareGeneration,token=sharing.remote.shareToken;
     imageShareQueue=imageShareQueue.catch(()=>{}).then(async()=>{
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
         let assetId=imageShareAssetId;
         if(snapshot.blob){
-            if(!snapshot.mimeType){imageShareError('This image type cannot be sent in a Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');return}
-            if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){imageShareError('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.');return}
+            if(!snapshot.mimeType){const error=new Error('This image type cannot be sent in a Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');if(propagateError)throw error;imageShareError(error.message);return}
+            if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){const error=new Error('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.');if(propagateError)throw error;imageShareError(error.message);return}
             if(imageShareToken!==token||snapshot.blob!==imageShareBlob){
                 const result=await sharing.api.uploadAsset(snapshot.blob,'media',snapshot.mimeType,'image');
                 if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
@@ -154,14 +187,17 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
             }
         }
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
-        if(!assetId){imageShareError('Choose an image before creating a Broadcast link.');return}
+        if(!assetId){const error=new Error('Choose an image before creating a Broadcast link.');if(propagateError)throw error;imageShareError(error.message);return}
         imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
-        const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
+        const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,sampledAt:snapshot.sampledAt,seekVersion:snapshot.seekVersion,revision:imageShareRevision};
         sharing.api.publishState(state);
         imageShareLastState={...snapshot};
         imageShareLastSentAt=Date.now();
         updateImageShareControls();
-    }).catch(error=>{if(sharing.api.getShareState('image').shareToken===token)imageShareError(error?.message||'Could not update the Image Broadcast.');});
+    }).catch(error=>{
+        if(propagateError)throw error;
+        if(sharing.api.getShareState('image').shareToken===token)imageShareError(error?.message||'Could not update the Image Broadcast.');
+    });
     return imageShareQueue;
 }
 function queueImageSharePublish(force=false){
@@ -173,21 +209,21 @@ function queueImageSharePublish(force=false){
 async function createImageShare(){
     const api=promptSharing(),remote=api?.getShareState?.('image'),snapshot=imageShareSnapshot();
     if(!api||remote?.activeKind)return;
-    if(!snapshot.blob){shareStatus('Choose an image before creating a Broadcast link.',true);return}
-    if(!snapshot.mimeType){shareStatus('This image type cannot be added to the Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.',true);return}
-    if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES){shareStatus('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.',true);return}
+    if(!snapshot.blob)throw new Error('Choose an image before creating a Broadcast link.');
+    if(!snapshot.mimeType)throw new Error('This image type cannot be added to the Broadcast. Use a PNG, JPEG, WebP, GIF, BMP, or AVIF image.');
+    if(snapshot.blob.size>MAX_SHARED_IMAGE_BYTES)throw new Error('This image is larger than the 64 MiB Broadcast limit. It still works in the local prompter.');
     let token;
     shareStatus('Creating Broadcast link…');
     try{
         token=await api.ensureShare('image');
-        await publishImageSnapshot(snapshot,true,true);
+        await publishImageSnapshot(snapshot,true,true,true);
         const current=api.getShareState('image');
         if(current.shareToken!==token||!current.ready)throw new Error('Could not create the Image Broadcast link. Try again.');
         shareStatus('Broadcast link ready. Keep EC Lyrics open while people are viewing.');
         void queueImageSharePublish();
     }catch(error){
         if(token)api.revoke(token,'image');
-        shareStatus(error?.message||'Could not create the Image Broadcast link. Try again.',true);
+        throw error;
     }
     updateImageShareControls();
 }
@@ -247,10 +283,10 @@ label.addEventListener('click',e=>{if(b.file){e.preventDefault();choose(i)}});
 ['dragenter','dragover'].forEach(k=>label.addEventListener(k,e=>{e.preventDefault();label.classList.add('is-dragging')}));
 ['dragleave','drop'].forEach(k=>label.addEventListener(k,e=>{e.preventDefault();label.classList.remove('is-dragging')}));
 label.addEventListener('drop',e=>assign(i,e.dataTransfer?.files?.[0]));a.onclick=e=>{if(e.target.closest('button,label,input'))return;choose(i)};a.onkeydown=e=>{if(e.target===a&&['Enter',' '].includes(e.key)){e.preventDefault();choose(i)}};a.append(label);return a}
-function renderBlocks(){resetImageSendHold();blocksEl.replaceChildren();tab().blocks.forEach((b,i)=>blocksEl.append(makeBlock(b,i,tab().blocks.length)));$('image-lyrics-selected-title').textContent=block()?.file?.name||('Block '+(selected+1))}
+function renderBlocks(){blocksEl.replaceChildren();tab().blocks.forEach((b,i)=>blocksEl.append(makeBlock(b,i,tab().blocks.length)));$('image-lyrics-selected-title').textContent=block()?.file?.name||('Block '+(selected+1))}
 function updatePreviewPosition(){if(preview.hidden||!preview.naturalWidth||!stage.clientWidth)return;const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,scrollScale=stage.clientWidth/1920,maxPreviewScroll=Math.max(0,renderedHeight-stage.clientHeight);preview.style.position='absolute';preview.style.left='0';preview.style.top=renderedHeight<=stage.clientHeight?(stage.clientHeight-renderedHeight)/2+'px':-Math.min(maxPreviewScroll,Math.max(0,scrollTop*scrollScale))+'px';preview.style.margin='0';preview.style.transform=''}
 function updatePreview(){const b=block(),sourceUrl=b?.url||'',visible=!!sourceUrl&&preview.dataset.previewFailedUrl!==sourceUrl;preview.hidden=!visible;empty.hidden=visible;if(visible){if(preview.dataset.previewUrl!==sourceUrl){preview.dataset.previewUrl=sourceUrl;preview.dataset.previewFailedUrl='';preview.onload=updatePreviewPosition;preview.onerror=()=>{if(preview.dataset.previewUrl!==sourceUrl||block()?.url!==sourceUrl)return;preview.dataset.previewFailedUrl=sourceUrl;preview.hidden=true;empty.hidden=false;preview.removeAttribute('src');status('Unable to preview this image. Choose another file.',true)};preview.src=sourceUrl}updatePreviewPosition()}else{preview.dataset.previewUrl='';preview.onload=null;preview.onerror=null;if(preview.hasAttribute('src'))preview.removeAttribute('src');preview.style.transform=''}
-const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Send the active lineup to the prompter':'Add content to the active lineup before sending';const enabled=has&&popup&&!popup.closed;Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
+const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Choose where to broadcast Image Lyrics':'Add content to the active lineup before broadcasting';const enabled=has&&popup&&!popup.closed;Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
 function render(){renderTabs();renderBlocks();updatePreview();queueImageSharePublish()}
 function send(m){if(popup&&!popup.closed){if(nativeOutput)tauriBridge.sendToImageOutput(m);else popup.postMessage(m,location.origin==='null'?'*':location.origin)}}
 function sendInit(){const l=lineup();send({type:prefix+'init',lineup:l,currentIndex:Math.max(0,l.findIndex(x=>x.blockIndex===selected)),speed,paused,scrollTop});queueImageSharePublish()}
@@ -305,39 +341,7 @@ async function loadLineup(file){
     }
 }
 function control(action,extra={}){send({type:prefix+'control',action,...extra})}
-function open(){if(!lineup().length){status('Add at least one image before sending it to the prompter.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
-function resetImageSendHold(){const hold=pendingImageSendHold;if(!hold)return;clearTimeout(hold.timer);clearTimeout(hold.visibilityTimer);cancelAnimationFrame(hold.animationFrame);hold.indicator.classList.remove('is-pending');hold.indicator.style.setProperty('--image-send-hold-progress','0deg');pendingImageSendHold=null}
-document.addEventListener('pointerdown',event=>{
-    if(!event.isPrimary||event.button!==0)return;
-    resetImageSendHold();
-    if(!panel.classList.contains('is-active'))return;
-    const target=event.target,article=target?.closest?.('.image-lyrics-block');
-    if(!article||target.closest?.('button, input'))return;
-    const currentTab=tab(),index=Array.prototype.indexOf.call(blocksEl.children,article),imageBlock=currentTab?.blocks[index];
-    if(!imageBlock?.file||article.getClientRects().length===0)return;
-    let indicator=article.querySelector('.image-lyrics-send-hold-indicator');
-    if(!indicator){indicator=document.createElement('span');indicator.className='image-lyrics-send-hold-indicator';indicator.setAttribute('aria-hidden','true');article.append(indicator)}
-    indicator.style.setProperty('--image-send-hold-progress','0deg');
-    const hold={pointerId:event.pointerId,tab:currentTab,block:imageBlock,article,indicator,startX:event.clientX,startY:event.clientY,startedAt:performance.now(),timer:0,visibilityTimer:0,animationFrame:0};
-    pendingImageSendHold=hold;
-    hold.visibilityTimer=setTimeout(()=>{if(pendingImageSendHold===hold)indicator.classList.add('is-pending')},140);
-    const updateProgress=now=>{if(pendingImageSendHold!==hold)return;const progress=Math.min((now-hold.startedAt)/IMAGE_SEND_HOLD_MS,1);indicator.style.setProperty('--image-send-hold-progress',`${progress*360}deg`);if(progress<1)hold.animationFrame=requestAnimationFrame(updateProgress)};
-    hold.animationFrame=requestAnimationFrame(updateProgress);
-    hold.timer=setTimeout(()=>{
-        if(pendingImageSendHold!==hold)return;
-        const index=hold.tab.blocks.indexOf(hold.block),valid=hold.tab===tab()&&active===hold.tab.id&&index>=0&&!!hold.block.file&&panel.classList.contains('is-active')&&hold.article.isConnected&&blocksEl.contains(hold.article)&&hold.article.getClientRects().length>0;
-        resetImageSendHold();
-        if(!valid)return;
-        selected=index;scrollTop=0;render();open();
-    },IMAGE_SEND_HOLD_MS);
-},true);
-document.addEventListener('pointermove',event=>{
-    const hold=pendingImageSendHold;if(!hold||event.pointerId!==hold.pointerId)return;
-    const dx=event.clientX-hold.startX,dy=event.clientY-hold.startY;
-    if(dx*dx+dy*dy>IMAGE_SEND_MOVE_TOLERANCE**2)resetImageSendHold();
-});
-const cancelImageSendForPointer=event=>{if(event.pointerId===pendingImageSendHold?.pointerId)resetImageSendHold()};
-document.addEventListener('pointerup',cancelImageSendForPointer);document.addEventListener('pointercancel',cancelImageSendForPointer);document.addEventListener('lostpointercapture',cancelImageSendForPointer);window.addEventListener('blur',resetImageSendHold);
+function open(){if(!lineup().length){status('Add at least one image before broadcasting.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
 exportButton.addEventListener('click',saveLineup);
 importButton.addEventListener('click',()=>importInput.click());
 importInput.addEventListener('change',event=>{
@@ -346,19 +350,18 @@ importInput.addEventListener('change',event=>{
     event.target.value='';
 });
 add.onclick=()=>{if(tabs.length>=10)return;const id=++tabId;tabs.push({id,name:'Tab '+id,blocks:Array.from({length:2},()=>({file:null,url:''}))});active=id;selected=0;render()};
-sendBtn.onclick=open;controls.play.onclick=()=>control('playPause');controls.prev.onclick=()=>control('previous');controls.next.onclick=()=>control('next');controls.up.onclick=()=>control('scrollBy',{delta:100});controls.down.onclick=()=>control('scrollBy',{delta:-100});controls.top.onclick=()=>control('top');
+sendBtn.onclick=openImageShareDialog;controls.play.onclick=()=>control('playPause');controls.prev.onclick=()=>control('previous');controls.next.onclick=()=>control('next');controls.up.onclick=()=>control('scrollBy',{delta:100});controls.down.onclick=()=>control('scrollBy',{delta:-100});controls.top.onclick=()=>control('top');
 controls.speed.oninput=()=>{speed=Number(controls.speed.value);$('image-lyrics-speed-value').value=speed.toFixed(1);control('speed',{speed})};
 function closeShortcuts(){shortcutsDialog.hidden=true;shortcutsButton.setAttribute('aria-expanded','false');shortcutsButton.focus()}
 shortcutsButton.onclick=()=>{shortcutsDialog.hidden=false;shortcutsButton.setAttribute('aria-expanded','true');shortcutsClose.focus()};
 shortcutsClose.onclick=closeShortcuts;shortcutsBackdrop.onclick=closeShortcuts;
-shareButton?.addEventListener('click',openImageShareDialog);
 shareElements.close?.addEventListener('click',closeImageShareDialog);
 shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
-shareElements.create?.addEventListener('click',()=>void createImageShare());
 shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
 shareElements.revoke?.addEventListener('click',revokeImageShare);
-shareElements.externalDisplay?.addEventListener('click',()=>void openImageExternalDisplay());
-shareElements.ndiButton?.addEventListener('click',()=>void toggleImageNdiOutput());
+shareElements.apply?.addEventListener('click',()=>void applyImageBroadcastOutputs());
+shareElements.ndiStop?.addEventListener('click',()=>void stopImageNdiOutput());
+[shareElements.externalSelected,shareElements.ndiSelected,shareElements.linkSelected].forEach(element=>element?.addEventListener('change',()=>{shareElements.apply.disabled=!imageShareSignedIn}));
 shareElements.ndiRuntimeLink?.addEventListener('click',event=>{
     if(!nativeOutput)return;
     event.preventDefault();
@@ -384,7 +387,7 @@ imageShareTick=window.setInterval(()=>{
         void queueImageSharePublish(true);
     }
 },250);
-window.addEventListener('pagehide',()=>window.clearInterval(imageShareTick),{once:true});
+window.addEventListener('pagehide',()=>{window.clearInterval(imageShareTick);if(imageChooserStateTimer)window.clearInterval(imageChooserStateTimer)},{once:true});
 updateImageShareControls();
 function handlePrompterMessage(message){
     if(typeof message?.type!=='string'||!message.type.startsWith(prefix))return;
@@ -392,7 +395,11 @@ function handlePrompterMessage(message){
     if(message.type!==prefix+'state')return;
     const item=lineup()[message.currentIndex],nextSelected=item?item.blockIndex:selected,selectionChanged=nextSelected!==selected;
     if(item)selected=nextSelected;
-    if(Number.isFinite(message.scrollTop))scrollTop=message.scrollTop;
+    if(Number.isFinite(message.scrollTop)){
+        scrollTop=message.scrollTop;
+        imageShareSampledAt=Number.isFinite(message.sampledAt)?message.sampledAt:Date.now();
+    }
+    if(Number.isSafeInteger(message.seekVersion))imageShareSeekVersion=message.seekVersion;
     if(typeof message.paused==='boolean')paused=message.paused;
     if(Number.isFinite(message.speed)){speed=message.speed;controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1)}
     if(selectionChanged)renderBlocks();
@@ -400,7 +407,7 @@ function handlePrompterMessage(message){
     queueImageSharePublish();
 }
 if(nativeOutput)tauriBridge.onImageOutputMessage(handlePrompterMessage);else window.addEventListener('message',e=>{if(e.source!==popup)return;handlePrompterMessage(e.data)});
-window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
+window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
 document.addEventListener('keydown', (event) => {
     if (!shortcutsDialog.hidden) {
         resetImageArrow();
@@ -450,7 +457,7 @@ document.addEventListener('keydown', (event) => {
     }
     if (!action) return;
     event.preventDefault();
-    if (action === 'send') open();
+    if (action === 'send') openImageShareDialog();
     else control(action, values);
 }, true);
 const id=++tabId;tabs.push({id,name:'Tab '+id,blocks:Array.from({length:2},()=>({file:null,url:''}))});active=id;render();

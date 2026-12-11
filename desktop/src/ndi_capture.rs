@@ -12,6 +12,8 @@ const FRAME_WIDTH: u32 = 1920;
 #[cfg(any(windows, test))]
 const FRAME_HEIGHT: u32 = 1080;
 #[cfg(any(windows, test))]
+const FRAME_RATE: i32 = 30;
+#[cfg(any(windows, test))]
 const BYTES_PER_PIXEL: usize = 4;
 #[cfg(any(windows, test))]
 const FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * BYTES_PER_PIXEL;
@@ -133,7 +135,7 @@ pub(crate) async fn ndi_push_frame(
 
         let result = tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            output.send_frame(&session_id, &pixels)
+            output.send_frame(&session_id, pixels)
         })
         .await
         .map_err(|_| "NDI could not send the prompt frame. Try again.".to_owned())?;
@@ -251,6 +253,7 @@ mod windows_backend {
         send_create: NdiSendCreateFn,
         send_destroy: NdiSendDestroyFn,
         send_video: NdiSendVideoV2Fn,
+        send_video_async: Option<NdiSendVideoV2Fn>,
         destroy: NdiDestroyFn,
     }
 
@@ -292,6 +295,13 @@ mod windows_backend {
                     .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
 
+            let send_video_async = unsafe {
+                library
+                    .get::<NdiSendVideoV2Fn>(b"NDIlib_send_send_video_async_v2\0")
+                    .ok()
+                    .map(|symbol| *symbol)
+            };
+
             if !unsafe { initialize() } {
                 return Err("The NDI runtime could not be initialized.".to_owned());
             }
@@ -301,6 +311,7 @@ mod windows_backend {
                 send_create,
                 send_destroy,
                 send_video,
+                send_video_async,
                 destroy,
             })
         }
@@ -316,6 +327,8 @@ mod windows_backend {
         library: Arc<NdiLibrary>,
         name: CString,
         instance: NdiSendInstance,
+        // Keep both the descriptor and its pixel storage alive until the SDK synchronizes.
+        pending_video: Option<(Box<NdiVideoFrameV2>, Vec<u8>)>,
     }
 
     // Each sender is accessed only while its ActiveNdiOutput mutex is locked.
@@ -336,7 +349,9 @@ mod windows_backend {
             let request = NdiSendCreate {
                 p_ndi_name: name.as_ptr(),
                 p_groups: std::ptr::null(),
-                clock_video: true,
+                // The prompt renderer paces frames at 30p and keeps only its newest
+                // pending frame while an earlier IPC send is still in flight.
+                clock_video: false,
                 clock_audio: false,
             };
             let instance = unsafe { (library.send_create)(&request) };
@@ -347,10 +362,11 @@ mod windows_backend {
                 library,
                 name,
                 instance,
+                pending_video: None,
             })
         }
 
-        fn send_rgba(&self, pixels: &[u8]) -> Result<(), String> {
+        fn send_rgba(&mut self, pixels: Vec<u8>) -> Result<(), String> {
             validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, pixels.len())?;
             let width = FRAME_WIDTH as i32;
             let height = FRAME_HEIGHT as i32;
@@ -358,7 +374,7 @@ mod windows_backend {
                 xres: width,
                 yres: height,
                 fourcc: u32::from_le_bytes(*b"RGBA"),
-                frame_rate_n: 60,
+                frame_rate_n: super::FRAME_RATE,
                 frame_rate_d: 1,
                 picture_aspect_ratio: width as f32 / height as f32,
                 frame_format_type: 1,
@@ -369,15 +385,22 @@ mod windows_backend {
                 timestamp: 0,
             };
 
-            // The synchronous NDI call consumes the owned blocking-task buffer
-            // before returning.
-            unsafe { (self.library.send_video)(self.instance, &frame) };
+            if let Some(send_video_async) = self.library.send_video_async {
+                let frame = Box::new(frame);
+                // Returning from this call releases the previous frame. The SDK
+                // can work on the new frame while the prompt renders again.
+                unsafe { send_video_async(self.instance, frame.as_ref()) };
+                self.pending_video = Some((frame, pixels));
+            } else {
+                unsafe { (self.library.send_video)(self.instance, &frame) };
+            }
             Ok(())
         }
     }
 
     impl Drop for NdiSender {
         fn drop(&mut self) {
+            // Sender destruction synchronizes any asynchronous send before fields drop.
             unsafe { (self.library.send_destroy)(self.instance) };
             let _ = &self.name;
         }
@@ -393,7 +416,7 @@ mod windows_backend {
         pub(super) fn send_frame(
             &mut self,
             expected_session_id: &str,
-            pixels: &[u8],
+            pixels: Vec<u8>,
         ) -> Result<(), String> {
             if !self.active || self.session_id != expected_session_id {
                 return Err(
@@ -445,7 +468,7 @@ mod windows_backend {
         pub(super) fn send_frame(
             &self,
             expected_session_id: &str,
-            pixels: &[u8],
+            pixels: Vec<u8>,
         ) -> Result<(), String> {
             let mut output = self.output.lock().map_err(|_| {
                 "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
@@ -633,13 +656,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_exact_1080p_rgba_frame_length() {
-        assert_eq!(FRAME_BYTE_LEN, 8_294_400);
+    fn accepts_exact_720p_rgba_frame_length() {
+        assert_eq!(FRAME_BYTE_LEN, 3_686_400);
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN).is_ok());
     }
 
     #[test]
-    fn rejects_non_1080p_frame_dimensions() {
+    fn rejects_non_720p_frame_dimensions() {
         assert!(validate_rgba_frame(FRAME_WIDTH - 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT - 1, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH + 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());

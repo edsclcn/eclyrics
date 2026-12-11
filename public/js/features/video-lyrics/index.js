@@ -618,7 +618,6 @@
     });
     get('hex').addEventListener('input', () => { const valid = /^#[\da-f]{6}$/i.test(get('hex').value); get('hex').setAttribute('aria-invalid', String(!valid)); if (valid) model.updateSettings({ color: get('hex').value }); });
     get('hex').addEventListener('change', () => { get('hex').value = model.getState().settings.color; get('hex').setAttribute('aria-invalid', 'false'); });
-    get('open').addEventListener('click', () => panel.dispatchEvent(new CustomEvent('video-lyrics-open', { bubbles: true })));
     get('background').addEventListener('click', event => {
         const backgrounds = window.eclyricsVideoBackgrounds;
         if (backgrounds?.openDialog) backgrounds.openDialog(event.currentTarget);

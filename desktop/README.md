@@ -272,29 +272,30 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   pages for Text, Image, or Video. Each mode has an independent link and up to
   two viewers per link. Viewers do not sign in. The desktop app builds viewer
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
-- **NDI feed** uses the selected Text, Image, or Video output DOM as the source
-  for 1920×1080 RGBA frames. The prompt page sends raw frame bytes through
-  Tauri IPC to the Rust NDI sender; frames are not base64-encoded or sent as
-  JSON. The source runs at a configured 60 fps, with a per-output gate that
-  drops a new frame while a previous send is still in flight. The selected
-  prompt must remain open. Covered-window repaint, pixel parity, actual frame
-  cadence, and CPU/memory use still need validation on Windows 10/11.
+  Text playback controls publish as soon as the controller reports them.
+  A large image, video, or font transfer can delay updates on the same link.
+- **NDI feed** targets 60 fps at 1280×720 RGBA from the selected Text, Image,
+  or Video output. The logical prompt layout stays at 1920×1080. Each frame
+  contains 3,686,400 raw bytes, reducing the bytes read back, transferred
+  through Tauri IPC, and copied per frame by 55.6% versus 1080p. The exporter
+  can render during a send and keeps only the newest frame waiting to go out.
+  The Windows sender uses the NDI SDK’s asynchronous send when available.
+  Keep the selected prompt open while broadcasting. Actual vMix
+  latency, frame cadence, and resource usage still need Windows testing.
 
-Text and Video SVG frames fetch same-origin CSS background images and active
-`@font-face` files once, then reference cached Blob URLs for each exporter's
-frames. The URLs are revoked when the exporter is destroyed. Image Lyrics draws
-its uploaded prompt image directly into the 1920×1080 frame canvas using the
-image's displayed position and scroll. These paths avoid external asset URLs or
-the uploaded image Blob in the SVG export, where they could taint canvas
-readback. Empty and error messages still use the existing SVG prompt renderer.
-Automated tests cover these readback paths; Windows WebView2 and vMix still need
+Text and Video render self-contained SVG overlays. The exporter embeds
+same-origin background images and active fonts as data URLs so canvas readback
+does not rely on loading external assets from the SVG. During Text scrolling,
+the exporter reuses cached background and lyric layers as the position changes.
+Video draws the active video onto the canvas and reuses the decoded lyrics
+overlay until the prompt changes. Built-in video files use the CORS header for
+`/assets/videos/**` in [firebase.json](../firebase.json).
+
+Image Lyrics draws the uploaded image directly into the frame at its displayed
+position and scroll offset. The exporter tolerates small timing variations near
+60 fps, and the native NDI sender uses the exporter's frame pacing. Windows
+WebView2 readback, visual parity, and scrolling smoothness in vMix still need
 manual validation.
-
-The frame exporter reads built-in Video backgrounds into a canvas. This branch
-adds `Access-Control-Allow-Origin: *` for `/assets/videos/**` in
-[`firebase.json`](../firebase.json), which must be included in the Firebase
-Hosting deployment before testing built-in Video NDI. No cache headers are
-changed by that rule.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
 current macOS app cannot start an NDI feed. The Windows CI builds bundle the

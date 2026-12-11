@@ -1,7 +1,7 @@
 {
   "name": "eclyrics-desktop",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.8",
   "scripts": {
     "tauri": "tauri",
     "build:desktop-assets": "tauri icon ../public/assets/images/logo.png --output icons && esbuild frontend/desktop-updater.mjs --bundle --format=iife --minify --outfile=../public/js/core/desktop-updater.bundle.js && node scripts/stage-desktop-frontend.mjs && node ../scripts/configure-prompt-sharing.js --optional --output desktop-frontend/js/features/prompt-sharing/rtc-config.js"

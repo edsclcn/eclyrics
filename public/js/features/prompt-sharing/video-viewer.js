@@ -33,6 +33,11 @@
     let revision = -1;
     let updateGeneration = 0;
     let stage = null;
+    let visualKey = null;
+    let pendingVisualUpdate = null;
+    let lastPlayback = null;
+    const MAX_PLAYBACK_ANCHOR_AGE_MS = 1000;
+    const MAX_PAUSE_OVERRUN_SECONDS = 0.35;
     let activeFontAssetId = null;
     let activeFontFamily = null;
     let desiredFontFamily = null;
@@ -157,6 +162,7 @@
             || !Number.isFinite(current.playback.currentTime) || current.playback.currentTime < 0
             || (current.playback.sentAt !== undefined && !Number.isFinite(current.playback.sentAt))
             || typeof current.playback.playing !== 'boolean'
+            || (current.playback.seek !== undefined && typeof current.playback.seek !== 'boolean')
             || !Number.isFinite(current.playback.playbackRate)
             || current.playback.playbackRate < 0.5 || current.playback.playbackRate > 2) return null;
 
@@ -209,11 +215,52 @@
         }
     }
 
+    function syncViewerPlayback(current, background) {
+        const now = Date.now();
+        const age = now - current.sentAt;
+        const playback = {
+            ...current,
+            sentAt: age >= 0 && age <= MAX_PLAYBACK_ANCHOR_AGE_MS ? current.sentAt : now,
+        };
+
+        // A late pause may arrive after the viewer has played a little past its
+        // target. Hold that frame, but honor larger corrections and source changes.
+        if (!current.playing && !current.seek && lastPlayback?.background === background) {
+            const local = stage.getPlaybackState?.();
+            const overrun = local?.currentTime - current.currentTime;
+            if (background && local?.playing && lastPlayback.playing
+                && overrun > 0 && overrun <= MAX_PAUSE_OVERRUN_SECONDS) {
+                playback.currentTime = local.currentTime;
+            } else if (!lastPlayback.playing && lastPlayback.requestedTime === current.currentTime) {
+                playback.currentTime = lastPlayback.appliedTime;
+            }
+        }
+        stage.syncPlayback(playback);
+        lastPlayback = {
+            background, playing: current.playing,
+            requestedTime: current.currentTime,
+            appliedTime: playback.currentTime,
+        };
+    }
+
     async function applyState(current) {
         const envelope = validateEnvelope(current);
         if (!envelope) return false;
         if (envelope.stale) return true;
         const generation = ++updateGeneration;
+        const payload = envelope.payload;
+        const background = payload.background?.url || null;
+        const nextVisualKey = JSON.stringify([
+            payload.text, payload.settings, payload.effectiveFontSize, background, envelope.fontAssetId,
+        ]);
+        // Periodic playback anchors carry unchanged text, style and media.
+        // Apply those immediately without reloading fonts or touching the stage DOM.
+        if (pendingVisualUpdate === null && nextVisualKey === visualKey) {
+            syncViewerPlayback(current.playback, background);
+            revision = current.revision;
+            statusPanel.hidden = true;
+            return true;
+        }
         desiredFontFamily = envelope.font?.family || null;
         if (envelope.fontAssetId) {
             try {
@@ -225,14 +272,22 @@
             }
         }
         if (generation !== updateGeneration || current.revision <= revision) return true;
-        const payload = envelope.payload;
         if (envelope.fontAssetId) payload.settings = { ...payload.settings, fontFamily: envelope.font.family };
         if (!renderer.validate(payload)) return false;
-        const applied = await stage.update(payload);
+        const update = stage.update(payload);
+        pendingVisualUpdate = update;
+        // Stage update starts selecting the background before awaiting fonts.
+        // Give it the playback anchor now so a delayed font cannot delay pause.
+        syncViewerPlayback(current.playback, background);
+        let applied;
+        try {
+            applied = await update;
+        } finally {
+            if (pendingVisualUpdate === update) pendingVisualUpdate = null;
+        }
         if (generation !== updateGeneration || current.revision <= revision) return true;
         if (!applied) return false;
-        const playback = { ...current.playback, sentAt: Number.isFinite(current.playback.sentAt) ? current.playback.sentAt : Date.now() };
-        stage.syncPlayback(playback);
+        visualKey = nextVisualKey;
         const nextFontAssetId = envelope.fontAssetId || null;
         const nextFontFamily = envelope.font?.family || null;
         if (activeFontFamily && activeFontFamily !== nextFontFamily) {
@@ -257,6 +312,9 @@
         previous?.close();
         stage?.destroy();
         stage = null;
+        visualKey = null;
+        pendingVisualUpdate = null;
+        lastPlayback = null;
         startButton.hidden = true;
         revision = -1;
 
