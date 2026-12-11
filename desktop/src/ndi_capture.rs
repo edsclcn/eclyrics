@@ -313,7 +313,7 @@ fn request_header_optional<'request>(
         .map(|value| {
             value
                 .to_str()
-                .map_err(|_| format!("NDI frame metadata `{name}` is invalid.".to_owned()))
+                .map_err(|_| format!("NDI frame metadata `{name}` is invalid."))
         })
         .transpose()
 }
