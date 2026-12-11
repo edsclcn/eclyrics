@@ -280,14 +280,15 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   prompt must remain open. Covered-window repaint, pixel parity, actual frame
   cadence, and CPU/memory use still need validation on Windows 10/11.
 
-Text and Video SVG frames embed same-origin CSS background images and the
-active `@font-face` files as cached data URLs before canvas rendering. Image
-Lyrics draws its uploaded prompt image directly into the 1920×1080 frame canvas,
-using the image's displayed position and scroll. These paths avoid leaving
-external asset URLs or the uploaded image Blob in the SVG export, where they
-could taint canvas readback. Empty and error messages still use the existing
-SVG prompt renderer. Automated tests cover these readback paths; Windows
-WebView2 and vMix still need manual validation.
+Text and Video SVG frames fetch same-origin CSS background images and active
+`@font-face` files once, then reference cached Blob URLs for each exporter's
+frames. The URLs are revoked when the exporter is destroyed. Image Lyrics draws
+its uploaded prompt image directly into the 1920×1080 frame canvas using the
+image's displayed position and scroll. These paths avoid external asset URLs or
+the uploaded image Blob in the SVG export, where they could taint canvas
+readback. Empty and error messages still use the existing SVG prompt renderer.
+Automated tests cover these readback paths; Windows WebView2 and vMix still need
+manual validation.
 
 The frame exporter reads built-in Video backgrounds into a canvas. This branch
 adds `Access-Control-Allow-Origin: *` for `/assets/videos/**` in
