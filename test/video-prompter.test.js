@@ -454,7 +454,7 @@ test('output reconnect sends full background and preview fitted size to reopened
     const window = { eclyricsVideoLyrics: api, eclyricsVideoFonts: { descriptor: family => family === descriptor.family ? descriptor : null }, eclyricsVideoStage: { CHANNEL: 'video', create: () => ({ update: async payload => { preview.push(payload); return true; }, destroy() {} }) }, addEventListener: (type, fn) => { listeners[type] = fn; }, open: () => { const popup = { closed: false, postMessage: message => sent.push(message), focus() {} }; popups.push(popup); return popup; } };
     const location = { origin: 'https://example.org' };
     vm.runInNewContext(read('video-lyrics/output.js'), { window, location, document: { getElementById() {}, querySelector: () => ({ style: { fontSize: '113.2px' } }) }, setInterval: () => 1, clearInterval() {} });
-    panelListeners['video-lyrics-open']();
+    api.openOutputWindow();
     const ready = (source, origin = location.origin) => listeners.message({ source, origin, data: { channel: 'video', type: 'ready' } });
     ready({}, location.origin); ready(popups[0], 'https://evil.org'); assert.equal(sent.length, 0);
     ready(popups[0]); await new Promise(resolve => setImmediate(resolve));
@@ -470,7 +470,7 @@ test('output reconnect sends full background and preview fitted size to reopened
     assert.equal(preview.at(-1).background, value.background, 'selecting a background refreshes the local Video preview');
     assert.equal(sent.at(-1).payload.background, value.background, 'selecting a background updates the open prompter');
     assert.equal(sent.at(-1).payload.background.name, 'worship-background.mp4', 'the custom background descriptor remains intact in the output update');
-    popups[0].closed = true; panelListeners['video-lyrics-open'](); ready(popups[1]); await new Promise(resolve => setImmediate(resolve));
+    popups[0].closed = true; api.openOutputWindow(); ready(popups[1]); await new Promise(resolve => setImmediate(resolve));
     assert.equal(sent.at(-1).payload.background, value.background); assert.equal(sent.at(-1).payload.font.blob, descriptor.blob); assert.equal(sent.at(-1).payload.effectiveFontSize, 113.2);
 });
 
@@ -506,7 +506,7 @@ test('video prompter playback errors show in background status, font errors stay
         clearInterval() {},
     });
 
-    panelListeners['video-lyrics-open']();
+    api.openOutputWindow();
     const popup = popups[0];
     const deliver = message => listeners.message({
         origin: location.origin,
