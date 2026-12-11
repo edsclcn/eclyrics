@@ -11,7 +11,101 @@
     const TEXT_CACHE_PADDING = 36; // Logical stage pixels at the 1080p output scale.
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+    const PROFILE_HISTORY = 900;
+    const PROFILE_REPORT_INTERVAL_MS = 5000;
     const kinds = new Set(['text', 'image', 'video']);
+    const frameProfiles = new WeakMap();
+    let activeExporter = null;
+
+    function monotonicNow() {
+        return globalThis.performance?.now?.() ?? Date.now();
+    }
+
+    function emptyFrameProfile(sequence) {
+        return {
+            sequence,
+            domCloneMs: null,
+            computedStyleMs: null,
+            assetInlineMs: null,
+            svgSerializeMs: null,
+            svgImageLoadMs: null,
+            rasterizeMs: null,
+            canvasComposeMs: null,
+            pixelReadbackMs: null,
+            renderMs: null,
+            framePacingMs: null,
+            frameAgeMs: null,
+            queueWaitMs: null,
+            frameStartAt: null,
+            textLayerBuilds: 0,
+            textLayerCacheHits: 0,
+            videoOverlayBuilds: 0,
+            videoOverlayCacheHits: 0,
+            coalescedUpdates: 0,
+            replacedFrames: 0,
+            queueDepth: 0,
+        };
+    }
+
+    function createProfileCollector(kind) {
+        const samples = new Map();
+        const counters = {
+            attemptedFrames: 0,
+            renderedFrames: 0,
+            coalescedUpdates: 0,
+            replacedFrames: 0,
+            nativeBusyDrops: 0,
+            acceptedFrames: 0,
+            textLayerBuilds: 0,
+            textLayerCacheHits: 0,
+            videoOverlayBuilds: 0,
+            videoOverlayCacheHits: 0,
+        };
+        function add(name, value) {
+            if (!Number.isFinite(value) || value < 0) return;
+            let window = samples.get(name);
+            if (!window) samples.set(name, window = { values: [], next: 0, count: 0 });
+            window.values[window.next] = value;
+            window.next = (window.next + 1) % PROFILE_HISTORY;
+            window.count = Math.min(window.count + 1, PROFILE_HISTORY);
+        }
+        function summary(window) {
+            if (!window.count) return { samples: 0, average: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+            const ordered = window.values.slice(0, window.count).sort((left, right) => left - right);
+            const percentile = rank => ordered[Math.min(ordered.length - 1, Math.ceil(rank * ordered.length) - 1)];
+            return {
+                samples: ordered.length,
+                average: ordered.reduce((sum, value) => sum + value, 0) / ordered.length,
+                p50: percentile(0.50),
+                p95: percentile(0.95),
+                p99: percentile(0.99),
+                max: ordered[ordered.length - 1],
+            };
+        }
+        return {
+            kind,
+            counters,
+            add,
+            reset() {
+                samples.clear();
+                for (const key of Object.keys(counters)) counters[key] = 0;
+            },
+            snapshot(sequence, queueDepth, inFlight, active, sessionId, profilingActive, profileCompleted) {
+                return {
+                    kind,
+                    sessionId,
+                    sequence,
+                    queueDepth,
+                    inFlight,
+                    active,
+                    profileActive: profilingActive,
+                    profileCompleted,
+                    ...counters,
+                    metrics: Object.fromEntries([...samples].map(([name, values]) => [name, summary(values)])),
+                };
+            },
+        };
+    }
 
     function assetError(label) {
         return new Error(`NDI could not embed the prompt ${label}. Make sure it loads in EC Lyrics, then restart the NDI feed.`);
@@ -183,17 +277,24 @@
         return `@font-face{font-family:"${family}";src:url("${dataUrl}");font-weight:400;font-style:normal;font-display:block;}`;
     }
 
-    async function makeSvg(source, kind, fontDataUrls, assetUrls, textLayer) {
+    async function makeSvg(source, kind, fontDataUrls, assetUrls, textLayer, profile) {
+        let startedAt = profile ? monotonicNow() : null;
         const clone = source.cloneNode(textLayer?.type !== 'background');
+        if (profile) profile.domCloneMs = (profile.domCloneMs ?? 0) + monotonicNow() - startedAt;
         const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
+        startedAt = profile ? monotonicNow() : null;
         inlineComputedStyles(source, clone, assets);
+        if (profile) profile.computedStyleMs = (profile.computedStyleMs ?? 0) + monotonicNow() - startedAt;
         if (textLayer?.type === 'lyrics') {
             assets.backgroundImages = assets.backgroundImages.filter(({ element }) => element !== clone);
         }
+        startedAt = profile ? monotonicNow() : null;
         await inlineBackgroundImages(assets.backgroundImages, assetUrls);
         const customFontRule = kind === 'video'
             ? await customFontFaceRule(assets.videoFontFamily, fontDataUrls)
             : '';
+        const fontRules = await fontFaceRules(assets.fontFamilies, assetUrls);
+        if (profile) profile.assetInlineMs = (profile.assetInlineMs ?? 0) + monotonicNow() - startedAt;
         fixedLogicalSize(clone, kind);
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
         if (textLayer?.type === 'lyrics') {
@@ -243,11 +344,14 @@
         }
 
         const style = document.createElementNS(XHTML_NS, 'style');
-        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls)}\n${customFontRule}`;
+        style.textContent = `${fontRules}\n${customFontRule}`;
         htmlRoot.prepend(style);
         foreignObject.append(htmlRoot);
         svg.append(foreignObject);
-        return new XMLSerializer().serializeToString(svg);
+        startedAt = profile ? monotonicNow() : null;
+        const serialized = new XMLSerializer().serializeToString(svg);
+        if (profile) profile.svgSerializeMs = (profile.svgSerializeMs ?? 0) + monotonicNow() - startedAt;
+        return serialized;
     }
 
     function textLayoutStyle(content) {
@@ -265,20 +369,26 @@
         return /^-?(?:\d+\.?\d*|\.\d+)px$/.test(content.style.top) ? Number.parseFloat(content.style.top) : null;
     }
 
-    function rasterizeImage(image, height) {
+    function rasterizeImage(image, height, profile) {
         const raster = document.createElement('canvas');
         raster.width = WIDTH;
         raster.height = height;
         const context = raster.getContext('2d');
         if (!context) return null;
+        const startedAt = profile ? monotonicNow() : null;
         context.drawImage(image, 0, 0);
+        if (profile) profile.rasterizeMs = (profile.rasterizeMs ?? 0) + monotonicNow() - startedAt;
         return raster;
     }
 
-    function loadImage(svg) {
+    function loadImage(svg, profile) {
+        const startedAt = profile ? monotonicNow() : null;
         return new Promise((resolve, reject) => {
             const image = new Image();
-            image.onload = () => resolve(image);
+            image.onload = () => {
+                if (profile) profile.svgImageLoadMs = (profile.svgImageLoadMs ?? 0) + monotonicNow() - startedAt;
+                resolve(image);
+            };
             image.onerror = () => reject(new Error('EC Lyrics could not copy the prompt layout into the NDI frame.'));
             // Chromium can taint canvas when a Blob-backed SVG contains foreignObject.
             image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -340,6 +450,9 @@
         if (!context) throw new Error('The NDI frame canvas is unavailable.');
 
         let active = false;
+        let profilingEnabled = false;
+        let profileCompleted = false;
+        let sessionId = null;
         let destroyed = false;
         let renderTask = null;
         let sendTask = null;
@@ -350,6 +463,11 @@
         let frameCallback = null;
         let failureCallback = onError;
         let dirty = false;
+        let dirtySince = null;
+        let frameSequence = 0;
+        let lastPacingMs = 0;
+        let reportAt = 0;
+        const profile = createProfileCollector(kind);
         let mutationObserver = null;
         let observedVideo = null;
         let videoFrameCallbackId = null;
@@ -370,9 +488,19 @@
         };
         const onImageStateChange = () => requestFrame();
 
-        async function renderTextLayers() {
+        async function renderTextLayers(frameProfile, profileThisFrame) {
             if (!textContent || readTextTop(textContent) === null) return null;
-            if (textLayers?.revision === textRevision) return textLayers;
+            if (textLayers?.revision === textRevision) {
+                if (profileThisFrame) {
+                    frameProfile.textLayerCacheHits++;
+                    profile.counters.textLayerCacheHits++;
+                }
+                return textLayers;
+            }
+            if (profileThisFrame) {
+                frameProfile.textLayerBuilds++;
+                profile.counters.textLayerBuilds++;
+            }
             const revision = textRevision;
             const contentHeight = Math.max(textContent.offsetHeight, textContent.scrollHeight);
             const rasterHeight = Math.ceil((contentHeight + 2 * TEXT_CACHE_PADDING) * HEIGHT / STAGE_HEIGHT);
@@ -384,32 +512,55 @@
             };
             // The background and lyric bitmaps stay fixed while the live DOM's top drives scrolling.
             const [backgroundImage, lyricsImage] = await Promise.all([
-                makeSvg(source, kind, fontDataUrls, assetDataUrls, { type: 'background' }).then(loadImage),
-                makeSvg(source, kind, fontDataUrls, assetDataUrls, layer).then(loadImage),
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, { type: 'background' }, profileThisFrame ? frameProfile : null)
+                    .then(svg => loadImage(svg, profileThisFrame ? frameProfile : null)),
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, layer, profileThisFrame ? frameProfile : null)
+                    .then(svg => loadImage(svg, profileThisFrame ? frameProfile : null)),
             ]);
-            const background = rasterizeImage(backgroundImage, HEIGHT);
-            const lyrics = rasterizeImage(lyricsImage, rasterHeight);
+            const background = rasterizeImage(backgroundImage, HEIGHT, profileThisFrame ? frameProfile : null);
+            const lyrics = rasterizeImage(lyricsImage, rasterHeight, profileThisFrame ? frameProfile : null);
             if (!background || !lyrics || revision !== textRevision) return null;
             textLayers = { revision, background, lyrics };
             return textLayers;
         }
 
-        async function renderFrame() {
+        async function renderFrame(pacingMs = 0, dirtyAt = null) {
             if (destroyed) throw new Error('The NDI frame exporter has stopped.');
+            const profileThisFrame = profilingEnabled;
+            const frameProfile = profileThisFrame ? emptyFrameProfile(++frameSequence) : null;
+            const profileStartedAt = profileThisFrame ? monotonicNow() : null;
+            if (profileThisFrame) {
+                frameProfile.sessionId = sessionId;
+                frameProfile.framePacingMs = pacingMs;
+                frameProfile.frameStartAt = dirtyAt ?? profileStartedAt;
+                profile.counters.attemptedFrames++;
+            }
             if (document.fonts?.ready) await document.fonts.ready;
             const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
-            const layers = active && kind === 'text' ? await renderTextLayers() : null;
+            const layers = active && kind === 'text' ? await renderTextLayers(frameProfile, profileThisFrame) : null;
             const textTop = layers ? readTextTop(textContent) : null;
             let svgImage = null;
             if (!promptImage && textTop === null) {
                 const revision = overlayRevision;
                 if (active && kind === 'video' && videoOverlay?.revision === revision && !hasActiveAnimations()) {
                     svgImage = videoOverlay.image;
+                    if (profileThisFrame && kind === 'video') {
+                        frameProfile.videoOverlayCacheHits++;
+                        profile.counters.videoOverlayCacheHits++;
+                    }
                 } else {
-                    svgImage = await loadImage(await makeSvg(source, kind, fontDataUrls, assetDataUrls));
+                    if (profileThisFrame && kind === 'video') {
+                        frameProfile.videoOverlayBuilds++;
+                        profile.counters.videoOverlayBuilds++;
+                    }
+                    svgImage = await loadImage(
+                        await makeSvg(source, kind, fontDataUrls, assetDataUrls, null, profileThisFrame ? frameProfile : null),
+                        profileThisFrame ? frameProfile : null,
+                    );
                     if (active && kind === 'video') videoOverlay = { revision, image: svgImage };
                 }
             }
+            const composeStartedAt = profileThisFrame ? monotonicNow() : null;
             context.setTransform(1, 0, 0, 1, 0, 0);
             context.clearRect(0, 0, WIDTH, HEIGHT);
             if (kind === 'image') {
@@ -427,9 +578,29 @@
             } else {
                 context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
             }
+            if (profileThisFrame) frameProfile.canvasComposeMs = monotonicNow() - composeStartedAt;
             try {
+                const readbackStartedAt = profileThisFrame ? monotonicNow() : null;
                 const data = context.getImageData(0, 0, WIDTH, HEIGHT).data;
-                return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                const pixels = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                if (profileThisFrame) {
+                    frameProfile.pixelReadbackMs = monotonicNow() - readbackStartedAt;
+                    frameProfile.renderMs = monotonicNow() - profileStartedAt;
+                    frameProfile.frameAgeMs = dirtyAt === null ? frameProfile.renderMs : monotonicNow() - dirtyAt;
+                    profile.counters.renderedFrames++;
+                    profile.add('domCloneMs', frameProfile.domCloneMs);
+                    profile.add('computedStyleMs', frameProfile.computedStyleMs);
+                    profile.add('assetInlineMs', frameProfile.assetInlineMs);
+                    profile.add('svgSerializeMs', frameProfile.svgSerializeMs);
+                    profile.add('rasterizeMs', frameProfile.rasterizeMs);
+                    profile.add('svgImageLoadMs', frameProfile.svgImageLoadMs);
+                    profile.add('canvasComposeMs', frameProfile.canvasComposeMs);
+                    profile.add('pixelReadbackMs', frameProfile.pixelReadbackMs);
+                    profile.add('renderMs', frameProfile.renderMs);
+                    profile.add('framePacingMs', frameProfile.framePacingMs);
+                }
+                if (profileThisFrame) frameProfiles.set(pixels, frameProfile);
+                return pixels;
             } catch (error) {
                 const isSecurityError = error?.name === 'SecurityError';
                 throw new Error(isSecurityError
@@ -446,6 +617,11 @@
         }
 
         function requestFrame() {
+            if (dirty) {
+                if (profilingEnabled) profile.counters.coalescedUpdates++;
+            } else {
+                dirtySince = profilingEnabled ? monotonicNow() : null;
+            }
             dirty = true;
             scheduleRender();
         }
@@ -585,10 +761,25 @@
 
         function sendLatestFrame(pixels) {
             if (!active || !frameCallback) return;
+            const frameProfile = frameProfiles.get(pixels) || null;
             if (sendTask) {
                 // Keep only the latest frame while IPC is busy.
+                if (pendingPixels) {
+                    const replaced = frameProfiles.get(pendingPixels);
+                    if (replaced) replaced.replacedFrames++;
+                    if (frameProfile) profile.counters.replacedFrames++;
+                }
+                if (frameProfile) {
+                    frameProfile.queueDepth = 1;
+                    frameProfile.queuedAt = monotonicNow();
+                }
                 pendingPixels = pixels;
                 return;
+            }
+            if (frameProfile) {
+                frameProfile.queueWaitMs = frameProfile.queuedAt ? monotonicNow() - frameProfile.queuedAt : 0;
+                frameProfile.frameAgeMs += frameProfile.queueWaitMs;
+                profile.add('queueWaitMs', frameProfile.queueWaitMs);
             }
             sendTask = Promise.resolve()
                 .then(() => {
@@ -612,8 +803,11 @@
                 return;
             }
             dirty = false;
+            const frameDirtyAt = dirtySince;
+            dirtySince = null;
+            lastPacingMs = Number.isFinite(lastFrameAt) ? now - lastFrameAt : 0;
             lastFrameAt = now;
-            renderTask = renderFrame()
+            renderTask = renderFrame(lastPacingMs, frameDirtyAt)
                 .then(sendLatestFrame)
                 .catch(failFrame)
                 .finally(() => {
@@ -636,6 +830,19 @@
         async function stop() {
             halt();
             await Promise.all([renderTask, sendTask]);
+            if (profilingEnabled) {
+                profilingEnabled = false;
+                profileCompleted = true;
+            }
+            window.eclyricsTauriBridge?.reportNdiDiagnostics?.(profile.snapshot(
+                frameSequence,
+                Number(Boolean(pendingPixels)),
+                Boolean(sendTask),
+                active,
+                sessionId,
+                profilingEnabled,
+                profileCompleted,
+            ));
         }
 
         async function destroy() {
@@ -649,13 +856,91 @@
                 assetDataUrls.clear();
                 videoOverlay = null;
                 textLayers = null;
+                if (activeExporter === exporter) activeExporter = null;
             }
         }
 
-        return {
+        const exporter = {
             width: WIDTH,
             height: HEIGHT,
             async renderOnce() { return renderFrame(); },
+            takeFrameProfile(pixels) {
+                const value = frameProfiles.get(pixels) || null;
+                if (value) {
+                    frameProfiles.delete(pixels);
+                    value.attemptedFrames = profile.counters.attemptedFrames;
+                    value.renderedFrames = profile.counters.renderedFrames;
+                    value.coalescedUpdates = profile.counters.coalescedUpdates;
+                    value.replacedFrames = profile.counters.replacedFrames;
+                    value.acceptedFrames = profile.counters.acceptedFrames;
+                    value.nativeBusyDrops = profile.counters.nativeBusyDrops;
+                }
+                return value;
+            },
+            recordBridgeResult(frameProfile, duration, result) {
+                if (!frameProfile || frameProfile.sessionId !== sessionId) return;
+                frameProfile.jsInvokeRoundTripMs = duration;
+                frameProfile.nativeQueueResult = result;
+                frameProfile.frameAgeMs = monotonicNow() - frameProfile.frameStartAt;
+                profile.add('jsInvokeRoundTripMs', duration);
+                profile.add('frameAgeMs', frameProfile.frameAgeMs);
+                if (result === 'droppedBusy') profile.counters.nativeBusyDrops++;
+                else if (result === 'sent') profile.counters.acceptedFrames++;
+                const now = monotonicNow();
+                if (reportAt === 0 || now - reportAt >= PROFILE_REPORT_INTERVAL_MS) {
+                    reportAt = now;
+                    window.eclyricsTauriBridge?.reportNdiDiagnostics?.(profile.snapshot(
+                        frameSequence,
+                        Number(Boolean(pendingPixels)),
+                        Boolean(sendTask),
+                        active,
+                        sessionId,
+                        profilingEnabled,
+                        profileCompleted,
+                    ));
+                }
+            },
+            getDiagnostics() {
+                return profile.snapshot(frameSequence, Number(Boolean(pendingPixels)), Boolean(sendTask), active, sessionId, profilingEnabled, profileCompleted);
+            },
+            setSession(value) {
+                if (typeof value !== 'string' || value === sessionId) return;
+                sessionId = value;
+                profile.reset();
+                profilingEnabled = false;
+                profileCompleted = false;
+                reportAt = 0;
+            },
+            async setProfiling(enabled, value) {
+                if (value !== sessionId) return false;
+                if (enabled && !active) return false;
+                if (enabled && !profilingEnabled) {
+                    profile.reset();
+                    profileCompleted = false;
+                    reportAt = 0;
+                    if (dirty) dirtySince = monotonicNow();
+                }
+                if (!enabled && profilingEnabled) {
+                    profilingEnabled = false;
+                    const currentRender = renderTask;
+                    if (currentRender) await currentRender;
+                    const currentSend = sendTask;
+                    if (currentSend) await currentSend;
+                    profileCompleted = true;
+                    window.eclyricsTauriBridge?.reportNdiDiagnostics?.(profile.snapshot(
+                        frameSequence,
+                        Number(Boolean(pendingPixels)),
+                        Boolean(sendTask),
+                        active,
+                        sessionId,
+                        false,
+                        true,
+                    ));
+                    return true;
+                }
+                profilingEnabled = Boolean(enabled);
+                return true;
+            },
             start(callback, options = {}) {
                 if (destroyed) throw new Error('The NDI frame exporter has stopped.');
                 if (typeof callback !== 'function') throw new TypeError('An NDI frame callback is required.');
@@ -680,7 +965,21 @@
             destroy,
             get active() { return active; },
         };
+        activeExporter = exporter;
+        return exporter;
     }
 
-    window.eclyricsNdiFrameExporter = { create, width: WIDTH, height: HEIGHT };
+    window.eclyricsNdiFrameExporter = {
+        create,
+        width: WIDTH,
+        height: HEIGHT,
+        takeFrameProfile(pixels) { return activeExporter?.takeFrameProfile(pixels) || null; },
+        recordBridgeResult(frameProfile, duration, result) {
+            activeExporter?.recordBridgeResult(frameProfile, duration, result);
+        },
+        getDiagnostics() { return activeExporter?.getDiagnostics() || null; },
+        setSession(value) { activeExporter?.setSession(value); },
+        setProfiling(enabled, value) { return activeExporter?.setProfiling(enabled, value) || false; },
+        isProfilingEnabled() { return Boolean(activeExporter?.getDiagnostics()?.profileActive); },
+    };
 })();

@@ -24,6 +24,7 @@ let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGener
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
 let imageShareTick=0, imageShareSampledAt=0, imageShareSeekVersion=0;
 let imageNdiActive=false,imageNdiSessionId=null,imageExternalActive=false,imageChooserStateTimer=0;
+const ndiDiagnosticsControls=nativeOutput&&tauriBridge.isWindows?tauriBridge.mountNdiDiagnosticsControls('image',shareElements.ndiCard,()=>({active:imageNdiActive,sessionId:imageNdiSessionId})):null;
 let pendingImageArrow='', pendingImageArrowAt=0;
 function matchImageArrow(code,repeat=false){if(repeat)return false;if(code!=='ArrowLeft'&&code!=='ArrowRight'){pendingImageArrow='';pendingImageArrowAt=0;return false}const now=Date.now(),matched=pendingImageArrow===code&&now-pendingImageArrowAt<=400;pendingImageArrow=matched?'':code;pendingImageArrowAt=matched?0:now;return matched}
 function resetImageArrow(){pendingImageArrow='';pendingImageArrowAt=0}
@@ -39,6 +40,7 @@ function updateBroadcastControls(){
     const supported=Boolean(desktop&&tauriBridge.isWindows);
     if(shareElements.ndiCard)shareElements.ndiCard.hidden=!supported;
     if(shareElements.monitorWrap)shareElements.monitorWrap.hidden=!desktop;
+    ndiDiagnosticsControls?.refresh();
     if(!supported){refreshImageOutputChoices();return}
     if(shareElements.ndiStop)shareElements.ndiStop.hidden=!imageNdiActive;
     if(!imageNdiActive&&!shareElements.ndiStatus.textContent){shareElements.ndiStatus.textContent='Ready to send this prompt to an NDI receiver.';shareElements.ndiStatus.classList.remove('is-error')}

@@ -125,21 +125,32 @@ class FakeCanvas extends FakeElement {
     }
 }
 
-function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fetchImpl, videoFontBlob } = {}) {
+function makeHarness({
+    kind = 'text', readbackError = null, styleSheets = [], fetchImpl, videoFontBlob,
+    deferSvgLoads = false, onSvgLoadStarted = () => {}, reportNdiDiagnostics = () => {},
+} = {}) {
     const rafs = new Map();
     const cancelled = [];
     const svgSources = [];
     const fetchRequests = [];
     const fileReaderCalls = [];
+    const pendingSvgLoads = [];
+    const reportedDiagnostics = [];
     const canvas = new FakeCanvas(() => { if (readbackError) throw readbackError; });
     let frameId = 0;
+    let clockNow = 0;
     let deliverMutations;
     let canvasCreated = false;
 
     class FakeImage {
         set src(value) {
             svgSources.push(value);
-            queueMicrotask(() => this.onload?.());
+            if (deferSvgLoads) {
+                pendingSvgLoads.push(() => this.onload?.());
+                onSvgLoadStarted();
+            } else {
+                queueMicrotask(() => this.onload?.());
+            }
         }
     }
 
@@ -208,6 +219,12 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         eclyricsVideoFonts: videoFontBlob
             ? { descriptor: () => ({ blob: videoFontBlob }) }
             : undefined,
+        eclyricsTauriBridge: {
+            reportNdiDiagnostics(snapshot) {
+                reportedDiagnostics.push(snapshot);
+                reportNdiDiagnostics(snapshot);
+            },
+        },
         addEventListener() {},
         removeEventListener() {},
     };
@@ -224,6 +241,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         MutationObserver: FakeMutationObserver,
         CSSRule: { FONT_FACE_RULE: 5 },
         HTMLMediaElement: { HAVE_CURRENT_DATA: 2 },
+        performance: { now: () => clockNow },
         location: { href: 'https://example.test/prompter.html', origin: 'https://example.test' },
         getComputedStyle(node) {
             return {
@@ -268,7 +286,16 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         svgSources,
         fetchRequests,
         fileReaderCalls,
+        reportedDiagnostics,
         cancelled,
+        now() { return clockNow; },
+        advanceClock(milliseconds) { clockNow += milliseconds; },
+        get pendingSvgLoadCount() { return pendingSvgLoads.length; },
+        releaseNextSvgLoad() {
+            const release = pendingSvgLoads.shift();
+            assert.ok(release, 'an SVG image load is pending');
+            release();
+        },
         mutate(records) { deliverMutations?.(records); },
         get queuedFrames() { return rafs.size; },
         async runFrame(timestamp = 1_000) {
@@ -298,6 +325,169 @@ test('Text, Image, and Video export from their existing EC Lyrics output stages 
         assert.equal(pixels.byteLength, BYTE_LENGTH);
         assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
     }
+});
+
+test('NDI profiling attaches bounded stage timings and increasing sequence numbers to frames', async () => {
+    const h = makeHarness({ kind: 'text' });
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+    exporter.setSession('profile-session');
+    exporter.start(() => 'sent');
+    await exporter.setProfiling(true, 'profile-session');
+
+    const firstPixels = await exporter.renderOnce();
+    const firstProfile = h.api.takeFrameProfile(firstPixels);
+    const secondPixels = await exporter.renderOnce();
+    const secondProfile = h.api.takeFrameProfile(secondPixels);
+
+    assert.equal(firstProfile.sequence, 1);
+    assert.equal(secondProfile.sequence, 2);
+    for (const name of ['domCloneMs', 'computedStyleMs', 'svgSerializeMs', 'svgImageLoadMs', 'canvasComposeMs', 'pixelReadbackMs', 'renderMs']) {
+        assert.ok(firstProfile[name] >= 0, `${name} is measured`);
+    }
+    assert.equal(h.api.takeFrameProfile(firstPixels), null, 'a frame profile is consumed once');
+    await exporter.destroy();
+});
+
+test('NDI profiling aggregates render stages only while the feed is active', async () => {
+    const h = makeHarness({ kind: 'text' });
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+
+    await exporter.renderOnce();
+    assert.equal(h.api.getDiagnostics().renderedFrames, 0, 'manual renderOnce does not enter the live feed counters');
+
+    exporter.start(() => 'sent');
+    exporter.setSession('profile-session');
+    await exporter.setProfiling(true, 'profile-session');
+    await h.runFrame(1_000);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.attemptedFrames, 1);
+    assert.equal(diagnostics.renderedFrames, 1);
+    assert.equal(diagnostics.metrics.domCloneMs.samples, 1);
+    assert.equal(diagnostics.metrics.pixelReadbackMs.samples, 1);
+    assert.equal(diagnostics.metrics.renderMs.samples, 1);
+    assert.ok(diagnostics.metrics.pixelReadbackMs.p95 >= 0);
+    await exporter.destroy();
+});
+
+test('NDI video overlay metrics count only Video builds and cache hits', async () => {
+    for (const kind of ['text', 'image']) {
+        const h = makeHarness({ kind });
+        const exporter = h.api.create({ kind, stage: h.stage });
+        exporter.setSession(`${kind}-overlay-metrics`);
+        exporter.start(() => 'sent');
+        await exporter.setProfiling(true, `${kind}-overlay-metrics`);
+        await exporter.renderOnce();
+        await exporter.renderOnce();
+
+        const diagnostics = h.api.getDiagnostics();
+        assert.equal(diagnostics.videoOverlayBuilds, 0, `${kind} fallback SVG is not a Video overlay build`);
+        assert.equal(diagnostics.videoOverlayCacheHits, 0, `${kind} fallback SVG is not a Video overlay cache hit`);
+        await exporter.destroy();
+    }
+
+    const h = makeHarness({ kind: 'video' });
+    const exporter = h.api.create({ kind: 'video', stage: h.stage });
+    exporter.setSession('video-overlay-metrics');
+    exporter.start(() => 'sent');
+    await exporter.setProfiling(true, 'video-overlay-metrics');
+    await exporter.renderOnce();
+    await exporter.renderOnce();
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.videoOverlayBuilds, 1, 'Video builds its overlay once');
+    assert.equal(diagnostics.videoOverlayCacheHits, 1, 'the next Video frame reuses the cached overlay');
+    await exporter.destroy();
+});
+
+test('NDI profiling is opt-in, session-bound, and freezes a completed snapshot when stopped', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.setSession('profile-session-1');
+    exporter.start(() => 'sent');
+
+    const unprofiledPixels = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(unprofiledPixels), null);
+    const unprofiled = h.api.getDiagnostics();
+    assert.deepEqual({
+        attemptedFrames: unprofiled.attemptedFrames,
+        renderedFrames: unprofiled.renderedFrames,
+        coalescedUpdates: unprofiled.coalescedUpdates,
+        replacedFrames: unprofiled.replacedFrames,
+        acceptedFrames: unprofiled.acceptedFrames,
+        nativeBusyDrops: unprofiled.nativeBusyDrops,
+    }, {
+        attemptedFrames: 0,
+        renderedFrames: 0,
+        coalescedUpdates: 0,
+        replacedFrames: 0,
+        acceptedFrames: 0,
+        nativeBusyDrops: 0,
+    }, 'disabled profiling leaves all frame counters at zero');
+    assert.deepEqual(JSON.parse(JSON.stringify(unprofiled.metrics)), {});
+    assert.equal(await exporter.setProfiling(true, 'stale-session'), false, 'a stale session cannot enable capture');
+    assert.equal(h.api.getDiagnostics().profileActive, false);
+
+    assert.equal(await exporter.setProfiling(true, 'profile-session-1'), true);
+    const profiledPixels = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(profiledPixels).sessionId, 'profile-session-1');
+    const beforeStop = h.api.getDiagnostics();
+    assert.equal(beforeStop.profileActive, true);
+    assert.equal(beforeStop.profileCompleted, false);
+    assert.equal(beforeStop.renderedFrames, 1);
+    assert.equal(beforeStop.metrics.renderMs.samples, 1);
+
+    assert.equal(await exporter.setProfiling(false, 'profile-session-1'), true);
+    const completed = h.api.getDiagnostics();
+    assert.equal(completed.profileActive, false);
+    assert.equal(completed.profileCompleted, true);
+    assert.equal(h.reportedDiagnostics.at(-1).profileCompleted, true, 'stopping reports the completed capture');
+
+    const pixelsAfterStop = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(pixelsAfterStop), null, 'frames after stop do not receive profiles');
+    const afterStop = h.api.getDiagnostics();
+    assert.equal(afterStop.renderedFrames, completed.renderedFrames);
+    assert.equal(afterStop.metrics.renderMs.samples, completed.metrics.renderMs.samples);
+    await exporter.destroy();
+});
+
+test('NDI frame age includes time blocked in rendering and sending from the first dirty update', async () => {
+    let announceSvgLoad;
+    const svgLoadStarted = new Promise(resolve => { announceSvgLoad = resolve; });
+    let announceSend;
+    const sendStarted = new Promise(resolve => { announceSend = resolve; });
+    let releaseSend;
+    const blockedSend = new Promise(resolve => { releaseSend = resolve; });
+    let capturedProfile;
+    const h = makeHarness({ kind: 'image', deferSvgLoads: true, onSvgLoadStarted: announceSvgLoad });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.setSession('age-session-1');
+    exporter.start(async pixels => {
+        capturedProfile = h.api.takeFrameProfile(pixels);
+        announceSend();
+        await blockedSend;
+        exporter.recordBridgeResult(capturedProfile, 40, 'sent');
+    });
+    await exporter.setProfiling(true, 'age-session-1');
+
+    h.advanceClock(20);
+    const renderTask = h.runFrame(1_000);
+    await svgLoadStarted;
+    h.advanceClock(30);
+    h.releaseNextSvgLoad();
+    await renderTask;
+    await sendStarted;
+
+    assert.ok(capturedProfile, 'the blocked render reaches the sender with its frame profile');
+    assert.equal(capturedProfile.frameAgeMs, 50, 'render age starts at the initial dirty update, not rasterization');
+    h.advanceClock(40);
+    releaseSend();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(capturedProfile.frameAgeMs, 90, 'send blocking is included in final frame age');
+    assert.equal(h.api.getDiagnostics().metrics.frameAgeMs.max, 90);
+    await exporter.destroy();
 });
 
 test('Video export draws the active background first, then the existing lyrics and scrim DOM snapshot', async () => {
@@ -621,6 +811,8 @@ test('NDI renders during a blocked send and only delivers the latest waiting fra
         delivered.push(pixels[0]);
         if (delivered.length === 1) await blockedPush;
     });
+    exporter.setSession('blocked-send-session');
+    await exporter.setProfiling(true, 'blocked-send-session');
 
     for (const [index, timestamp] of [1_000, 1_034, 1_068].entries()) {
         h.canvas.pixels = new Uint8ClampedArray(BYTE_LENGTH);
@@ -630,6 +822,12 @@ test('NDI renders during a blocked send and only delivers the latest waiting fra
     }
     assert.equal(h.canvas.readbackCalls.length, 3, 'capture continues while delivery is pending');
     assert.deepEqual(delivered, [1], 'only one native call runs at a time');
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.renderedFrames, 3);
+    assert.equal(diagnostics.replacedFrames, 1, 'the intermediate pending frame is counted as replaced');
+    assert.equal(diagnostics.queueDepth, 1, 'at most one fresh pending frame is retained');
+    assert.equal(diagnostics.inFlight, true, 'the first native callback remains in flight');
 
     releasePush();
     await new Promise(resolve => setImmediate(resolve));
