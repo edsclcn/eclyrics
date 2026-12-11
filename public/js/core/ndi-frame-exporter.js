@@ -7,7 +7,7 @@
     const STAGE_WIDTH = 1920;
     const STAGE_HEIGHT = 1080;
     const MAX_TEXT_CACHE_HEIGHT = 8192;
-    const TEXT_CACHE_PADDING = 32;
+    const TEXT_CACHE_PADDING = 36; // 24 whole pixels at the NDI output scale.
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
@@ -198,7 +198,9 @@
         if (textLayer?.type === 'lyrics') {
             clone.style.background = 'transparent';
             clone.style.overflow = 'visible';
-            clone.querySelector('#prompter-content').style.top = `${TEXT_CACHE_PADDING}px`;
+            const lyricsStyle = clone.querySelector('#prompter-content').style;
+            // Computed styles include both physical and logical positioning.
+            lyricsStyle.top = lyricsStyle.insetBlockStart = `${TEXT_CACHE_PADDING}px`;
         }
         const logicalHeight = textLayer?.logicalHeight ?? STAGE_HEIGHT;
         const rasterHeight = textLayer?.rasterHeight ?? HEIGHT;
