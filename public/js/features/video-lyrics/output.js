@@ -2,7 +2,8 @@
     const api = window.eclyricsVideoLyrics, renderer = window.eclyricsVideoStage;
     if (!api || !renderer) return;
     function isBackgroundPlaybackError(message) { return /background|video.*(?:playback|could not play|could not start)/i.test(message); }
-    const stage = renderer.create(document.getElementById('video-lyrics-preview-stage'), message => {
+    const previewHost = document.getElementById('video-lyrics-preview-stage');
+    const stage = renderer.create(previewHost, message => {
         if (isBackgroundPlaybackError(message)) api.backgroundStatus?.(message, true);
         else api.status(message, true);
     });
@@ -353,12 +354,13 @@
         })().finally(() => { sharePumpRunning = false; });
         return sharePumpPromise;
     }
-    function queueVideoShare(preview, effectiveFontSize, force = false) {
+    function queueVideoShare(preview, effectiveFontSize, force = false, seek = false) {
         const { remote } = currentShareState();
         if (!remote.shareToken || remote.activeKind !== 'video') return Promise.resolve();
         shareEnabled = true;
         if (remote.shareToken !== shareToken) resetShareAssets(remote.shareToken);
         const snapshot = makeShareSnapshot(preview, effectiveFontSize);
+        if (seek) snapshot.playback.seek = true;
         const signature = shareSignature(snapshot);
         if (!force && signature === shareLastSignature
             && (!snapshot.playback.playing || Date.now() - shareLastSentAt < 250)) return Promise.resolve();
@@ -430,12 +432,21 @@
             shareSignedIn = Boolean(user?.uid && !user.isAnonymous);
         }
         shareButton.disabled = !shareSignedIn;
-        sharePlaybackTick = window.setInterval(() => {
+        function sharePlayback(seek = false) {
             if (!shareEnabled) return;
             const preview = payload(true);
             const effective = Number.parseFloat(document.querySelector('#video-lyrics-preview-stage .video-stage-lyric')?.style.fontSize) || preview.settings.fontSize;
-            void queueVideoShare(preview, effective);
-        }, 250);
+            void queueVideoShare(preview, effective, seek, seek);
+        }
+        function onPlaybackEvent(event) {
+            if (event.target.classList?.contains('video-stage-video')) sharePlayback(event.type === 'seeked');
+        }
+        const playbackEvents = ['playing', 'pause', 'seeked'];
+        for (const name of playbackEvents) previewHost?.addEventListener(name, onPlaybackEvent, true);
+        window.addEventListener('pagehide', () => {
+            for (const name of playbackEvents) previewHost?.removeEventListener(name, onPlaybackEvent, true);
+        });
+        sharePlaybackTick = window.setInterval(sharePlayback, 250);
     }
     function payload(includeBackground) {
         const state = api.getState();

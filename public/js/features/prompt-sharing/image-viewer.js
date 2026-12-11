@@ -19,6 +19,7 @@
     let connectionAttempt = 0;
     let activeConnectionInfo = null;
     let revision = -1;
+    let lastState = null;
     let image = null;
     let imageAssetId = '';
     let scrollTop = 0;
@@ -139,13 +140,30 @@
 
     function applyState(current) {
         if (!validState(current)) return false;
+        const previous = lastState;
+        const sameImage = !current.blank && previous?.mediaAssetId === current.mediaAssetId
+            && !previous.blank && previous.currentIndex === current.currentIndex;
+        const samePosition = sameImage && previous.seekVersion === current.seekVersion;
+        const maxAnchorAge = 250;
+        const sampleAge = Number.isFinite(current.sampledAt) ? Date.now() - current.sampledAt : -1;
+        const age = sampleAge >= 0 && sampleAge <= maxAnchorAge ? sampleAge : 0;
+        const target = current.scrollTop + (current.playing ? current.speed * age * 0.06 : 0);
+        const latePause = !current.playing && samePosition
+            && (previous.playing || previous.scrollTop === current.scrollTop)
+            && scrollTop > target && scrollTop - target <= previous.speed * maxAnchorAge * 0.06;
+        const minorDrift = current.playing && previous?.playing && samePosition
+            && Math.abs(scrollTop - target) <= 2;
+        if (!latePause && !minorDrift) {
+            scrollTop = target;
+            lastFrameTime = 0;
+        }
         revision = current.revision;
+        lastState = current;
         speed = current.speed;
-        scrollTop = current.scrollTop;
         playing = current.playing;
 
         if (current.blank) {
-            showMessage('No image in the current block.');
+            if (!previous?.blank) showMessage('No image in the current block.');
         } else if (imageAssetId !== current.mediaAssetId) {
             imageAssetId = current.mediaAssetId;
             const nextImage = document.createElement('img');
@@ -382,6 +400,7 @@
             // A new peer connection transfers the current image under a new Blob URL.
             stopAnimation();
             revision = -1;
+            lastState = null;
             imageAssetId = '';
         }
         const deadlineAt = Date.now() + VIEWER_CONNECT_DEADLINE_MS;
@@ -397,6 +416,7 @@
         previous?.close();
         stopAnimation();
         revision = -1;
+        lastState = null;
         image?.removeAttribute?.('src');
         image = null;
         imageAssetId = '';

@@ -14,6 +14,11 @@ const BYTE_LENGTH = WIDTH * HEIGHT * 4;
 function makeStyle(values = {}) {
     return Object.assign(values, {
         setProperty(name, value) { this[name] = value; },
+        getPropertyValue(name) { return this[name] || ''; },
+        getPropertyPriority() { return ''; },
+        *[Symbol.iterator]() {
+            yield* Object.keys(this).filter(name => typeof this[name] === 'string');
+        },
     });
 }
 
@@ -64,6 +69,7 @@ class FakeElement {
 
     matches(selector) {
         if (selector === '*') return true;
+        if (selector.startsWith('#')) return this.id === selector.slice(1);
         const [tagName, className] = selector.split('.');
         return (!tagName || this.tagName.toLowerCase() === tagName.toLowerCase())
             && (!className || this.className.split(/\s+/).includes(className));
@@ -127,6 +133,8 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
     const fileReaderCalls = [];
     const canvas = new FakeCanvas(() => { if (readbackError) throw readbackError; });
     let frameId = 0;
+    let deliverMutations;
+    let canvasCreated = false;
 
     class FakeImage {
         set src(value) {
@@ -181,14 +189,19 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
 
     class FakeMutationObserver {
         constructor(callback) { this.callback = callback; }
-        observe() {}
-        disconnect() {}
+        observe() { deliverMutations = this.callback; }
+        disconnect() { deliverMutations = undefined; }
     }
 
     const document = {
         styleSheets,
         fonts: { ready: Promise.resolve() },
-        createElement(tagName) { return tagName === 'canvas' ? canvas : new FakeElement(tagName); },
+        createElement(tagName) {
+            if (tagName !== 'canvas') return new FakeElement(tagName);
+            if (canvasCreated) return new FakeCanvas();
+            canvasCreated = true;
+            return canvas;
+        },
         createElementNS(_namespace, tagName) { return new FakeElement(tagName); },
     };
     const window = {
@@ -256,6 +269,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         fetchRequests,
         fileReaderCalls,
         cancelled,
+        mutate(records) { deliverMutations?.(records); },
         get queuedFrames() { return rafs.size; },
         async runFrame(timestamp = 1_000) {
             const [id, callback] = rafs.entries().next().value || [];
@@ -410,6 +424,35 @@ test('Text export caches fetched lyricsBg and active font data URLs across frame
     assert.equal(h.fetchRequests.some(url => url.endsWith('/unused.woff2')), false, 'unused font files are not fetched');
 });
 
+test('active Text scroll repositions cached raster layers and invalidates them for content changes', async () => {
+    const h = makeHarness();
+    const content = new FakeHTMLElement('div', { id: 'prompter-content' });
+    Object.assign(content, { offsetHeight: 700, scrollHeight: 700 });
+    content.style.top = '0px';
+    h.stage.append(content);
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+    exporter.start(() => {});
+    await h.runFrame(1_000);
+    assert.equal(h.svgSources.length, 2, 'the background and lyrics are rasterized separately');
+    const [firstBackground, firstLyrics] = h.canvas.draws;
+    assert.ok(firstBackground[0] instanceof FakeCanvas);
+    assert.ok(firstLyrics[0] instanceof FakeCanvas);
+
+    content.style.top = '-90px';
+    h.mutate([{ type: 'attributes', target: content, attributeName: 'style' }]);
+    await h.runFrame(1_017);
+    const [nextBackground, nextLyrics] = h.canvas.draws.slice(-2);
+    assert.equal(h.svgSources.length, 2, 'scroll does not serialize or decode another SVG');
+    assert.equal(nextBackground[0], firstBackground[0]);
+    assert.equal(nextLyrics[0], firstLyrics[0]);
+    assert.equal(nextLyrics[2] - firstLyrics[2], -60, 'the live logical offset maps to 720p');
+
+    h.mutate([{ type: 'childList', target: content }]);
+    await h.runFrame(1_034);
+    assert.equal(h.svgSources.length, 4, 'content changes rebuild cached layers');
+    await exporter.destroy();
+});
+
 test('Text export explains when a prompt background cannot be fetched for NDI', async () => {
     const h = makeHarness({
         kind: 'text',
@@ -552,6 +595,32 @@ test('NDI frame pump allows only one frame callback in flight and honors stop du
 
     assert.equal(sentFrames, 1);
     assert.equal(h.queuedFrames, 0, 'stopping prevents a new NDI frame after the pending send');
+});
+
+test('NDI renders during a blocked send and only delivers the latest waiting frame', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    let releasePush;
+    const blockedPush = new Promise(resolve => { releasePush = resolve; });
+    const delivered = [];
+    exporter.start(async pixels => {
+        delivered.push(pixels[0]);
+        if (delivered.length === 1) await blockedPush;
+    });
+
+    for (const [index, timestamp] of [1_000, 1_017, 1_034].entries()) {
+        h.canvas.pixels = new Uint8ClampedArray(BYTE_LENGTH);
+        h.canvas.pixels[0] = index + 1;
+        if (index) h.stage.dispatchEvent('load');
+        await h.runFrame(timestamp);
+    }
+    assert.equal(h.canvas.readbackCalls.length, 3, 'capture continues while delivery is pending');
+    assert.deepEqual(delivered, [1], 'only one native call runs at a time');
+
+    releasePush();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(delivered, [1, 3], 'the intermediate frame is dropped rather than replayed');
+    await exporter.destroy();
 });
 
 test('canvas security errors become a clear Video source CORS error', async () => {

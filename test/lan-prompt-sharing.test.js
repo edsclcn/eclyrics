@@ -87,6 +87,10 @@ function makeViewerHarness(hash, { diagnostics, rtcCalls, startTime = 10_000 } =
     const timerHistory = new Map();
     let nextTimerId = 1;
     let clock = startTime;
+    let parseCount = 0;
+    const animationFrames = new Map();
+    let nextAnimationFrame = 1;
+    elements.get('prompter-content').scrollHeight = 1080;
     const storageAccesses = [];
     const firebaseAccesses = [];
 
@@ -171,6 +175,7 @@ function makeViewerHarness(hash, { diagnostics, rtcCalls, startTime = 10_000 } =
     };
     class MockDOMParser {
         parseFromString(markup) {
+            ++parseCount;
             const textContent = String(markup).replace(/<[^>]*>/g, '');
             return { body: { childNodes: [{ nodeType: 3, textContent }] } };
         }
@@ -190,7 +195,13 @@ function makeViewerHarness(hash, { diagnostics, rtcCalls, startTime = 10_000 } =
         URL,
         URLSearchParams,
         Date: TestDate,
-        performance: { now: () => 1 },
+        performance: { now: () => clock },
+        requestAnimationFrame(callback) {
+            const id = nextAnimationFrame++;
+            animationFrames.set(id, callback);
+            return id;
+        },
+        cancelAnimationFrame(id) { animationFrames.delete(id); },
         firebase,
         localStorage: { setItem() { storageAccesses.push('global localStorage'); } },
         sessionStorage: { setItem() { storageAccesses.push('global sessionStorage'); } },
@@ -218,6 +229,14 @@ function makeViewerHarness(hash, { diagnostics, rtcCalls, startTime = 10_000 } =
             timer.callback();
         },
         advanceTime(amount) { clock += amount; },
+        runAnimationFrame(amount) {
+            clock += amount;
+            const [id, callback] = animationFrames.entries().next().value || [];
+            assert.ok(callback, 'an animation frame is scheduled');
+            animationFrames.delete(id);
+            callback(clock);
+        },
+        get parsedPrompts() { return parseCount; },
         now() { return clock; },
         pagehide() { windowListeners.get('pagehide')?.({}); },
     };
@@ -257,12 +276,12 @@ function makeDiagnosticRecorder() {
 
 test('LAN viewer has no Firebase or persistent-storage path and connects only after a button gesture', () => {
     const html = fs.readFileSync(path.join(repoRoot, 'public/share-prompter.html'), 'utf8');
-    const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)].map((match) => match[1]);
+    const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)].map((match) => match[1].split('?')[0]);
     assert.deepEqual(scripts, [
-        'js/features/prompt-sharing/local-network-access.js?v=20261208-lna-connection-watchdog',
-        'js/features/prompt-sharing/rtc-config.js?v=20261209-browser-sharing',
-        'js/features/prompt-sharing/rtc-transport.js?v=20261209-browser-sharing',
-        'js/features/prompt-sharing/viewer.js?v=20261209-browser-sharing',
+        'js/features/prompt-sharing/local-network-access.js',
+        'js/features/prompt-sharing/rtc-config.js',
+        'js/features/prompt-sharing/rtc-transport.js',
+        'js/features/prompt-sharing/viewer.js',
     ]);
     assert.doesNotMatch(viewerSource, /\b(?:firebase|localStorage|sessionStorage|indexedDB|fetch)\b/i);
 
@@ -544,6 +563,48 @@ test('Text creates an RTC link only after Create link and closes it on sign-out'
     harness.documentListeners.get('eclyrics-auth-changed')({detail: {user: null}});
     assert.equal(closed, true);
 });
+test('Text publishes pause and explicit seek immediately', async () => {
+    const sent = [];
+    const harness = makeControllerHarness(async () => ({
+        room: 'a'.repeat(64), viewerKey: 'b'.repeat(64), publish(state) { sent.push(state); }, close() {},
+    }));
+    const { current } = textPrompt('<p>Lyric</p>');
+    harness.publish(current, current.html);
+    signInAndOpenShare(harness);
+    harness.elements.get('share-text-prompt-create').click();
+    await flushAsync();
+
+    harness.publish({ ...current, playing: true, sampledAt: 200 }, current.html);
+    assert.equal(sent.length, 2, 'play publishes in the same turn');
+    harness.publish({ ...current, top: -3, playing: true, sampledAt: 230, seekVersion: 1 }, current.html);
+    assert.equal(sent.length, 3, 'a seek while playing publishes in the same turn');
+    harness.publish({ ...current, top: -4, playing: false, sampledAt: 240, seekVersion: 1 }, current.html);
+    assert.equal(sent.length, 4, 'pause publishes in the same turn');
+    assert.equal(sent.at(-1).sampledAt, 240);
+    assert.equal(sent.at(-1).playing, false);
+});
+
+test('Text viewer freezes a slightly late pause and honors an explicit seek without parsing lyrics again', () => {
+    const room = 'a'.repeat(64);
+    const key = 'b'.repeat(64);
+    const h = makeViewerHarness(`#room=${room}&key=${key}`, { rtcCalls: [] });
+    const socket = h.sockets[0];
+    socket.open();
+    const message = textPrompt('<p>Lyric</p>');
+    const top = () => Number.parseFloat(h.elements.get('prompter-content').style.top);
+    const send = data => socket.receive({ ...message, current: { ...message.current, ...data } });
+    send({ playing: true, speed: 1, sampledAt: h.now() - 50, seekVersion: 0 });
+    assert.equal(top(), -3, 'the playing anchor predicts up to its arrival time');
+    h.runAnimationFrame(100);
+    assert.equal(top(), -9);
+
+    send({ top: -5, speed: 1, sampledAt: h.now() - 60, seekVersion: 0 });
+    assert.equal(top(), -9, 'late pause keeps the already displayed position');
+    send({ top: -2, speed: 1, seekVersion: 1 });
+    assert.equal(top(), -2, 'a manual backward seek is applied even without a timestamp');
+    assert.equal(h.parsedPrompts, 1, 'the same lyrics are sanitized only once');
+});
+
 test('desktop Text Broadcast links use the deployed viewer while browser links keep their origin', async () => {
     const createHost = async () => ({
         room: 'a'.repeat(64),

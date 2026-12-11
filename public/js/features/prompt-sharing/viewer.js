@@ -121,24 +121,40 @@
             stopViewer('The shared prompt could not be displayed. Ask the person sharing it to create a new link.');
             return;
         }
-        document.title = 'Shared Text Prompt';
-        content.innerHTML = cleanMarkup(current.html);
-        content.style.fontSize = `${current.fs}px`;
-        content.style.width = `${current.cw}px`;
-        content.style.letterSpacing = current.ls;
-        content.style.lineHeight = current.lh;
-        stage.classList.toggle('lyricsPrompter', current.theme === 'lyrics');
-        stage.classList.toggle('blackwhite', current.theme === 'bw');
-        renderState = {
-            current,
-            baseTop: current.top,
-            receivedAt: performance.now(),
-        };
-        content.style.top = `${current.top}px`;
+        const previous = renderState?.current;
+        const samePrompt = previous?.currentIndex === current.currentIndex && previous.html === current.html;
+        if (!previous) document.title = 'Shared Text Prompt';
+        if (previous?.html !== current.html) content.innerHTML = cleanMarkup(current.html);
+        if (previous?.fs !== current.fs) content.style.fontSize = `${current.fs}px`;
+        if (previous?.cw !== current.cw) content.style.width = `${current.cw}px`;
+        if (previous?.ls !== current.ls) content.style.letterSpacing = current.ls;
+        if (previous?.lh !== current.lh) content.style.lineHeight = current.lh;
+        if (previous?.theme !== current.theme) {
+            stage.classList.toggle('lyricsPrompter', current.theme === 'lyrics');
+            stage.classList.toggle('blackwhite', current.theme === 'bw');
+        }
+
+        const maxAnchorAge = 250;
+        const sampleAge = Number.isFinite(current.sampledAt) ? Date.now() - current.sampledAt : -1;
+        const age = sampleAge >= 0 && sampleAge <= maxAnchorAge ? sampleAge : 0;
+        const minTop = -Math.max(content.scrollHeight, STAGE_HEIGHT);
+        let top = Math.max(minTop, current.top - (current.playing ? current.speed * age * 0.06 : 0));
+        const renderedTop = Number.parseFloat(content.style.top);
+        const sameLayout = samePrompt && previous.fs === current.fs && previous.cw === current.cw
+            && previous.ls === current.ls && previous.lh === current.lh && previous.theme === current.theme;
+        const samePosition = sameLayout && previous.seekVersion === current.seekVersion;
+        const minorDrift = current.playing && previous?.playing && samePosition
+            && previous.speed === current.speed && Math.abs(renderedTop - top) <= 2;
+        // A pause can arrive after the viewer has passed the host's last position.
+        const latePause = !current.playing && samePosition && (previous.playing || previous.top === current.top)
+            && renderedTop < top && top - renderedTop <= previous.speed * maxAnchorAge * 0.06;
+        if (minorDrift || latePause) top = Math.max(minTop, renderedTop);
+        renderState = { current, baseTop: top, receivedAt: performance.now(), minTop };
+        content.style.top = `${top}px`;
         hideStatus();
 
-        stopAnimation();
-        if (current.playing) animationFrame = requestAnimationFrame(tickScroll);
+        if (!current.playing) stopAnimation();
+        else if (!animationFrame) animationFrame = requestAnimationFrame(tickScroll);
     }
 
     function tickScroll(now) {
@@ -147,7 +163,7 @@
             return;
         }
         const elapsed = Math.max(0, now - renderState.receivedAt);
-        const maxTop = -Math.max(content.scrollHeight, STAGE_HEIGHT);
+        const maxTop = renderState.minTop;
         const nextTop = Math.max(maxTop, renderState.baseTop - renderState.current.speed * elapsed * 0.06);
         content.style.top = `${nextTop}px`;
         if (nextTop <= maxTop) {

@@ -34,6 +34,8 @@ let prompterBroadcast = null;
 let lastPrompterSync = null;
 let lastPrompterPosition = null;
 let lastPrompterSyncAt = 0;
+let lastShareSyncAt = 0;
+const SHARE_SCROLL_HEARTBEAT_MS = 1_000;
 /** Tab id last sent to the prompter — lineup pushes are gated to this tab only. */
 let prompterBoundTabId = null;
 /** Slow backup interval for parity watchdog (ms). Primary path should sync via broadcasts. */
@@ -223,6 +225,7 @@ function ingestPrompterSyncBroadcast(normalized) {
     const layoutChanged = previewSyncLayoutChanged(prev, normalized);
     const shareStateChanged = !prev || contentChanged || layoutChanged ||
         prev.speed !== normalized.speed || prev.playing !== normalized.playing ||
+        prev.seekVersion !== normalized.seekVersion ||
         (normalized.playing !== true && prev.top !== normalized.top);
 
     if (!layoutChanged && !contentChanged && typeof normalized.top === 'number') {
@@ -233,7 +236,8 @@ function ingestPrompterSyncBroadcast(normalized) {
 
     updatePreviewDockFromSync(normalized);
 
-    if (shareStateChanged) {
+    if (shareStateChanged || (lastPrompterSync.playing && lastPrompterSyncAt - lastShareSyncAt >= SHARE_SCROLL_HEARTBEAT_MS)) {
+        lastShareSyncAt = lastPrompterSyncAt;
         window.eclyricsPromptSharing?.publishPrompterSync(
             lastPrompterSync,
             getPrompterStageBlockHtml(),

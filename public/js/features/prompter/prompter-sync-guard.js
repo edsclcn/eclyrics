@@ -76,6 +76,9 @@
         const msg = /** @type {Record<string, unknown>} */ (raw);
         const out = { type: SYNC_TYPE };
 
+        if (Number.isFinite(raw.sampledAt)) out.sampledAt = raw.sampledAt;
+        if (Number.isSafeInteger(raw.seekVersion)) out.seekVersion = raw.seekVersion;
+
         if (typeof msg.top === 'number' && !Number.isNaN(msg.top)) out.top = msg.top;
         if (typeof msg.vw === 'number' && !Number.isNaN(msg.vw)) out.vw = msg.vw;
         if (typeof msg.vh === 'number' && !Number.isNaN(msg.vh)) out.vh = msg.vh;

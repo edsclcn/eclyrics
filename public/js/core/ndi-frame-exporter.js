@@ -6,6 +6,8 @@
     const HEIGHT = 720;
     const STAGE_WIDTH = 1920;
     const STAGE_HEIGHT = 1080;
+    const MAX_TEXT_CACHE_HEIGHT = 8192;
+    const TEXT_CACHE_PADDING = 32;
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
@@ -180,37 +182,47 @@
         return `@font-face{font-family:"${family}";src:url("${dataUrl}");font-weight:400;font-style:normal;font-display:block;}`;
     }
 
-    async function makeSvg(source, kind, fontDataUrls, assetUrls) {
-        const clone = source.cloneNode(true);
+    async function makeSvg(source, kind, fontDataUrls, assetUrls, textLayer) {
+        const clone = source.cloneNode(textLayer?.type !== 'background');
         const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
         inlineComputedStyles(source, clone, assets);
+        if (textLayer?.type === 'lyrics') {
+            assets.backgroundImages = assets.backgroundImages.filter(({ element }) => element !== clone);
+        }
         await inlineBackgroundImages(assets.backgroundImages, assetUrls);
         const customFontRule = kind === 'video'
             ? await customFontFaceRule(assets.videoFontFamily, fontDataUrls)
             : '';
         fixedLogicalSize(clone, kind);
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
+        if (textLayer?.type === 'lyrics') {
+            clone.style.background = 'transparent';
+            clone.style.overflow = 'visible';
+            clone.querySelector('#prompter-content').style.top = `${TEXT_CACHE_PADDING}px`;
+        }
+        const logicalHeight = textLayer?.logicalHeight ?? STAGE_HEIGHT;
+        const rasterHeight = textLayer?.rasterHeight ?? HEIGHT;
 
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('xmlns', SVG_NS);
         svg.setAttribute('width', String(WIDTH));
-        svg.setAttribute('height', String(HEIGHT));
-        svg.setAttribute('viewBox', `0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`);
+        svg.setAttribute('height', String(rasterHeight));
+        svg.setAttribute('viewBox', `0 0 ${STAGE_WIDTH} ${logicalHeight}`);
         const foreignObject = document.createElementNS(SVG_NS, 'foreignObject');
         foreignObject.setAttribute('x', '0');
         foreignObject.setAttribute('y', '0');
         foreignObject.setAttribute('width', String(STAGE_WIDTH));
-        foreignObject.setAttribute('height', String(STAGE_HEIGHT));
+        foreignObject.setAttribute('height', String(logicalHeight));
 
         const htmlRoot = document.createElementNS(XHTML_NS, 'div');
         Object.assign(htmlRoot.style, {
             width: `${STAGE_WIDTH}px`,
-            height: `${STAGE_HEIGHT}px`,
+            height: `${logicalHeight}px`,
             overflow: 'hidden',
             margin: '0',
             padding: '0',
             position: 'relative',
-            background: kind === 'video' ? 'transparent' : '#000',
+            background: kind === 'video' || textLayer?.type === 'lyrics' ? 'transparent' : '#000',
         });
         if (kind === 'video') {
             const wrapper = document.createElementNS(XHTML_NS, 'div');
@@ -233,6 +245,31 @@
         foreignObject.append(htmlRoot);
         svg.append(foreignObject);
         return new XMLSerializer().serializeToString(svg);
+    }
+
+    function textLayoutStyle(content) {
+        return Array.from(content.style)
+            .filter(property => property !== 'top')
+            .map(property => [
+                property,
+                content.style.getPropertyValue(property),
+                content.style.getPropertyPriority(property),
+            ].join(':'))
+            .join(';');
+    }
+
+    function readTextTop(content) {
+        return /^-?(?:\d+\.?\d*|\.\d+)px$/.test(content.style.top) ? Number.parseFloat(content.style.top) : null;
+    }
+
+    function rasterizeImage(image, height) {
+        const raster = document.createElement('canvas');
+        raster.width = WIDTH;
+        raster.height = height;
+        const context = raster.getContext('2d');
+        if (!context) return null;
+        context.drawImage(image, 0, 0);
+        return raster;
     }
 
     function loadImage(svg) {
@@ -301,14 +338,15 @@
 
         let active = false;
         let destroyed = false;
-        let inFlight = false;
+        let renderTask = null;
+        let sendTask = null;
+        let pendingPixels = null;
         let frameId = null;
         let lastFrameAt = -Infinity;
         let fps = 60;
         let frameCallback = null;
         let failureCallback = onError;
         let dirty = false;
-        let inFlightTask = Promise.resolve();
         let mutationObserver = null;
         let observedVideo = null;
         let videoFrameCallbackId = null;
@@ -318,6 +356,10 @@
         const assetDataUrls = new Map();
         let videoOverlay = null;
         let overlayRevision = 0;
+        let textLayers = null;
+        let textRevision = 0;
+        let textContent = null;
+        let textStyle = '';
         const onVideoStateChange = () => {
             requestFrame();
             followVideoFrames();
@@ -325,12 +367,38 @@
         };
         const onImageStateChange = () => requestFrame();
 
+        async function renderTextLayers() {
+            if (!textContent || readTextTop(textContent) === null) return null;
+            if (textLayers?.revision === textRevision) return textLayers;
+            const revision = textRevision;
+            const contentHeight = Math.max(textContent.offsetHeight, textContent.scrollHeight);
+            const rasterHeight = Math.ceil((contentHeight + 2 * TEXT_CACHE_PADDING) * HEIGHT / STAGE_HEIGHT);
+            if (!contentHeight || rasterHeight > MAX_TEXT_CACHE_HEIGHT) return null;
+            const layer = {
+                type: 'lyrics',
+                logicalHeight: rasterHeight * STAGE_HEIGHT / HEIGHT,
+                rasterHeight,
+            };
+            // The background and lyric bitmaps stay fixed while the live DOM's top drives scrolling.
+            const [backgroundImage, lyricsImage] = await Promise.all([
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, { type: 'background' }).then(loadImage),
+                makeSvg(source, kind, fontDataUrls, assetDataUrls, layer).then(loadImage),
+            ]);
+            const background = rasterizeImage(backgroundImage, HEIGHT);
+            const lyrics = rasterizeImage(lyricsImage, rasterHeight);
+            if (!background || !lyrics || revision !== textRevision) return null;
+            textLayers = { revision, background, lyrics };
+            return textLayers;
+        }
+
         async function renderFrame() {
             if (destroyed) throw new Error('The NDI frame exporter has stopped.');
             if (document.fonts?.ready) await document.fonts.ready;
             const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
+            const layers = active && kind === 'text' ? await renderTextLayers() : null;
+            const textTop = layers ? readTextTop(textContent) : null;
             let svgImage = null;
-            if (!promptImage) {
+            if (!promptImage && textTop === null) {
                 const revision = overlayRevision;
                 if (active && kind === 'video' && videoOverlay?.revision === revision && !hasActiveAnimations()) {
                     svgImage = videoOverlay.image;
@@ -350,6 +418,9 @@
                 context.fillRect(0, 0, WIDTH, HEIGHT);
                 drawCover(context, activeVideo(source));
                 context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
+            } else if (textTop !== null) {
+                context.drawImage(layers.background, 0, 0);
+                context.drawImage(layers.lyrics, 0, (textTop - TEXT_CACHE_PADDING) * HEIGHT / STAGE_HEIGHT);
             } else {
                 context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
             }
@@ -367,7 +438,7 @@
         }
 
         function scheduleRender() {
-            if (!active || destroyed || !dirty || inFlight || frameId !== null) return;
+            if (!active || destroyed || !dirty || renderTask || frameId !== null) return;
             frameId = requestAnimationFrame(tick);
         }
 
@@ -378,6 +449,7 @@
 
         function requestPromptFrame() {
             if (kind === 'video') overlayRevision++;
+            if (kind === 'text') textRevision++;
             requestFrame();
         }
 
@@ -448,7 +520,20 @@
 
         function observePromptChanges() {
             mutationObserver?.disconnect();
-            mutationObserver = new MutationObserver(() => {
+            mutationObserver = new MutationObserver((records = []) => {
+                if (kind === 'text') {
+                    const content = source.querySelector('#prompter-content');
+                    const style = content ? textLayoutStyle(content) : '';
+                    const scrollOnly = content && content === textContent && style === textStyle && records.length
+                        && records.every(record => record.type === 'attributes'
+                            && record.attributeName === 'style' && record.target === textContent);
+                    textContent = content;
+                    textStyle = style;
+                    if (scrollOnly) {
+                        requestFrame();
+                        return;
+                    }
+                }
                 requestPromptFrame();
                 followVideoFrames();
                 followAnimationFrames();
@@ -489,9 +574,35 @@
             stopVideoFrames();
         }
 
-        async function tick(now) {
+        function failFrame(error) {
+            if (!active) return;
+            halt();
+            failureCallback(error);
+        }
+
+        function sendLatestFrame(pixels) {
+            if (!active || !frameCallback) return;
+            if (sendTask) {
+                // Keep only the latest frame while IPC is busy.
+                pendingPixels = pixels;
+                return;
+            }
+            sendTask = Promise.resolve()
+                .then(() => {
+                    if (active && frameCallback) return frameCallback(pixels, { width: WIDTH, height: HEIGHT });
+                })
+                .catch(failFrame)
+                .finally(() => {
+                    sendTask = null;
+                    const next = pendingPixels;
+                    pendingPixels = null;
+                    if (next) sendLatestFrame(next);
+                });
+        }
+
+        function tick(now) {
             frameId = null;
-            if (!active || destroyed || !dirty || inFlight) return;
+            if (!active || destroyed || !dirty || renderTask) return;
             const interval = 1000 / fps;
             if (now - lastFrameAt + 0.5 < interval) {
                 frameId = requestAnimationFrame(tick);
@@ -499,33 +610,29 @@
             }
             dirty = false;
             lastFrameAt = now;
-            inFlight = true;
-            inFlightTask = (async () => {
-                const pixels = await renderFrame();
-                if (active && frameCallback) await frameCallback(pixels, { width: WIDTH, height: HEIGHT });
-            })();
-            try {
-                await inFlightTask;
-            } catch (error) {
-                if (active) {
-                    active = false;
-                    stopObserving();
-                    failureCallback(error);
-                }
-            } finally {
-                inFlight = false;
-                if (active && dirty) scheduleRender();
-            }
+            renderTask = renderFrame()
+                .then(sendLatestFrame)
+                .catch(failFrame)
+                .finally(() => {
+                    renderTask = null;
+                    scheduleRender();
+                });
+            return renderTask;
         }
 
-        async function stop() {
+        function halt() {
             active = false;
             dirty = false;
             frameCallback = null;
+            pendingPixels = null;
             if (frameId !== null) cancelAnimationFrame(frameId);
             frameId = null;
             stopObserving();
-            await inFlightTask;
+        }
+
+        async function stop() {
+            halt();
+            await Promise.all([renderTask, sendTask]);
         }
 
         async function destroy() {
@@ -538,6 +645,7 @@
                 fontDataUrls.clear();
                 assetDataUrls.clear();
                 videoOverlay = null;
+                textLayers = null;
             }
         }
 
@@ -549,11 +657,16 @@
                 if (destroyed) throw new Error('The NDI frame exporter has stopped.');
                 if (typeof callback !== 'function') throw new TypeError('An NDI frame callback is required.');
                 if (active) return;
+                if (renderTask || sendTask) throw new Error('Wait for the NDI frame exporter to stop.');
                 fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(60, options.fps)) : 60;
                 failureCallback = typeof options.onError === 'function' ? options.onError : onError;
                 frameCallback = callback;
                 active = true;
                 lastFrameAt = -Infinity;
+                if (kind === 'text') {
+                    textContent = source.querySelector('#prompter-content');
+                    textStyle = textContent ? textLayoutStyle(textContent) : '';
+                }
                 observePromptChanges();
                 requestPromptFrame();
                 followVideoFrames();

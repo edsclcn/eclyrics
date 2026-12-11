@@ -21,7 +21,7 @@ const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpe
 let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true, speed=.5, scrollTop=0;
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
-let imageShareTick=0;
+let imageShareTick=0, imageShareSampledAt=0, imageShareSeekVersion=0;
 let imageNdiActive=false,imageNdiSessionId=null;
 let pendingImageArrow='', pendingImageArrowAt=0;
 let pendingImageSendHold=null;
@@ -90,7 +90,7 @@ window.addEventListener('eclyrics-ndi-output-closed',event=>{
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
 function imageShareSnapshot(){
     const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));
-    return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
+    return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,sampledAt:imageShareSampledAt||Date.now(),seekVersion:imageShareSeekVersion,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
 }
 function sharedRasterMime(type,name=''){
     const value=String(type||'').split(';',1)[0].trim().toLowerCase();
@@ -138,7 +138,7 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
     if(!sharing?.remote.shareToken||(!allowPendingShare&&sharing.remote.activeKind!=='image'))return Promise.resolve();
     const key=snapshot.blob;
     const previous=imageShareLastState;
-    if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
+    if(!force&&previous&&previous.blob===key&&previous.currentIndex===snapshot.currentIndex&&previous.speed===snapshot.speed&&previous.playing===snapshot.playing&&previous.seekVersion===snapshot.seekVersion&&(snapshot.playing||previous.scrollTop===snapshot.scrollTop))return Promise.resolve();
     const generation=++imageShareGeneration,token=sharing.remote.shareToken;
     imageShareQueue=imageShareQueue.catch(()=>{}).then(async()=>{
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
@@ -156,7 +156,7 @@ function publishImageSnapshot(snapshot,allowPendingShare=false,force=false){
         if(generation!==imageShareGeneration||sharing.api.getShareState('image').shareToken!==token)return;
         if(!assetId){imageShareError('Choose an image before creating a Broadcast link.');return}
         imageShareRevision=Math.max(Date.now(),imageShareRevision+1);
-        const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,revision:imageShareRevision};
+        const state={kind:'image',mediaAssetId:assetId,blank:!snapshot.blob,currentIndex:snapshot.currentIndex,scrollTop:snapshot.scrollTop,speed:snapshot.speed,playing:snapshot.playing,sampledAt:snapshot.sampledAt,seekVersion:snapshot.seekVersion,revision:imageShareRevision};
         sharing.api.publishState(state);
         imageShareLastState={...snapshot};
         imageShareLastSentAt=Date.now();
@@ -392,7 +392,11 @@ function handlePrompterMessage(message){
     if(message.type!==prefix+'state')return;
     const item=lineup()[message.currentIndex],nextSelected=item?item.blockIndex:selected,selectionChanged=nextSelected!==selected;
     if(item)selected=nextSelected;
-    if(Number.isFinite(message.scrollTop))scrollTop=message.scrollTop;
+    if(Number.isFinite(message.scrollTop)){
+        scrollTop=message.scrollTop;
+        imageShareSampledAt=Number.isFinite(message.sampledAt)?message.sampledAt:Date.now();
+    }
+    if(Number.isSafeInteger(message.seekVersion))imageShareSeekVersion=message.seekVersion;
     if(typeof message.paused==='boolean')paused=message.paused;
     if(Number.isFinite(message.speed)){speed=message.speed;controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1)}
     if(selectionChanged)renderBlocks();
@@ -400,7 +404,7 @@ function handlePrompterMessage(message){
     queueImageSharePublish();
 }
 if(nativeOutput)tauriBridge.onImageOutputMessage(handlePrompterMessage);else window.addEventListener('message',e=>{if(e.source!==popup)return;handlePrompterMessage(e.data)});
-window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
+window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
 document.addEventListener('keydown', (event) => {
     if (!shortcutsDialog.hidden) {
         resetImageArrow();

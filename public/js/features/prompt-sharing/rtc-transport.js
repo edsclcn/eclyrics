@@ -5,6 +5,7 @@
     const CONNECT_MS = 35_000;
     const CHUNK_BYTES = 16 * 1024;
     const BUFFER_BYTES = 512 * 1024;
+    const STATE_BUFFER_BYTES = 2 * CHUNK_BYTES;
     const STATE_BYTES = 512 * 1024;
     const LIMITS = { media: 64 * 1024 * 1024, font: 10 * 1024 * 1024 };
     const MEDIA_MIME = /^(?:image\/(?:avif|bmp|gif|jpeg|png|webp)|video\/(?:mp4|ogg|quicktime|webm))$/;
@@ -108,9 +109,10 @@
         return [current?.mediaAssetId, current?.fontAssetId].filter(keyIsValid);
     }
 
-    function waitForBuffer(channel) {
+    function waitForBuffer(channel, limit = BUFFER_BYTES) {
         if (channel.readyState !== 'open') return Promise.reject(new Error('The viewer disconnected.'));
-        if (channel.bufferedAmount < BUFFER_BYTES) return Promise.resolve();
+        if (channel.bufferedAmount < limit) return Promise.resolve();
+        channel.bufferedAmountLowThreshold = limit / 2;
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(closed, CONNECT_MS);
             function cleanup() {
@@ -127,12 +129,20 @@
         });
     }
 
-    async function sendFrame(channel, metadata, blob) {
+    async function sendAsset(channel, metadata, blob) {
         await waitForBuffer(channel);
         channel.send(JSON.stringify({ ...metadata, size: blob.size }));
         for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
             await waitForBuffer(channel);
             channel.send(await blob.slice(offset, offset + CHUNK_BYTES).arrayBuffer());
+        }
+    }
+
+    async function sendState(channel, bytes) {
+        channel.send(JSON.stringify({ type: 'state', size: bytes.byteLength }));
+        for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+            if (channel.bufferedAmount >= BUFFER_BYTES) await waitForBuffer(channel);
+            channel.send(bytes.subarray(offset, offset + CHUNK_BYTES));
         }
     }
 
@@ -198,16 +208,20 @@
                     const next = frame;
                     for (const [assetId, asset] of next.assets) {
                         if (peer.assets.has(assetId)) continue;
-                        await sendFrame(peer.channel, { type: 'asset', assetId, role: asset.role, mime: asset.mime }, asset.blob);
+                        await sendAsset(peer.channel, { type: 'asset', assetId, role: asset.role, mime: asset.mime }, asset.blob);
                         peer.assets.set(assetId, asset.role);
                         // Match the two most recently transferred assets per role retained by the viewer.
                         const ids = [...peer.assets].filter(([, role]) => role === asset.role);
                         for (const [oldId] of ids.slice(0, -2)) peer.assets.delete(oldId);
                     }
+                    // Wait before selecting the state so newer controls can replace it while the channel drains.
+                    if (peer.channel.bufferedAmount >= STATE_BUFFER_BYTES) {
+                        await waitForBuffer(peer.channel, STATE_BUFFER_BYTES);
+                    }
                     const latest = frame;
-                    if (!latest) break;
+                    if (!latest || peers.get(id) !== peer) break;
                     if ([...latest.assets.keys()].some(assetId => !peer.assets.has(assetId))) continue;
-                    await sendFrame(peer.channel, { type: 'state' }, latest.blob);
+                    await sendState(peer.channel, latest.bytes);
                     peer.last = latest;
                 }
             } catch {
@@ -222,7 +236,6 @@
             try {
                 const peer = createPeer(data => send(ws, { type: 'signal', peer: id, data }), () => dropPeer(id));
                 peer.channel = peer.pc.createDataChannel('eclyrics-prompt', { ordered: true });
-                peer.channel.bufferedAmountLowThreshold = BUFFER_BYTES / 2;
                 peer.assets = new Map();
                 peers.set(id, peer);
                 peer.channel.addEventListener('open', () => { void flush(id, peer); });
@@ -264,7 +277,7 @@
                 const referenced = new Map(assetIds(next).map(id => [id, assets.get(id)]));
                 if ([...referenced.values()].some(asset => !asset)) throw new Error('A shared file is missing.');
                 current = next;
-                frame = { assets: referenced, blob: new Blob([bytes]) };
+                frame = { assets: referenced, bytes };
                 for (const [id, peer] of peers) void flush(id, peer);
             },
             storeAsset(blob, role, mime) {

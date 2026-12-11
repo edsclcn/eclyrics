@@ -29,7 +29,6 @@
     let user = null;
     const rooms = new Map();
     let latestText = null;
-    let publishTimer = 0;
     let ndiActive = false;
     let ndiSessionId = null;
 
@@ -60,14 +59,17 @@
             speed: boundedNumber(sync.speed, 0.5, 0.1, 6.5),
             playing: sync.playing === true,
             theme: sync.theme,
+            sampledAt: Number.isFinite(sync.sampledAt) ? sync.sampledAt : Date.now(),
+            seekVersion: Number.isSafeInteger(sync.seekVersion) ? sync.seekVersion : 0,
         };
     }
 
     function stateChanged(previous, next) {
         if (!previous) return true;
-        const discreteFields = ['html', 'currentIndex', 'fs', 'cw', 'ls', 'lh', 'speed', 'playing', 'theme'];
+        const discreteFields = ['html', 'currentIndex', 'fs', 'cw', 'ls', 'lh', 'speed', 'playing', 'theme', 'seekVersion'];
         if (discreteFields.some((field) => previous[field] !== next[field])) return true;
-        return !next.playing && previous.top !== next.top;
+        // The editor coalesces ordinary scrolling into a periodic position update.
+        return previous.top !== next.top;
     }
 
     function setStatus(message, isError = false) {
@@ -217,10 +219,6 @@
     function closeRoom(session, message = '') {
         if (!session || rooms.get(session.kind) !== session) return;
         rooms.delete(session.kind);
-        if (session.kind === 'text') {
-            window.clearTimeout(publishTimer);
-            publishTimer = 0;
-        }
         session.host?.close();
         if (session.kind === 'text' && message) setStatus(message);
         notify(session.kind, message);
@@ -281,13 +279,9 @@
         const firstText = !latestText;
         latestText = next;
         const session = rooms.get('text');
-        if (session?.kind === 'text' && session.ready && !publishTimer && stateChanged(session.latest, next)) {
-            publishTimer = window.setTimeout(() => {
-                publishTimer = 0;
-                if (rooms.get('text') !== session || !stateChanged(session.latest, latestText)) return;
-                try { publishState(latestText); }
-                catch { closeRoom(session, 'Broadcast ended. Create a new link to start again.'); }
-            }, 100);
+        if (session?.kind === 'text' && session.ready && stateChanged(session.latest, next)) {
+            try { publishState(next); }
+            catch { closeRoom(session, 'Broadcast ended. Create a new link to start again.'); }
         }
         if (firstText) updateControls();
     }

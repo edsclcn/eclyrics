@@ -272,19 +272,23 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   pages for Text, Image, or Video. Each mode has an independent link and up to
   two viewers per link. Viewers do not sign in. The desktop app builds viewer
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
+  Text playback controls publish as soon as the controller reports them.
+  A large image, video, or font transfer can delay updates on the same link.
 - **NDI feed** targets 60 fps at 1280×720 RGBA from the selected Text, Image,
   or Video output. The logical prompt layout stays at 1920×1080. Each frame
   contains 3,686,400 raw bytes, reducing the bytes read back, transferred
-  through Tauri IPC, and copied per frame by 55.6% versus 1080p. The sender
-  processes one frame at a time and can skip updates if processing falls
-  behind. Keep the selected prompt open while broadcasting. Actual vMix
+  through Tauri IPC, and copied per frame by 55.6% versus 1080p. The exporter
+  can render during a send and keeps only the newest frame waiting to go out.
+  The Windows sender uses the NDI SDK’s asynchronous send when available.
+  Keep the selected prompt open while broadcasting. Actual vMix
   latency, frame cadence, and resource usage still need Windows testing.
 
 Text and Video render self-contained SVG overlays. The exporter embeds
 same-origin background images and active fonts as data URLs so canvas readback
-does not rely on loading external assets from the SVG. Video draws the active
-video onto the canvas and reuses the decoded lyrics overlay until the prompt
-changes. Built-in video files use the CORS header configured for
+does not rely on loading external assets from the SVG. During Text scrolling,
+the exporter reuses cached background and lyric layers as the position changes.
+Video draws the active video onto the canvas and reuses the decoded lyrics
+overlay until the prompt changes. Built-in video files use the CORS header for
 `/assets/videos/**` in [firebase.json](../firebase.json).
 
 Image Lyrics draws the uploaded image directly into the frame at its displayed

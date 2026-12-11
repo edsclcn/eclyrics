@@ -133,7 +133,7 @@ pub(crate) async fn ndi_push_frame(
 
         let result = tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            output.send_frame(&session_id, &pixels)
+            output.send_frame(&session_id, pixels)
         })
         .await
         .map_err(|_| "NDI could not send the prompt frame. Try again.".to_owned())?;
@@ -251,6 +251,7 @@ mod windows_backend {
         send_create: NdiSendCreateFn,
         send_destroy: NdiSendDestroyFn,
         send_video: NdiSendVideoV2Fn,
+        send_video_async: Option<NdiSendVideoV2Fn>,
         destroy: NdiDestroyFn,
     }
 
@@ -292,6 +293,13 @@ mod windows_backend {
                     .map_err(|error| format!("The NDI runtime is incompatible: {error}"))?
             };
 
+            let send_video_async = unsafe {
+                library
+                    .get::<NdiSendVideoV2Fn>(b"NDIlib_send_send_video_async_v2\0")
+                    .ok()
+                    .map(|symbol| *symbol)
+            };
+
             if !unsafe { initialize() } {
                 return Err("The NDI runtime could not be initialized.".to_owned());
             }
@@ -301,6 +309,7 @@ mod windows_backend {
                 send_create,
                 send_destroy,
                 send_video,
+                send_video_async,
                 destroy,
             })
         }
@@ -316,6 +325,8 @@ mod windows_backend {
         library: Arc<NdiLibrary>,
         name: CString,
         instance: NdiSendInstance,
+        // Keep both the descriptor and its pixel storage alive until the SDK synchronizes.
+        pending_video: Option<(Box<NdiVideoFrameV2>, Vec<u8>)>,
     }
 
     // Each sender is accessed only while its ActiveNdiOutput mutex is locked.
@@ -348,10 +359,11 @@ mod windows_backend {
                 library,
                 name,
                 instance,
+                pending_video: None,
             })
         }
 
-        fn send_rgba(&self, pixels: &[u8]) -> Result<(), String> {
+        fn send_rgba(&mut self, pixels: Vec<u8>) -> Result<(), String> {
             validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, pixels.len())?;
             let width = FRAME_WIDTH as i32;
             let height = FRAME_HEIGHT as i32;
@@ -370,15 +382,22 @@ mod windows_backend {
                 timestamp: 0,
             };
 
-            // The synchronous NDI call consumes the owned blocking-task buffer
-            // before returning.
-            unsafe { (self.library.send_video)(self.instance, &frame) };
+            if let Some(send_video_async) = self.library.send_video_async {
+                let frame = Box::new(frame);
+                // Returning from this call releases the previous frame. The SDK
+                // can work on the new frame while the prompt renders again.
+                unsafe { send_video_async(self.instance, frame.as_ref()) };
+                self.pending_video = Some((frame, pixels));
+            } else {
+                unsafe { (self.library.send_video)(self.instance, &frame) };
+            }
             Ok(())
         }
     }
 
     impl Drop for NdiSender {
         fn drop(&mut self) {
+            // Sender destruction synchronizes any asynchronous send before fields drop.
             unsafe { (self.library.send_destroy)(self.instance) };
             let _ = &self.name;
         }
@@ -394,7 +413,7 @@ mod windows_backend {
         pub(super) fn send_frame(
             &mut self,
             expected_session_id: &str,
-            pixels: &[u8],
+            pixels: Vec<u8>,
         ) -> Result<(), String> {
             if !self.active || self.session_id != expected_session_id {
                 return Err(
@@ -446,7 +465,7 @@ mod windows_backend {
         pub(super) fn send_frame(
             &self,
             expected_session_id: &str,
-            pixels: &[u8],
+            pixels: Vec<u8>,
         ) -> Result<(), String> {
             let mut output = self.output.lock().map_err(|_| {
                 "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()

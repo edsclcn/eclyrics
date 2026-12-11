@@ -185,7 +185,10 @@ function broadcastSemanticPosition(force = false) {
     prompterBroadcastChannel.postMessage(position);
 }
 
+let broadcastSeekVersion = 0;
+
 function broadcastPrompterState(options = {}) {
+    if (options.seek) broadcastSeekVersion++;
     if (!prompterBroadcastChannel || !prompterContent) return;
     broadcastSemanticPosition(options.scrollOnly !== true);
     const scrollOnly = options.scrollOnly === true;
@@ -196,6 +199,8 @@ function broadcastPrompterState(options = {}) {
     prompterBroadcastChannel.postMessage({
         type: 'eclyrics-prompter-sync',
         top: scrollPosition,
+        sampledAt: Date.now(),
+        seekVersion: broadcastSeekVersion,
         vw: STAGE_VW,
         vh: STAGE_VH,
         contentH,
@@ -330,6 +335,7 @@ syncPreviewMetricsFromSession();
 prompterContent.style.top = "0px";
 let scrollingNow = false;
 let animationLoop;
+let lastScrollFrameTime = null;
 let scrollPosition = 0;
 let scrollSpeed = 0.5;
 let pendingLoadBroadcastTimer = null;
@@ -374,8 +380,13 @@ function applyScrollPosition() {
     prompterContent.style.top = scrollPosition + 'px';
 }
 
-function scrollScript() {
-    scrollPosition -= scrollSpeed;
+function scrollScript(timestamp) {
+    if (!scrollingNow) return;
+    if (lastScrollFrameTime !== null) {
+        const elapsed = Math.max(0, Math.min(50, timestamp - lastScrollFrameTime));
+        scrollPosition -= scrollSpeed * elapsed * 0.06;
+    }
+    lastScrollFrameTime = timestamp;
     applyScrollPosition();
     broadcastPrompterState({ scrollOnly: true });
     animationLoop = requestAnimationFrame(scrollScript);
@@ -387,12 +398,15 @@ function playPauseScroll() {
 }
 
 function playScroll() {
+    if (scrollingNow) return;
     scrollingNow = true;
-    scrollScript();
+    lastScrollFrameTime = null;
+    animationLoop = requestAnimationFrame(scrollScript);
 }
 
 function pauseScroll() {
     cancelAnimationFrame(animationLoop);
+    lastScrollFrameTime = null;
     scrollingNow = false;
 }
 
@@ -514,14 +528,14 @@ function applyPrompterScrollBy(delta) {
     pauseScroll();
     scrollPosition = delta > 0 ? Math.min(0, scrollPosition + delta) : scrollPosition + delta;
     applyScrollPosition();
-    broadcastPrompterState();
+    broadcastPrompterState({ seek: true });
 }
 
 function applyPrompterScrollTop() {
     if (scrollingNow) return;
     scrollPosition = 0;
     applyScrollPosition();
-    broadcastPrompterState();
+    broadcastPrompterState({ seek: true });
 }
 
 function getPrompterShortcutsApi() {
@@ -699,7 +713,7 @@ function handlePrompterControllerMessage(msg, source, fromTauri = false) {
                     }
                     applyScrollPosition();
                     pendingSourceLineSeek = null;
-                    broadcastPrompterState();
+                    broadcastPrompterState({ seek: true });
                 });
                 break;
             }

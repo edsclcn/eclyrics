@@ -297,7 +297,7 @@ test('image preview stays synchronized with popup scrolling without rebuilding o
     assert.match(editor, /const logicalDelta=event\.deltaY\*1920\/stage\.clientWidth/);
     assert.match(editor, /control\('scrollBy',\{delta:-logicalDelta\}\)/);
     assert.match(editor, /maxLogicalScroll=Math\.max\(0,\(renderedHeight-stage\.clientHeight\)\*1920\/stage\.clientWidth\)/);
-    assert.match(editor, /scrollTop=Math\.max\(0,Math\.min\(maxLogicalScroll,scrollTop\+logicalDelta\)\);updatePreviewPosition\(\)/);
+    assert.match(editor, /scrollTop=Math\.max\(0,Math\.min\(maxLogicalScroll,scrollTop\+logicalDelta\)\);[^\n]*?updatePreviewPosition\(\)/);
     assert.match(editor, /\},\{passive:false\}\)/);
     assert.match(prompter, /pendingScrollTop = requestedScrollTop;/);
     assert.doesNotMatch(prompter, /if \(paused\) pendingScrollTop = null/);
