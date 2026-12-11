@@ -27,6 +27,7 @@ class FakeElement {
         this.childNodes = [];
         this.parentNode = null;
         this.removed = false;
+        this.listeners = new Map();
     }
 
     append(...nodes) {
@@ -48,11 +49,21 @@ class FakeElement {
         if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter(node => node !== this);
     }
 
-    addEventListener() {}
+    addEventListener(type, callback) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(callback);
+    }
 
-    removeEventListener() {}
+    removeEventListener(type, callback) {
+        this.listeners.get(type)?.delete(callback);
+    }
+
+    dispatchEvent(type) {
+        for (const callback of this.listeners.get(type) || []) callback();
+    }
 
     matches(selector) {
+        if (selector === '*') return true;
         const [tagName, className] = selector.split('.');
         return (!tagName || this.tagName.toLowerCase() === tagName.toLowerCase())
             && (!className || this.className.split(/\s+/).includes(className));
@@ -108,10 +119,11 @@ class FakeCanvas extends FakeElement {
     }
 }
 
-function makeHarness({ kind = 'text', readbackError = null } = {}) {
+function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fetchImpl } = {}) {
     const rafs = new Map();
     const cancelled = [];
     const urls = { revoked: [], created: [] };
+    const fetchRequests = [];
     const canvas = new FakeCanvas(() => { if (readbackError) throw readbackError; });
     let frameId = 0;
 
@@ -130,6 +142,13 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
         }
     }
 
+    class FakeFileReader {
+        readAsDataURL(blob) {
+            this.result = `data:${blob.type || 'application/octet-stream'};base64,ZmFrZQ==`;
+            queueMicrotask(() => this.onload?.());
+        }
+    }
+
     const video = new FakeElement('video', { className: 'video-stage-video' });
     Object.assign(video, { readyState: 2, videoWidth: 3840, videoHeight: 1080 });
     const overlay = new FakeElement('div', { className: 'video-stage-lyric' });
@@ -140,11 +159,28 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
         id: ({ text: 'bgPrompter', image: 'image-prompter-stage', video: 'video-prompter-stage' })[kind],
     });
     if (kind === 'video') stage.append(stageCanvas);
+    if (kind === 'image') {
+        const imageContent = new FakeHTMLElement('div', { className: 'image-prompter-content' });
+        stage.append(imageContent);
+        const querySelector = stage.querySelector.bind(stage);
+        stage.querySelector = selector => selector === '.image-prompter-content img'
+            ? imageContent.querySelector('img')
+            : querySelector(selector);
+    }
 
     let svgMarkup = '';
     class FakeSerializer {
         serializeToString(node) {
-            svgMarkup = `<svg>${node.childNodes.length}</svg>`;
+            const values = [];
+            const visit = current => {
+                for (const [property, value] of Object.entries(current.style || {})) {
+                    if (typeof value === 'string') values.push(`${property}:${value}`);
+                }
+                if (typeof current.textContent === 'string') values.push(current.textContent);
+                for (const child of current.childNodes || []) visit(child);
+            };
+            visit(node);
+            svgMarkup = `<svg>${values.join('\n')}</svg>`;
             return svgMarkup;
         }
     }
@@ -156,7 +192,7 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
     }
 
     const document = {
-        styleSheets: [],
+        styleSheets,
         fonts: { ready: Promise.resolve() },
         createElement(tagName) { return tagName === 'canvas' ? canvas : new FakeElement(tagName); },
         createElementNS(_namespace, tagName) { return new FakeElement(tagName); },
@@ -173,6 +209,7 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
         Node: { ELEMENT_NODE: 1 },
         URL: TestURL,
         Blob,
+        FileReader: FakeFileReader,
         Image: FakeImage,
         XMLSerializer: FakeSerializer,
         MutationObserver: FakeMutationObserver,
@@ -185,6 +222,8 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
                 opacity: '1',
                 visibility: node === video ? 'visible' : 'visible',
                 fontFamily: 'Satoshi',
+                backgroundImage: 'none',
+                ...node.computedStyle,
             };
         },
         requestAnimationFrame(callback) {
@@ -198,6 +237,12 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
         },
         console,
         URLSearchParams,
+        fetch(url, options) {
+            fetchRequests.push(String(url));
+            return fetchImpl
+                ? fetchImpl(url, options)
+                : Promise.resolve({ ok: true, blob: async () => new Blob(['asset'], { type: 'image/png' }) });
+        },
     };
     vm.runInNewContext(exporterSource, context, { filename: 'ndi-frame-exporter.js' });
 
@@ -205,12 +250,14 @@ function makeHarness({ kind = 'text', readbackError = null } = {}) {
         api: window.eclyricsNdiFrameExporter,
         stage,
         stageCanvas,
+        imageContent: kind === 'image' ? stage.querySelector('.image-prompter-content') : null,
         video,
         overlay,
         scrim,
         FakeImage,
         canvas,
         urls,
+        fetchRequests,
         cancelled,
         get queuedFrames() { return rafs.size; },
         async runFrame(timestamp = 1_000) {
@@ -253,6 +300,131 @@ test('Video export draws the active background first, then the existing lyrics a
     assert.deepEqual(h.canvas.draws[0].slice(1), [960, 0, 1920, 1080, 0, 0, 1920, 1080],
         'wide videos use the same object-cover crop as the prompt stage');
     assert.equal(h.video.removed, false, 'the visible output video element is left untouched');
+});
+
+test('Image export draws the prompt Blob image directly with stage-relative scroll and fit coordinates', async () => {
+    const h = makeHarness({ kind: 'image' });
+    h.canvas.onReadback = () => {
+        if (h.canvas.draws.some(([source]) => source instanceof h.FakeImage)) {
+            throw Object.assign(new Error('Canvas is tainted by an SVG image'), { name: 'SecurityError' });
+        }
+    };
+    const image = new FakeHTMLElement('img');
+    Object.assign(image, {
+        src: 'blob:https://example.test/image-1',
+        complete: true,
+        naturalWidth: 3840,
+        naturalHeight: 2160,
+        getBoundingClientRect: () => ({ left: 130, top: 25, width: 960, height: 540 }),
+    });
+    h.stage.getBoundingClientRect = () => ({ left: 100, top: 50, width: 960, height: 540 });
+    h.imageContent.append(image);
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+
+    const pixels = await exporter.renderOnce();
+
+    assert.equal(pixels.byteLength, BYTE_LENGTH);
+    assert.equal(h.canvas.draws[0][0], image);
+    assert.deepEqual(h.canvas.draws[0].slice(1), [60, -50, WIDTH, HEIGHT],
+        'the displayed image bounds map to the 1920x1080 stage, including scroll offset');
+    assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
+    assert.equal(h.urls.created.length, 0, 'the uploaded Blob is not nested in a serialized SVG');
+});
+
+test('Image export falls back to the existing SVG prompt renderer when no image is present', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const message = new FakeHTMLElement('div', { className: 'image-prompter-message' });
+    h.imageContent.append(message);
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+
+    const pixels = await exporter.renderOnce();
+
+    assert.equal(pixels.byteLength, BYTE_LENGTH);
+    assert.equal(h.canvas.draws.length, 1);
+    assert.equal(h.canvas.draws[0][0] instanceof h.FakeImage, true);
+    assert.equal(h.urls.created.length, 1);
+    assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
+});
+
+test('Image load and error events request a fresh NDI frame and listeners are removed on stop', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.start(() => {});
+    await h.runFrame(1_000);
+    assert.equal(h.queuedFrames, 0);
+
+    h.stage.dispatchEvent('load');
+    assert.equal(h.queuedFrames, 1);
+    await h.runFrame(1_030);
+    h.stage.dispatchEvent('error');
+    assert.equal(h.queuedFrames, 1);
+
+    await exporter.stop();
+    h.stage.dispatchEvent('load');
+    h.stage.dispatchEvent('error');
+    assert.equal(h.queuedFrames, 0, 'stopped exporter has no image listeners');
+});
+
+test('Text export embeds and caches its lyricsBg image and only the used font resource', async () => {
+    const activeFontRule = {
+        type: 5,
+        style: { getPropertyValue: name => name === 'font-family' ? '"Satoshi"' : '' },
+        cssText: '@font-face{font-family:"Satoshi";src:url("/assets/fonts/Satoshi.woff2")}',
+    };
+    const unusedFontRule = {
+        type: 5,
+        style: { getPropertyValue: name => name === 'font-family' ? '"Unused Font"' : '' },
+        cssText: '@font-face{font-family:"Unused Font";src:url("/assets/fonts/unused.woff2")}',
+    };
+    const h = makeHarness({
+        kind: 'text',
+        styleSheets: [{
+            href: 'https://example.test/assets/css/prompter.css',
+            cssRules: [activeFontRule, unusedFontRule],
+        }],
+        fetchImpl: async url => ({
+            ok: true,
+            blob: async () => new Blob(['asset'], {
+                type: String(url).includes('/fonts/') ? 'font/woff2' : 'image/png',
+            }),
+        }),
+    });
+    const background = new FakeHTMLElement('div', { id: 'lyricsBg' });
+    background.computedStyle = { backgroundImage: 'url("/assets/images/lyrics-bg.png")' };
+    h.stage.append(background);
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+
+    await exporter.renderOnce();
+
+    assert.match(h.svgMarkup, /data:image\/png;base64,ZmFrZQ==/);
+    assert.match(h.svgMarkup, /data:font\/woff2;base64,ZmFrZQ==/);
+    assert.doesNotMatch(h.svgMarkup, /lyrics-bg\.png|Satoshi\.woff2|unused\.woff2/);
+    assert.deepEqual(h.fetchRequests.sort(), [
+        'https://example.test/assets/images/lyrics-bg.png',
+        'https://example.test/assets/fonts/Satoshi.woff2',
+    ].sort());
+
+    const requestCount = h.fetchRequests.length;
+    await exporter.renderOnce();
+
+    assert.equal(h.fetchRequests.length, requestCount, 'the same background and font URLs use cached data URLs');
+    assert.equal(h.fetchRequests.some(url => url.endsWith('/unused.woff2')), false, 'unused font files are not fetched');
+});
+
+test('Text export explains when a prompt background cannot be fetched for NDI', async () => {
+    const h = makeHarness({
+        kind: 'text',
+        fetchImpl: async () => ({ ok: false, status: 404 }),
+    });
+    const background = new FakeHTMLElement('div', { id: 'lyricsBg' });
+    background.computedStyle = { backgroundImage: 'url("/assets/images/missing-background.png")' };
+    h.stage.append(background);
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+
+    await assert.rejects(
+        exporter.renderOnce(),
+        /NDI could not embed the prompt background image\. Make sure it loads in EC Lyrics, then restart the NDI feed\./,
+    );
 });
 
 test('a stopped NDI pump cancels its queued frame and does not send or reschedule', async () => {
