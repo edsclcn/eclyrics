@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 #[cfg(any(windows, test))]
-const FRAME_WIDTH: u32 = 1280;
+const FRAME_WIDTH: u32 = 1920;
 #[cfg(any(windows, test))]
-const FRAME_HEIGHT: u32 = 720;
+const FRAME_HEIGHT: u32 = 1080;
+#[cfg(any(windows, test))]
+const FRAME_RATE: i32 = 30;
 #[cfg(any(windows, test))]
 const BYTES_PER_PIXEL: usize = 4;
 #[cfg(any(windows, test))]
@@ -90,7 +92,7 @@ pub(crate) fn ndi_start_output(
     }
 }
 
-/// Accept a raw 1280x720 RGBA frame from an EC Lyrics prompt output.
+/// Accept a raw 1920x1080 RGBA frame from an EC Lyrics prompt output.
 /// Metadata travels in request headers to keep the pixel buffer binary.
 #[tauri::command]
 pub(crate) async fn ndi_push_frame(
@@ -193,7 +195,7 @@ fn parse_dimension(value: &str) -> Result<u32, String> {
 #[cfg(any(windows, test))]
 fn validate_rgba_frame(width: u32, height: u32, byte_len: usize) -> Result<(), String> {
     if width != FRAME_WIDTH || height != FRAME_HEIGHT {
-        return Err("NDI frames must be 1280 × 720 pixels.".to_owned());
+        return Err("NDI frames must be 1920 × 1080 pixels.".to_owned());
     }
     if byte_len != FRAME_BYTE_LEN {
         return Err("The NDI frame data is incomplete or has the wrong pixel format.".to_owned());
@@ -347,7 +349,8 @@ mod windows_backend {
             let request = NdiSendCreate {
                 p_ndi_name: name.as_ptr(),
                 p_groups: std::ptr::null(),
-                // The prompt renderer already paces frames and awaits each send.
+                // The prompt renderer paces frames at 30p and keeps only its newest
+                // pending frame while an earlier IPC send is still in flight.
                 clock_video: false,
                 clock_audio: false,
             };
@@ -371,7 +374,7 @@ mod windows_backend {
                 xres: width,
                 yres: height,
                 fourcc: u32::from_le_bytes(*b"RGBA"),
-                frame_rate_n: 60,
+                frame_rate_n: super::FRAME_RATE,
                 frame_rate_d: 1,
                 picture_aspect_ratio: width as f32 / height as f32,
                 frame_format_type: 1,

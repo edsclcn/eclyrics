@@ -1,4 +1,9 @@
 (async function bootstrapApp() {
+    const desktopDownloadLink = document.getElementById('sidebar-desktop-download');
+    if (desktopDownloadLink && window.eclyricsTauriBridge?.isTauri) {
+        desktopDownloadLink.hidden = true;
+    }
+
     const fragmentDefinitions = [
         { file: 'sign-in.html', mountId: 'auth-gate-mount', rootId: 'auth-gate', cacheVersion: '20261210-remove-login-download' },
         { file: 'text-lyrics.html', panelId: 'panel-text', cacheVersion: '20261210-broadcast-ndi-resolution' },

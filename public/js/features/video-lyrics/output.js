@@ -10,22 +10,24 @@
     let popup = null, ready = false, revision = 0, syncRevision = 0, sentBackground = undefined, lastAcknowledged = -1, sentFont = undefined;
     const tauriBridge = window.eclyricsTauriBridge;
     const useNativeOutput = Boolean(tauriBridge?.isTauri);
-    const shareButton = document.getElementById('video-lyrics-share');
+    const shareButton = document.getElementById('video-lyrics-open');
     const shareDialog = document.getElementById('video-prompt-share-dialog');
     const shareElements = {
         close: document.getElementById('video-prompt-share-close'),
         backdrop: document.getElementById('video-prompt-share-backdrop'),
-        create: document.getElementById('video-prompt-share-create'),
         copy: document.getElementById('video-prompt-share-copy'),
         revoke: document.getElementById('video-prompt-share-revoke'),
         link: document.getElementById('video-prompt-share-link'),
         status: document.getElementById('video-prompt-share-status'),
-        externalDisplay: document.getElementById('video-broadcast-display'),
+        externalSelected: document.getElementById('video-broadcast-select-display'),
+        ndiSelected: document.getElementById('video-broadcast-select-ndi'),
+        linkSelected: document.getElementById('video-broadcast-select-link'),
+        apply: document.getElementById('video-broadcast-apply'),
+        ndiStop: document.getElementById('video-broadcast-ndi-stop'),
         monitorWrap: document.getElementById('video-broadcast-monitor-wrap'),
         monitor: document.getElementById('video-broadcast-monitor'),
         ndiCard: document.getElementById('video-broadcast-ndi-card'),
         ndiName: document.getElementById('video-broadcast-ndi-name'),
-        ndiButton: document.getElementById('video-broadcast-ndi'),
         ndiStatus: document.getElementById('video-broadcast-ndi-status'),
         ndiRuntimeLink: document.getElementById('video-broadcast-ndi-runtime'),
     };
@@ -52,7 +54,7 @@
     let shareLastSentAt = 0;
     let shareLastError = '';
     let sharePlaybackTick = 0;
-    let ndiActive = false, ndiSessionId = null;
+    let ndiActive = false, ndiSessionId = null, externalActive = false, chooserStateTimer = 0;
 
     function promptSharing() { return window.eclyricsPromptSharing; }
     function shareStatus(message, error = false) {
@@ -98,44 +100,70 @@
         if (!shareButton || !shareDialog) return;
         const { sharing, remote } = currentShareState();
         const activeVideo = remote.ready && remote.activeKind === 'video';
-        const activeOther = Boolean(remote.activeKind && remote.activeKind !== 'video');
         shareButton.disabled = !shareSignedIn;
-        shareElements.create.hidden = Boolean(activeVideo || activeOther);
-        shareElements.create.disabled = !shareSignedIn || Boolean(remote.creating);
         shareElements.copy.hidden = !activeVideo;
         shareElements.revoke.hidden = !activeVideo;
         shareElements.link.hidden = !activeVideo;
         const link = activeVideo ? sharing.createShareUrl('share-video-prompter.html') : '';
         if (shareElements.link.value !== link) shareElements.link.value = link;
         updateBroadcastControls();
+        refreshVideoOutputChoices();
     }
     function openShareDialog() {
         if (!shareDialog) return;
         shareDialog.hidden = false;
+        if (!chooserStateTimer) chooserStateTimer = window.setInterval(refreshVideoOutputChoices, 500);
         void loadOutputMonitors();
         updateBroadcastControls();
         const { remote } = currentShareState();
         updateShareControls();
+        refreshVideoOutputChoices();
+        shareElements.apply.disabled = !shareSignedIn;
         if (remote.activeKind && remote.activeKind !== 'video') shareStatus('Revoke the active Broadcast link before creating another one.');
         else if (remote.ready) shareStatus('Keep EC Lyrics open while people are viewing.');
         else if (remote.creating) shareStatus('Creating Broadcast link…');
         else shareStatus('');
     }
-    function closeShareDialog() { shareDialog.hidden = true; shareButton?.focus(); }
+    function closeShareDialog() {
+        shareDialog.hidden = true;
+        if (chooserStateTimer) { window.clearInterval(chooserStateTimer); chooserStateTimer = 0; }
+        shareButton?.focus();
+    }
+    function setVideoOutputChoice(input, active) {
+        if (active) {
+            input.checked = true;
+            input.disabled = true;
+        } else if (input.disabled) {
+            input.checked = false;
+            input.disabled = false;
+        }
+        input.nextElementSibling.textContent = active ? 'On' : 'Add';
+    }
+    function isVideoPromptOpen() {
+        return useNativeOutput ? tauriBridge.isVideoOutputOpen() : Boolean(popup && !popup.closed);
+    }
+    function refreshVideoOutputChoices() {
+        if (!shareDialog || shareDialog.hidden) return;
+        const promptOpen = isVideoPromptOpen();
+        if (externalActive && !promptOpen) externalActive = false;
+        const textSyncExternal = Boolean(document.querySelector('[data-lyrics-sync-toggle]')?.checked && window.eclyricsIsTextOutputExternal?.());
+        setVideoOutputChoice(shareElements.externalSelected, Boolean(promptOpen && (externalActive || textSyncExternal)));
+        setVideoOutputChoice(shareElements.ndiSelected, ndiActive);
+        const remote = currentShareState().remote;
+        setVideoOutputChoice(shareElements.linkSelected, Boolean(remote.ready && remote.activeKind === 'video'));
+    }
 
     function updateBroadcastControls() {
         const desktop = Boolean(useNativeOutput);
-        if (shareElements.ndiCard) shareElements.ndiCard.hidden = !desktop;
+        const supported = Boolean(desktop && tauriBridge.isWindows);
+        if (shareElements.ndiCard) shareElements.ndiCard.hidden = !supported;
         if (shareElements.monitorWrap) shareElements.monitorWrap.hidden = !desktop;
-        if (!desktop) return;
-        const supported = Boolean(tauriBridge.isWindows);
-        if (shareElements.ndiButton) shareElements.ndiButton.disabled = !supported;
-        if (!supported) {
-            shareElements.ndiStatus.textContent = 'NDI feed is available in the Windows app.';
-            shareElements.ndiStatus.classList.remove('is-error');
-        } else if (!ndiActive && !shareElements.ndiStatus.textContent) {
+        if (!supported) { refreshVideoOutputChoices(); return; }
+        if (shareElements.ndiStop) shareElements.ndiStop.hidden = !ndiActive;
+        if (!ndiActive && !shareElements.ndiStatus.textContent) {
             shareElements.ndiStatus.textContent = 'Ready to send this prompt to an NDI receiver.';
         }
+        refreshVideoOutputChoices();
     }
 
     async function loadOutputMonitors() {
@@ -167,50 +195,72 @@
     }
 
     async function openExternalDisplay() {
-        closeShareDialog();
-        const result = openOutputWindow();
-        if (!useNativeOutput || result?.ok === false || !shareElements.monitor?.value) return;
-        try {
+        if (!popup || popup.closed) {
+            const result = openOutputWindow();
+            if (result?.ok === false) throw new Error('Could not open the Video prompt.');
+        }
+        if (useNativeOutput && shareElements.monitor?.value) {
             await new Promise(resolve => window.setTimeout(resolve, 180));
             await tauriBridge.moveOutputToMonitor('video', Number(shareElements.monitor.value));
             await tauriBridge.focusControlWindow();
-        } catch (error) {
-            shareDialog.hidden = false;
-            shareStatus(error?.message || 'Could not move the prompt to that display.', true);
         }
+        externalActive = true;
     }
 
-    async function toggleNdiOutput() {
-        if (!useNativeOutput || !tauriBridge.isWindows || !shareElements.ndiButton) return;
-        shareElements.ndiButton.disabled = true;
+    async function startVideoNdiOutput() {
+        if (ndiActive) return;
+        if (!useNativeOutput || !tauriBridge.isWindows) throw new Error('NDI is available in the Windows app.');
         try {
-            if (ndiActive) {
-                await tauriBridge.stopNdiOutput('video');
-                ndiActive = false;
-                ndiSessionId = null;
-                shareElements.ndiButton.textContent = 'Start NDI feed';
-                shareElements.ndiButton.setAttribute('aria-pressed', 'false');
-                shareElements.ndiStatus.textContent = 'NDI feed stopped.';
-                shareElements.ndiStatus.classList.remove('is-error');
-                return;
+            if (!popup || popup.closed) {
+                const result = openOutputWindow();
+                if (result?.ok === false) throw new Error('Could not open the Video prompt for NDI.');
             }
-            const result = openOutputWindow();
-            if (result?.ok === false || !tauriBridge.isVideoOutputOpen()) throw new Error('Open the Video prompt before starting an NDI feed.');
+            if (!tauriBridge.isVideoOutputOpen()) throw new Error('Could not open the Video prompt for NDI.');
             shareElements.ndiStatus.textContent = 'Starting NDI feed…';
             const output = await tauriBridge.startNdiOutput('video', shareElements.ndiName?.value.trim() || 'EC Lyrics - Video');
             ndiActive = true;
             ndiSessionId = output.sessionId;
-            shareElements.ndiButton.textContent = 'Stop NDI feed';
-            shareElements.ndiButton.setAttribute('aria-pressed', 'true');
             shareElements.ndiStatus.textContent = liveNdiStatus(output);
             shareElements.ndiStatus.classList.remove('is-error');
             await tauriBridge.focusControlWindow();
+            updateBroadcastControls();
         } catch (error) {
             shareElements.ndiStatus.textContent = typeof error === 'string' ? error : error?.message || 'Could not start the NDI feed.';
             shareElements.ndiStatus.classList.add('is-error');
+            throw error;
+        }
+    }
+
+    async function stopVideoNdiOutput() {
+        if (!ndiActive) return;
+        await tauriBridge.stopNdiOutput('video');
+        ndiActive = false;
+        ndiSessionId = null;
+        shareElements.ndiStatus.textContent = 'NDI feed stopped.';
+        shareElements.ndiStatus.classList.remove('is-error');
+        updateBroadcastControls();
+    }
+
+    async function applyVideoBroadcastOutputs() {
+        if (!shareElements.externalSelected.checked && !shareElements.ndiSelected.checked && !shareElements.linkSelected.checked) {
+            shareStatus('Choose at least one output.');
+            return;
+        }
+        shareElements.apply.disabled = true;
+        shareStatus('Starting selected outputs…');
+        try {
+            if (shareElements.externalSelected.checked && !externalActive) await openExternalDisplay();
+            if (shareElements.ndiSelected.checked && !ndiActive) await startVideoNdiOutput();
+            if (shareElements.linkSelected.checked && !promptSharing()?.getShareState?.('video')?.ready) {
+                await createVideoShare();
+                if (!promptSharing()?.getShareState?.('video')?.ready) throw new Error('Could not create the Video Broadcast link. Try again.');
+            }
+            closeShareDialog();
+        } catch (error) {
+            shareStatus(typeof error === 'string' ? error : error?.message || 'Could not start the selected outputs. Try again.', true);
         } finally {
-            shareElements.ndiButton.disabled = false;
-            updateBroadcastControls();
+            shareElements.apply.disabled = !shareSignedIn;
+            updateShareControls();
         }
     }
 
@@ -219,9 +269,6 @@
         if (detail?.kind !== 'video' || !ndiSessionId || detail.sessionId !== ndiSessionId) return;
         ndiActive = false;
         ndiSessionId = null;
-        shareElements.ndiButton.disabled = false;
-        shareElements.ndiButton.textContent = 'Start NDI feed';
-        shareElements.ndiButton.setAttribute('aria-pressed', 'false');
         shareElements.ndiStatus.textContent = detail.message || 'NDI feed stopped because the Video prompt closed.';
         shareElements.ndiStatus.classList.toggle('is-error', Boolean(detail.message));
         updateBroadcastControls();
@@ -385,9 +432,10 @@
             shareStatus('Broadcast link ready. Keep EC Lyrics open while people are viewing.');
         } catch (error) {
             if (token) sharing.revoke(token, 'video');
-            shareStatus(error?.message || 'Could not create the Video Broadcast link. Try again.', true);
+            throw error;
+        } finally {
+            updateShareControls();
         }
-        updateShareControls();
     }
     async function copyVideoShareLink() {
         try { await navigator.clipboard.writeText(shareElements.link.value); shareStatus('Video Broadcast link copied. Viewers do not need Google sign-in.'); }
@@ -404,11 +452,13 @@
         shareButton.addEventListener('click', openShareDialog);
         shareElements.close?.addEventListener('click', closeShareDialog);
         shareElements.backdrop?.addEventListener('click', closeShareDialog);
-        shareElements.create?.addEventListener('click', () => void createVideoShare());
         shareElements.copy?.addEventListener('click', () => void copyVideoShareLink());
         shareElements.revoke?.addEventListener('click', revokeVideoShare);
-        shareElements.externalDisplay?.addEventListener('click', () => void openExternalDisplay());
-        shareElements.ndiButton?.addEventListener('click', () => void toggleNdiOutput());
+        shareElements.apply?.addEventListener('click', () => void applyVideoBroadcastOutputs());
+        shareElements.ndiStop?.addEventListener('click', () => void stopVideoNdiOutput());
+        [shareElements.externalSelected, shareElements.ndiSelected, shareElements.linkSelected].forEach(element => {
+            element?.addEventListener('change', () => { shareElements.apply.disabled = !shareSignedIn; });
+        });
         shareElements.ndiRuntimeLink?.addEventListener('click', event => {
             if (!useNativeOutput) return;
             event.preventDefault();
@@ -432,6 +482,7 @@
             shareSignedIn = Boolean(user?.uid && !user.isAnonymous);
         }
         shareButton.disabled = !shareSignedIn;
+        if (shareElements.apply) shareElements.apply.disabled = !shareSignedIn;
         function sharePlayback(seek = false) {
             if (!shareEnabled) return;
             const preview = payload(true);
@@ -483,7 +534,6 @@
         return popup ? { ok: true } : { ok: false, reason: useNativeOutput ? 'native-window-failed' : 'popup-blocked' };
     }
     api.openOutputWindow = openOutputWindow;
-    api.panel.addEventListener('video-lyrics-open', openOutputWindow);
     function handleOutputMessage(message) {
         if (!message || typeof message !== 'object') return;
         if (message.type === 'ready') { ready = true; sentFont = undefined; sentBackground = undefined; api.status('Video prompter connected.'); sync(); }
@@ -501,7 +551,15 @@
         if (event.origin !== location.origin || event.source !== popup || event.data?.channel !== renderer.CHANNEL) return;
         handleOutputMessage(event.data);
     });
-    const closedCheck = setInterval(() => { if (popup?.closed) { popup = null; ready = false; api.status('Video prompter closed.'); } }, 1000);
+    const closedCheck = setInterval(() => {
+        if (!isVideoPromptOpen() && popup) {
+            popup = null;
+            ready = false;
+            externalActive = false;
+            api.status('Video prompter closed.');
+            updateShareControls();
+        } else if (!shareDialog.hidden) refreshVideoOutputChoices();
+    }, 1000);
     initVideoShare();
-    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePlaybackTick); stage.destroy(); });
+    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePlaybackTick); if (chooserStateTimer) clearInterval(chooserStateTimer); stage.destroy(); });
 })();

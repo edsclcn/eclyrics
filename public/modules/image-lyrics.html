@@ -42,8 +42,7 @@
                                         <span class="preview-shortcuts-strip-hint">Open the Image Lyrics shortcut reference.</span>
                                     </button>
                                     <div class="preview-prompter-toolbar">
-                                        <button type="button" class="btn-toolbar btn-toolbar-primary btn-toolbar-cta preview-send-btn image-lyrics-send" id="image-lyrics-send" title="Send the active image block to the prompter"><i class="fa-solid fa-display" aria-hidden="true"></i><span class="preview-send-btn-label">Send to prompter</span></button>
-                                        <button type="button" class="btn-toolbar image-lyrics-broadcast" id="image-lyrics-share" disabled title="Open Broadcast options for Image Lyrics"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><span>Broadcast</span></button>
+                                        <button type="button" class="btn-toolbar btn-toolbar-primary btn-toolbar-cta preview-send-btn image-lyrics-send" id="image-lyrics-send" title="Choose where to broadcast Image Lyrics"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><span class="preview-send-btn-label">Broadcast</span></button>
                                         <div class="preview-toolbar-group" role="group" aria-label="Playback"><button type="button" class="preview-icon-btn" id="image-lyrics-play" title="Play / Pause (Space)" aria-label="Play or pause" aria-pressed="false" disabled><i class="fa-solid fa-play" aria-hidden="true"></i></button></div>
                                         <div class="preview-toolbar-group" role="group" aria-label="Previous and next image"><button type="button" class="preview-icon-btn" id="image-lyrics-prev" title="Previous image (double-press ←)" aria-label="Previous image" disabled><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button><button type="button" class="preview-icon-btn" id="image-lyrics-next" title="Next image (double-press →)" aria-label="Next image" disabled><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button></div>
                                         <div class="preview-toolbar-group" role="group" aria-label="Manual scroll"><button type="button" class="preview-icon-btn" id="image-lyrics-scroll-up" title="Scroll up (↑)" aria-label="Scroll up" disabled><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button><button type="button" class="preview-icon-btn" id="image-lyrics-scroll-down" title="Scroll down (↓)" aria-label="Scroll down" disabled><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button><button type="button" class="preview-icon-btn preview-icon-btn--jump-top" id="image-lyrics-scroll-top" title="Jump to top (T)" aria-label="Jump to top" disabled><i class="fa-solid fa-angles-up" aria-hidden="true"></i><span class="preview-btn-keyhint" aria-hidden="true">T</span></button></div>
@@ -60,8 +59,7 @@
                                     </header>
                                     <p class="preview-shortcuts-dialog__lede">These shortcuts control Image Lyrics while its panel is active. Playback and scrolling shortcuts require the image prompter to be open.</p>
                                     <dl class="preview-shortcuts-dialog__list">
-                                        <div><dt><i class="preview-shortcuts-dialog__hold-icon fa-regular fa-circle" aria-hidden="true"></i>Hold to send</dt><dd>Click and hold an image block to send it to the prompter</dd></div>
-                                        <div><dt>Send to prompter</dt><dd><kbd>`</kbd></dd></div>
+                                        <div><dt>Broadcast</dt><dd><kbd>`</kbd></dd></div>
                                         <div><dt>Play / pause</dt><dd><kbd>Space</kbd></dd></div>
                                         <div><dt>Previous / next image</dt><dd>Double-press the same <kbd>←</kbd> or <kbd>→</kbd> key within 400 ms</dd></div>
                                         <div><dt>Manual scroll</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> — 100px per step</dd></div>
@@ -94,36 +92,35 @@
                                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                                 </button>
                             </header>
-                            <p class="lineup-dialog__lede">Choose where the live prompt should appear.</p>
+                            <p class="lineup-dialog__lede">Add one or more outputs. Active outputs stay on until you close or stop them.</p>
                             <div class="broadcast-output-grid">
                                 <section class="broadcast-output-card" aria-labelledby="image-broadcast-display-title">
-                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-display" aria-hidden="true"></i><h4 id="image-broadcast-display-title">External display</h4></div>
+                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-display" aria-hidden="true"></i><h4 id="image-broadcast-display-title">External display</h4><label class="broadcast-output-select"><input type="checkbox" id="image-broadcast-select-display"><span>Add</span></label></div>
                                     <p>Open the live prompt in its own window.</p>
                                     <label class="broadcast-monitor-control" id="image-broadcast-monitor-wrap" hidden>Display
                                         <select id="image-broadcast-monitor" class="broadcast-monitor-select" aria-label="Choose an external display"></select>
                                     </label>
-                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="image-broadcast-display">Open prompt</button>
                                 </section>
                                 <section class="broadcast-output-card broadcast-output-card--ndi" id="image-broadcast-ndi-card" hidden aria-labelledby="image-broadcast-ndi-title">
-                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><h4 id="image-broadcast-ndi-title">NDI® feed</h4></div>
+                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><h4 id="image-broadcast-ndi-title">NDI® feed</h4><label class="broadcast-output-select"><input type="checkbox" id="image-broadcast-select-ndi"><span>Add</span></label></div>
                                     <p>Send this prompt to vMix or another NDI receiver.</p>
+                                    <p>NDI uses a live prompt window; keep it open while the feed is running.</p>
                                     <label class="broadcast-source-control">Source name
                                         <input id="image-broadcast-ndi-name" type="text" maxlength="80" value="EC Lyrics - Image" autocomplete="off">
                                     </label>
-                                    <button type="button" class="btn-toolbar lineup-dialog__action" id="image-broadcast-ndi" aria-pressed="false">Start NDI feed</button>
                                     <p class="broadcast-output-status" id="image-broadcast-ndi-status" role="status" aria-live="polite"></p>
                                     <p>The NDI runtime is included with EC Lyrics. <a id="image-broadcast-ndi-runtime" href="https://ndi.video/" target="_blank" rel="noopener noreferrer">About NDI®</a>.</p><p class="broadcast-ndi-attribution">NDI® is a registered trademark of Vizrt NDI AB.</p>
                                 </section>
                                 <section class="broadcast-output-card" aria-labelledby="image-broadcast-link-title">
-                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-link" aria-hidden="true"></i><h4 id="image-broadcast-link-title">Broadcast link</h4></div>
+                                    <div class="broadcast-output-card__heading"><i class="fa-solid fa-link" aria-hidden="true"></i><h4 id="image-broadcast-link-title">Broadcast link</h4><label class="broadcast-output-select"><input type="checkbox" id="image-broadcast-select-link"><span>Add</span></label></div>
                                     <p>Let up to two people follow this prompt in a browser.</p>
                                     <div class="lineup-dialog__actions">
-                                        <button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-prompt-share-create" disabled><i class="fa-solid fa-link" aria-hidden="true"></i><span>Create link</span></button>
                                         <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-copy" hidden><i class="fa-solid fa-copy" aria-hidden="true"></i><span>Copy link</span></button>
                                         <button type="button" class="btn-toolbar lineup-dialog__action" id="image-prompt-share-revoke" hidden><i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>Revoke link</span></button>
                                     </div>
                                 </section>
                             </div>
+                            <div class="broadcast-output-actions"><button type="button" class="btn-toolbar btn-toolbar-primary lineup-dialog__action" id="image-broadcast-apply">Start selected outputs</button><button type="button" class="btn-toolbar lineup-dialog__action" id="image-broadcast-ndi-stop" hidden>Stop NDI feed</button></div>
                             <p class="lineup-dialog__lede">Links stay active while EC Lyrics is open. Revoke a link here to end access.</p>
                             <input type="text" id="image-prompt-share-link" class="block-source-search" readonly hidden aria-label="Image Broadcast link">
                             <p class="lineup-dialog__count" id="image-prompt-share-status" role="status" aria-live="polite"></p>

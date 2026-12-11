@@ -23,16 +23,27 @@ and [`public/js/features/video-lyrics/output.js`](../../../public/js/features/vi
 Tauri window operations are in
 [`public/js/core/tauri-bridge.js`](../../../public/js/core/tauri-bridge.js).
 
-## Send a prompt to another screen
+## Choose broadcast outputs
 
 1. Open Text, Image, or Video Lyrics and prepare the content you want to show.
-2. Select **Broadcast** in the preview toolbar.
-3. Under **External display**, select a monitor in the desktop app if needed,
-   then select **Open prompt**. In a browser, this opens the prompt in a
-   separate browser window. In Tauri, EC Lyrics opens its native prompt window
-   and can move it to the selected monitor.
-4. Keep the prompt window open. Update the current text, image, or video from
-   its controller as usual.
+2. Select **Broadcast** in the preview toolbar. The same chooser is used in all
+   three modes.
+3. Select **Add** on each output you want, then choose **Start selected
+   outputs**. In a browser, the choices are **External display** and
+   **Broadcast link**. In the Windows desktop app, **NDI feed** is also
+   available. Active outputs show **On** in the chooser.
+4. You can add another output later from the same chooser. The preview remains
+   available even when no external display is selected. If NDI is active, keep
+   its prompt window open; it may be behind the control window.
+5. Stop NDI with **Stop NDI feed**, close an external prompt window to end that
+   output, or revoke a Broadcast link to end viewer access. Text, Image, and
+   Video keep their own prompts and links; Text + Video Sync continues to use
+   one synchronized Text and Video pair.
+
+The chooser starts selected outputs in sequence. If a later output fails,
+earlier outputs that started successfully remain on; the chooser reports the
+failure and shows the active outputs. An Image Broadcast link requires an image
+in the current lineup.
 
 The Text, Image, and Video prompts remain separate windows. Video Lyrics keeps
 its lyrics and video in the same prompt output.
@@ -41,7 +52,8 @@ its lyrics and video in the same prompt output.
 
 1. Sign in to EC Lyrics in the controller. Select **Broadcast** in Text, Image,
    or Video Lyrics.
-2. Under **Broadcast link**, select **Create link**, then **Copy link**.
+2. Select **Add** under **Broadcast link**, then choose **Start selected
+   outputs**. Select **Copy link** to copy the active link.
 3. Send the link to viewers. They open it in a browser without signing in or
    installing anything. Each mode has its own link; up to two viewers can
    connect to each link at the same time.
@@ -85,12 +97,11 @@ desktop links. Browser links continue to use the browser's current site origin.
 
 ## Windows NDI feed
 
-NDI is available in the Windows 10/11 Tauri app. Open the Text, Image, or Video
-prompt first, then select **Broadcast**, enter a source name, and choose
-**Start NDI feed**. The selected prompt must remain open. Its named source can
-then be added as an NDI input in vMix or another NDI receiver. Choose
-**Stop NDI feed** to end the source. The dialog reports 1920×1080 after the
-first frame is accepted by the native sender.
+NDI is available in the Windows 10/11 Tauri app. Select **Broadcast**, add the
+**NDI feed** output, enter a source name, and choose **Start selected outputs**.
+The selected prompt window must remain open. Its named source can then be added
+as an NDI input in vMix or another NDI receiver. Choose **Stop NDI feed** to end
+the source. The sender is configured for 1920×1080 at 30 fps.
 
 NDI uses EC Lyrics' existing prompt output as its content and styling source.
 [`public/js/core/ndi-frame-exporter.js`](../../../public/js/core/ndi-frame-exporter.js)
@@ -104,10 +115,14 @@ frame length before sending it to NDI. A busy sender drops an arriving frame
 instead of queuing stale frames. The first successful native send marks the
 feed as active.
 
-The frame is configured for 60 fps, but actual cadence, CPU/memory use, and
-visual equality with the on-screen prompt have not yet been measured on
-Windows. Frames come from the prompt WebView, so continued updates while the
-window is covered or minimized also need a Windows 10/11 check. Tauri's
+The exporter caps capture at 30 fps and the native sender advertises 30 fps.
+Reducing the target cadence is intended to reduce stale work and improve
+smoothness, but actual receiver cadence, latency, CPU/memory use, and visual
+equality with the on-screen prompt have not been measured on Windows. A
+1920×1080 RGBA frame is about 7.9 MiB, so 30 frames per second moves about
+237 MiB/s (249 MB/s) before IPC overhead. Frames come from the prompt WebView, so continued
+updates while the window is covered or minimized also need a Windows 10/11
+check. Tauri's
 `backgroundThrottling: 'disabled'` option is passed to the output windows, but
 Tauri documents this policy as unsupported on Windows; a pending Web Lock is a
 workaround attempt, not a guarantee. See the [background paint notes in the
@@ -140,13 +155,15 @@ include or support NDI. The full NDI Tools suite is a separate optional
 download from the [official NDI Tools page](https://ndi.video/tools/).
 
 Earlier Windows review and draft-release installers were built before the
-direct-frame NDI implementation. They do not include this change and should
-not be used to validate it. This branch passes the focused NDI exporter and
-bridge tests (8/8), root `npm test` (293/293), and serial Rust tests (16/16).
-Those checks do not compile the Windows-only NDI FFI or prove pixel parity,
-WebView repaint while covered, NDI runtime loading, vMix discovery, or 1080p60
-performance. A new Windows review build and hands-on vMix check are still
-required.
+current unified chooser and 1080p30 target. They do not include this change and
+should not be used to validate it. In the current worktree, 133 focused
+controller, chooser, UI, exporter, and bridge checks passed, as did 7 targeted
+NDI runtime checks. Four temp-directory configuration checks and the full
+`npm test` run could not complete because the host filesystem ran out of space.
+Rust tests could not start for the same reason. These code checks do not compile
+the Windows-only NDI FFI or prove pixel parity, WebView repaint while covered,
+NDI runtime loading, vMix discovery, or actual receiver smoothness. A new
+Windows review build and hands-on vMix check are still required.
 
 Before calling NDI ready, install the new review build on Windows 10/11,
 ideally on a machine without NDI Runtime or NDI Tools installed. Add each of
@@ -192,17 +209,14 @@ the app to build but keeps the default prompt-sharing config; desktop links may
 not connect. The Windows review and release workflows inject this value from
 the GitHub Actions variable `EC_LYRICS_SHARE_ENDPOINT`.
 
-The current code-level checks passed root `npm test` 283/283 on Node 24,
-`node scripts/check-javascript.js` across 115 files, the Signaling Worker
-check, desktop `cargo check --locked`, desktop `cargo test --locked` 10/10,
-and `git diff --check`. Windows review run `48531601326` produced
-`ec-lyrics-windows-review-20` (16,678,895 bytes) with the NDI Runtime staged
-for bundling. Draft release run `48533520516` refreshed the v0.1.4
-`EC-Lyrics-Windows-Setup.exe` (17,005,313 bytes); the release is still a
-draft. These builds do not replace a clean Windows/vMix check or a Brave
-two-device link check. NDI runtime/vMix behavior remains unverified, and the
-production Worker origin allowlist still needs deployment before desktop
-Broadcast links are confirmed live.
+Current checks in this worktree: 133 focused tests and 7 targeted NDI runtime
+tests passed. The full `npm test` suite, four configuration tests that create OS
+temporary directories, and Rust tests were blocked by host `ENOSPC` (about
+126 MiB free on a full volume). `git diff --check` passed. These results do not
+replace a clean Windows/vMix check or a Brave two-device link check. NDI
+runtime/vMix behavior remains unverified, and the production Worker origin
+allowlist still needs deployment before desktop Broadcast links are confirmed
+live.
 
 ## Implementation references
 

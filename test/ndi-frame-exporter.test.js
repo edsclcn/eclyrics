@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const exporterSource = fs.readFileSync(path.join(root, 'public/js/core/ndi-frame-exporter.js'), 'utf8');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const WIDTH = 1280;
-const HEIGHT = 720;
+const WIDTH = 1920;
+const HEIGHT = 1080;
 const BYTE_LENGTH = WIDTH * HEIGHT * 4;
 
 function makeStyle(values = {}) {
@@ -287,7 +287,7 @@ test('all three desktop prompt pages load the NDI frame exporter', () => {
     }
 });
 
-test('Text, Image, and Video export from their existing EC Lyrics output stages into 1280x720 frames', async () => {
+test('Text, Image, and Video export from their existing EC Lyrics output stages into 1920x1080 frames', async () => {
     for (const kind of ['text', 'image', 'video']) {
         const h = makeHarness({ kind });
         const exporter = h.api.create({ kind, stage: h.stage });
@@ -336,8 +336,8 @@ test('Image export draws the prompt Blob image directly with stage-relative scro
 
     assert.equal(pixels.byteLength, BYTE_LENGTH);
     assert.equal(h.canvas.draws[0][0], image);
-    assert.deepEqual(h.canvas.draws[0].slice(1), [40, -25 * (720 / 540), WIDTH, HEIGHT],
-        'the displayed image bounds map to the 1280x720 output raster, including scroll offset');
+    assert.deepEqual(h.canvas.draws[0].slice(1), [60, -25 * (1080 / 540), WIDTH, HEIGHT],
+        'the displayed image bounds map to the 1920x1080 output raster, including scroll offset');
     assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
     assert.equal(h.svgSources.length, 0, 'the uploaded Blob is not nested in a serialized SVG');
 });
@@ -440,15 +440,15 @@ test('active Text scroll repositions cached raster layers and invalidates them f
 
     content.style.top = '-90px';
     h.mutate([{ type: 'attributes', target: content, attributeName: 'style' }]);
-    await h.runFrame(1_017);
+    await h.runFrame(1_034);
     const [nextBackground, nextLyrics] = h.canvas.draws.slice(-2);
     assert.equal(h.svgSources.length, 2, 'scroll does not serialize or decode another SVG');
     assert.equal(nextBackground[0], firstBackground[0]);
     assert.equal(nextLyrics[0], firstLyrics[0]);
-    assert.equal(nextLyrics[2] - firstLyrics[2], -60, 'the live logical offset maps to 720p');
+    assert.equal(nextLyrics[2] - firstLyrics[2], -90, 'the cached text raster follows a 90px prompt scroll at 1080p');
 
     h.mutate([{ type: 'childList', target: content }]);
-    await h.runFrame(1_034);
+    await h.runFrame(1_068);
     assert.equal(h.svgSources.length, 4, 'content changes rebuild cached layers');
     await exporter.destroy();
 });
@@ -544,7 +544,7 @@ test('destroy after frame failure resolves', async () => {
     await assert.rejects(exporter.renderOnce(), /frame exporter has stopped/i);
 });
 
-test('Image frame pacing accepts slightly short 60 Hz intervals', async () => {
+test('NDI defaults to and caps at 30 fps', async () => {
     const h = makeHarness({ kind: 'image' });
     const exporter = h.api.create({ kind: 'image', stage: h.stage });
     let sent = 0;
@@ -552,8 +552,22 @@ test('Image frame pacing accepts slightly short 60 Hz intervals', async () => {
     await h.runFrame(0);
     h.stage.dispatchEvent('load');
     await h.runFrame(16.5);
-    assert.equal(sent, 2);
+    assert.equal(sent, 1, 'a frame inside the 30 fps interval is skipped by default');
+    await h.runFrame(33.4);
+    assert.equal(sent, 2, 'the next frame is sent once a 30 fps interval has elapsed');
     await exporter.destroy();
+
+    const cappedHarness = makeHarness({ kind: 'image' });
+    const capped = cappedHarness.api.create({ kind: 'image', stage: cappedHarness.stage });
+    let cappedSent = 0;
+    capped.start(() => { cappedSent++; }, { fps: 60 });
+    await cappedHarness.runFrame(0);
+    cappedHarness.stage.dispatchEvent('load');
+    await cappedHarness.runFrame(16.5);
+    assert.equal(cappedSent, 1, 'requested rates above 30 fps are capped');
+    await cappedHarness.runFrame(33.4);
+    assert.equal(cappedSent, 2);
+    await capped.destroy();
 });
 
 test('a stopped NDI pump cancels its queued frame and does not send or reschedule', async () => {
@@ -608,7 +622,7 @@ test('NDI renders during a blocked send and only delivers the latest waiting fra
         if (delivered.length === 1) await blockedPush;
     });
 
-    for (const [index, timestamp] of [1_000, 1_017, 1_034].entries()) {
+    for (const [index, timestamp] of [1_000, 1_034, 1_068].entries()) {
         h.canvas.pixels = new Uint8ClampedArray(BYTE_LENGTH);
         h.canvas.pixels[0] = index + 1;
         if (index) h.stage.dispatchEvent('load');

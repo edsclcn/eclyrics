@@ -56,8 +56,8 @@ test('NDI frame bridge sends raw bytes with metadata headers', async () => {
     const pixels = new Uint8Array(backing.buffer, 4, 16);
 
     const result = await bridge.pushNdiFrame('video', 'session-42', pixels, {
-        width: 1280,
-        height: 720,
+        width: 1920,
+        height: 1080,
     });
 
     assert.equal(result, 'sent');
@@ -68,20 +68,20 @@ test('NDI frame bridge sends raw bytes with metadata headers', async () => {
         headers: {
             'x-eclyrics-ndi-kind': 'video',
             'x-eclyrics-ndi-session': 'session-42',
-            'x-eclyrics-ndi-width': '1280',
-            'x-eclyrics-ndi-height': '720',
+            'x-eclyrics-ndi-width': '1920',
+            'x-eclyrics-ndi-height': '1080',
             'x-eclyrics-ndi-format': 'rgba',
         },
     });
 });
 
-test('NDI frame bridge defaults to 720p when dimensions are omitted', async () => {
+test('NDI frame bridge defaults to 1080p when dimensions are omitted', async () => {
     const { bridge, invocations } = loadBridge('text-prompter');
 
     await bridge.pushNdiFrame('text', 'session-42', new Uint8Array(4));
 
-    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-width'], '1280');
-    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-height'], '720');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-width'], '1920');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-height'], '1080');
 });
 
 test('NDI frame bridge rejects calls from the control window', () => {

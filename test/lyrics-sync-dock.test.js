@@ -291,7 +291,7 @@ test('Text Lyrics remains the default workspace; Sync gives lyric blocks the lef
     assert.match(sendLabelRule, /display:\s*inline/,
         'Sync keeps the full Send to Prompter label visible despite narrow-dock icon-only rules');
     const sendButtonMarkup = text.match(/<button[^>]*id="send-prompter-btn"[^>]*>([\s\S]*?)<\/button>/)?.[0] || '';
-    assert.match(sendButtonMarkup, /preview-send-btn-label">Send to prompter/);
+    assert.match(sendButtonMarkup, /preview-send-btn-label">Broadcast/);
     assert.match(styles, /\.preview-send-btn:disabled\s*\{[^}]*opacity:\s*0\.55[^}]*cursor:\s*not-allowed/s,
         'the visible Send button retains its disabled treatment when there are no lyrics');
     const videoCss = read('public/assets/css/video-lyrics.css');
@@ -461,7 +461,7 @@ test('turning Sync off clears popup-block feedback text and restores its hidden 
     assert.equal(harness.videoStatus.textContent, 'Normal Video status', 'popup feedback does not replace the ordinary Video status');
 });
 
-test('turning Sync on with no Text popup open opens no windows and waits for Send to prompter', () => {
+test('turning Sync on with no Text popup open opens no windows and waits for Broadcast', () => {
     const harness = createSyncHarness({ textPopupOpen: false });
     harness.toggles[0].checked = true;
     harness.toggles[0].listeners.change();
@@ -510,7 +510,7 @@ test('the Text preview marker starts at 50%, supports keyboard and pointer adjus
     assert.deepEqual(markerMessages.map(message => message.ratio), [0.55, 0.4, 0.8, 0.9]);
 });
 
-test('Send to prompter opens Text first and opens Video in the same click only while Sync is enabled', () => {
+test('internal Text send keeps the paired Video output synchronized when Sync is enabled', () => {
     const editor = read('public/js/features/editor/index.js');
     const source = `let syncFeedbackTimer = 0;\n${extractFunction(videoIndex, 'showSyncFeedback')}\n${extractFunction(editor, 'openVideoPrompterWhenSyncIsEnabled')}\n${extractFunction(editor, 'sendPrompt')}\nwindow.eclyricsVideoLyrics.showSyncFeedback = showSyncFeedback;\nglobalThis.sendForTest = sendPrompt;`;
 

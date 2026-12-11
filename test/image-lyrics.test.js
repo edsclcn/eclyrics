@@ -154,7 +154,7 @@ test('image shortcut reference documents the current Image Lyrics keyboard handl
     assert.ok(popupHandler, 'expected Image prompter key handler');
 
     for (const [label, keyText] of [
-        ['Send to prompter', '<kbd>`</kbd>'],
+        ['Broadcast', '<kbd>`</kbd>'],
         ['Play / pause', '<kbd>Space</kbd>'],
         ['Previous / next image', 'Double-press the same <kbd>←</kbd> or <kbd>→</kbd> key within 400 ms'],
         ['Manual scroll', '<kbd>↑</kbd> <kbd>↓</kbd> — 100px per step'],
@@ -179,7 +179,7 @@ test('image shortcut reference documents the current Image Lyrics keyboard handl
     for (const action of ['playPause', 'pause', 'previous', 'next', 'scrollBy', 'top', 'speed', 'speedNudge']) {
         assert.match(prompter, new RegExp(`case '${action}'\\s*:`), `Image prompter should handle ${action}`);
     }
-    assert.match(handler, /if \(action === 'send'\) open\(\);\s*else control\(action, values\)/);
+    assert.match(handler, /if \(action === 'send'\) openImage(?:Broadcast|Share)Dialog\(\);\s*else control\(action, values\)/);
     assert.doesNotMatch(dialog, /Smaller text|Larger text|Narrower lines|Wider lines|theme/i);
 });
 

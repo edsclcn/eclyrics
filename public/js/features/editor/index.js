@@ -26,8 +26,6 @@ const DEFAULT_PROMPTER_WIDTH_PX = 1444;
 const PROMPTER_BC_NAME = 'eclyrics-prompter';
 /** Single reused popup name so Send never opens a second window while the first is open. */
 const PROMPTER_WINDOW_NAME = 'eclyricsPrompter';
-const TEXT_BLOCK_SEND_HOLD_MS = 600;
-const TEXT_BLOCK_SEND_MOVE_TOLERANCE = 8;
 
 let tabCount = 0;
 let prompterBroadcast = null;
@@ -50,7 +48,6 @@ let textNum = {};
 /** @type {{ blockTabId: string, sourceId: string, pane: HTMLElement, editor: HTMLTextAreaElement } | null} */
 let blockEditorSession = null;
 let activeBlockTabId = null;
-let pendingTextBlockSend = null;
 /** @type {Record<string, ReturnType<typeof setTimeout>>} */
 const prompterLineupSyncTimers = {};
 
@@ -1015,6 +1012,9 @@ function handlePrompterWorkspaceShortcutMessage(event) {
     const msg = event.data;
     if (!msg || msg.type !== 'eclyrics-workspace-shortcut') return;
     switch (msg.id) {
+        case 'send':
+            sendActiveBlockToPrompter();
+            break;
         case 'adjacentBlock': {
             const delta = msg.delta === 1 ? 1 : msg.delta === -1 ? -1 : 0;
             if (delta) goToAdjacentBlockAndSend(delta);
@@ -1117,6 +1117,7 @@ function hasSendableContentInTab(tabId) {
     if (tabId == null) return false;
     return [...document.querySelectorAll(`#tab-${tabId} textarea`)].some((ta) => !isBlockEmpty(ta));
 }
+window.eclyricsCanBroadcastText = () => hasSendableContentInTab(getActiveTabId());
 
 function updateActiveBlockToolbar() {
     const titleEl = document.getElementById('selected-block-title');
@@ -1124,8 +1125,8 @@ function updateActiveBlockToolbar() {
     const sendBtn = document.getElementById('send-prompter-btn');
     const canSend = hasSendableContentInTab(getActiveTabId());
     const sendTitle = canSend
-        ? 'Send the active lineup to the prompter'
-        : 'Add content to the active lineup before sending';
+        ? 'Choose where to broadcast the active lineup'
+        : 'Add content to the active lineup before broadcasting';
     const ta = getSelectedTextareaForActiveTab();
 
     if (!ta || !document.body.contains(ta)) {
@@ -1205,8 +1206,8 @@ function updateLiveViewfinder() {
     if (!liveTa) {
         vf.className = 'preview-empty';
         vf.textContent = isPrompterWindowOpen()
-            ? 'Nothing on stage yet — choose a block and tap Send to prompter, or use prev / next after a send.'
-            : 'Open the prompter and send a block. This strip mirrors the projection.';
+            ? 'Nothing on stage yet — choose a block and tap Broadcast, or use prev / next after a broadcast.'
+            : 'Choose Broadcast to open the selected outputs. This strip mirrors the projection.';
         applyViewfinderFromPrompterSync();
         return;
     }
@@ -1475,8 +1476,7 @@ function initSidebarCollapse() {
 function sendActiveBlockToPrompter() {
     const sendBtn = document.getElementById('send-prompter-btn');
     if (sendBtn?.disabled) return;
-    const ta = getSelectedTextareaForActiveTab();
-    sendTextareaToPrompter(ta);
+    window.eclyricsOpenTextBroadcast?.();
 }
 
 function sendTextareaToPrompter(textarea) {
@@ -1485,95 +1485,53 @@ function sendTextareaToPrompter(textarea) {
     sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10));
 }
 
-function visibleTextBlockTextarea(target) {
-    const textarea = target?.closest?.('#tab-content .textarea-cell textarea');
-    if (!textarea || textarea.closest('.textarea-cell')?.classList.contains('is-empty')) return null;
-    const style = getComputedStyle(textarea);
-    return style.display !== 'none' && style.visibility !== 'hidden' && textarea.getClientRects().length
-        ? textarea
-        : null;
-}
-
-function resetTextBlockSendHold() {
-    const hold = pendingTextBlockSend;
-    if (!hold) return;
-    clearTimeout(hold.timer);
-    clearTimeout(hold.visibilityTimer);
-    cancelAnimationFrame(hold.animationFrame);
-    hold.indicator.classList.remove('is-pending');
-    hold.indicator.style.setProperty('--send-hold-progress', '0deg');
-    pendingTextBlockSend = null;
-}
-
-function initTextBlockHoldSend() {
-    document.addEventListener('pointerdown', (event) => {
-        if (!event.isPrimary || event.button !== 0) return;
-        const textarea = visibleTextBlockTextarea(event.target);
-        const body = textarea?.closest('.textarea-cell-body');
-        if (!textarea || !body) return;
-
-        resetTextBlockSendHold();
-        let indicator = body.querySelector('.textarea-send-hold-indicator');
-        if (!indicator) {
-            indicator = document.createElement('span');
-            indicator.className = 'textarea-send-hold-indicator';
-            indicator.setAttribute('aria-hidden', 'true');
-            body.appendChild(indicator);
-        }
-        indicator.style.setProperty('--send-hold-progress', '0deg');
-        const hold = {
-            pointerId: event.pointerId,
-            textarea,
-            indicator,
-            startX: event.clientX,
-            startY: event.clientY,
-            startedAt: performance.now(),
-            timer: 0,
-            visibilityTimer: 0,
-            animationFrame: 0,
+let textExternalOutputActive = false;
+window.eclyricsIsTextOutputExternal = () => {
+    if (!isPrompterWindowOpen()) {
+        textExternalOutputActive = false;
+        return false;
+    }
+    return textExternalOutputActive;
+};
+window.eclyricsSetTextOutputExternal = value => { textExternalOutputActive = value === true; };
+window.eclyricsEnsureTextOutput = () => {
+    if (isPrompterWindowOpen()) return prompterPopupWindow;
+    const textarea = getSelectedTextareaForActiveTab();
+    if (!textarea) throw new Error('Choose a lyric block before broadcasting.');
+    sendTextareaToPrompter(textarea);
+    if (!isPrompterWindowOpen()) throw new Error('Could not open the Text prompt. Allow pop-ups and try again.');
+    return prompterPopupWindow;
+};
+window.eclyricsPrepareTextBroadcast = () => {
+    const liveOutputHtml = getPrompterStageBlockHtml();
+    const currentOutputIsOpen = isPrompterWindowOpen() && lastPrompterSync && typeof liveOutputHtml === 'string';
+    let sync;
+    let html;
+    if (currentOutputIsOpen) {
+        sync = { ...lastPrompterSync };
+        html = liveOutputHtml;
+    } else {
+        const textarea = getSelectedTextareaForActiveTab();
+        const match = textarea?.id.match(/^textarea-(\d+)-(\d+)$/);
+        if (!textarea || !match) return false;
+        const tabId = parseInt(match[1], 10);
+        const textId = parseInt(match[2], 10);
+        const guard = getSyncGuardApi();
+        sync = {
+            ...defaultPrompterSync(),
+            lineupKey: getLineupKeyForTab(tabId),
+            currentIndex: textId - 1,
+            contentFingerprint: guard?.hashString?.(textarea.value) || null,
+            sampledAt: Date.now(),
+            playing: false,
+            top: 0,
         };
-        pendingTextBlockSend = hold;
-        hold.visibilityTimer = setTimeout(() => {
-            if (pendingTextBlockSend === hold) indicator.classList.add('is-pending');
-        }, 140);
-
-        const updateProgress = (now) => {
-            if (pendingTextBlockSend !== hold) return;
-            const progress = Math.min((now - hold.startedAt) / TEXT_BLOCK_SEND_HOLD_MS, 1);
-            indicator.style.setProperty('--send-hold-progress', `${progress * 360}deg`);
-            if (progress < 1) hold.animationFrame = requestAnimationFrame(updateProgress);
-        };
-        hold.animationFrame = requestAnimationFrame(updateProgress);
-        hold.timer = setTimeout(() => {
-            if (pendingTextBlockSend !== hold) return;
-            const targetTextarea =
-                hold.textarea.isConnected && visibleTextBlockTextarea(hold.textarea) === hold.textarea
-                ? hold.textarea
-                : null;
-            resetTextBlockSendHold();
-            if (targetTextarea) sendTextareaToPrompter(targetTextarea);
-        }, TEXT_BLOCK_SEND_HOLD_MS);
-    }, true);
-
-    document.addEventListener('pointermove', (event) => {
-        const hold = pendingTextBlockSend;
-        if (!hold || event.pointerId !== hold.pointerId) return;
-        const dx = event.clientX - hold.startX;
-        const dy = event.clientY - hold.startY;
-        if (dx * dx + dy * dy > TEXT_BLOCK_SEND_MOVE_TOLERANCE ** 2) {
-            resetTextBlockSendHold();
-            return;
-        }
-    });
-
-    const cancelForPointer = (event) => {
-        if (event.pointerId === pendingTextBlockSend?.pointerId) resetTextBlockSendHold();
-    };
-    document.addEventListener('pointerup', cancelForPointer);
-    document.addEventListener('pointercancel', cancelForPointer);
-    document.addEventListener('lostpointercapture', cancelForPointer);
-    window.addEventListener('blur', resetTextBlockSendHold);
-}
+        html = `\n${formatText(textarea.value)}`;
+    }
+    if (typeof html !== 'string') return false;
+    window.eclyricsPromptSharing?.publishPrompterSync(sync, html);
+    return true;
+};
 
 function initShell() {
     initCompactSidebarChrome();
@@ -1729,11 +1687,6 @@ function initShell() {
         });
     });
 
-    const sendBtn = document.getElementById('send-prompter-btn');
-    if (sendBtn) {
-        sendBtn.addEventListener('click', () => sendActiveBlockToPrompter());
-    }
-
     document.getElementById('selected-block-title-btn')?.addEventListener('click', () => {
         const ta = getSelectedTextareaForActiveTab();
         if (ta) openBlockTab(ta);
@@ -1741,7 +1694,6 @@ function initShell() {
 
     const tc = document.getElementById('tab-content');
     if (tc) {
-        initTextBlockHoldSend();
         tc.addEventListener('focusin', (e) => {
             if (e.target.matches && e.target.matches('textarea')) selectTextarea(e.target);
         });

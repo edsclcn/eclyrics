@@ -24,6 +24,8 @@ function makeElement() {
     return {
         hidden: false,
         disabled: false,
+        checked: false,
+        nextElementSibling: { textContent: '' },
         value: '',
         textContent: '',
         innerHTML: '',
@@ -56,6 +58,7 @@ function makeControllerHarness(createHost, { tauri = false, openNdiRuntimePage =
         eclyricsPromptShareEndpoint: 'https://signaling.example',
         eclyricsPromptRTC: { createHost },
         setTimeout, clearTimeout,
+        setInterval: () => 1, clearInterval: () => {},
         addEventListener(name, listener) { windowListeners.set(name, listener); },
     };
     const document = {
@@ -538,10 +541,11 @@ function signInAndOpenShare(harness) {
     harness.documentListeners.get('eclyrics-auth-changed')({
         detail: { user: { uid: 'signed-in-controller', isAnonymous: false, getIdToken: async () => 'firebase-token' } },
     });
-    harness.elements.get('share-text-prompt-btn').click();
+    harness.elements.get('send-prompter-btn').click();
+    harness.elements.get('text-broadcast-select-link').checked = true;
 }
 
-test('Text creates an RTC link only after Create link and closes it on sign-out', async () => {
+test('Text creates an RTC link only after Start selected outputs and closes it on sign-out', async () => {
     const calls = [];
     const input = [];
     let closed = false;
@@ -552,7 +556,7 @@ test('Text creates an RTC link only after Create link and closes it on sign-out'
     harness.publish({currentIndex:3,top:0,fs:102,cw:1444,ls:'normal',lh:'1.2em',speed:0.5,playing:false,theme:'lyrics'}, '<p>First lyric</p>');
     signInAndOpenShare(harness);
     assert.equal(calls.length, 0);
-    harness.elements.get('share-text-prompt-create').click();
+    harness.elements.get('text-broadcast-apply').click();
     await flushAsync();
     assert.equal(calls.length, 1);
     assert.equal(calls[0].idToken, 'firebase-token');
@@ -560,6 +564,11 @@ test('Text creates an RTC link only after Create link and closes it on sign-out'
     const link = new URL(harness.elements.get('share-text-prompt-link').value);
     assert.equal(new URLSearchParams(link.hash.slice(1)).get('key'), 'b'.repeat(64));
     assert.doesNotMatch(link.href, /firebase-token|signaling.example/);
+    harness.elements.get('send-prompter-btn').click();
+    const linkChoice = harness.elements.get('text-broadcast-select-link');
+    assert.equal(linkChoice.checked, true, 'the active Text link appears selected when reopening the chooser');
+    assert.equal(linkChoice.disabled, true, 'the active Text link is protected from accidental toggles');
+    assert.equal(linkChoice.nextElementSibling.textContent, 'On', 'Text uses the same Add/On label as other modes');
     harness.documentListeners.get('eclyrics-auth-changed')({detail: {user: null}});
     assert.equal(closed, true);
 });
@@ -571,7 +580,7 @@ test('Text publishes pause and explicit seek immediately', async () => {
     const { current } = textPrompt('<p>Lyric</p>');
     harness.publish(current, current.html);
     signInAndOpenShare(harness);
-    harness.elements.get('share-text-prompt-create').click();
+    harness.elements.get('text-broadcast-apply').click();
     await flushAsync();
 
     harness.publish({ ...current, playing: true, sampledAt: 200 }, current.html);
@@ -616,7 +625,7 @@ test('desktop Text Broadcast links use the deployed viewer while browser links k
         const harness = makeControllerHarness(createHost, {tauri});
         harness.publish({currentIndex:0,top:0,fs:102,cw:1444,ls:'normal',lh:'1.2em',speed:0.5,playing:false,theme:'lyrics'}, '<p>Opening lyric</p>');
         signInAndOpenShare(harness);
-        harness.elements.get('share-text-prompt-create').click();
+        harness.elements.get('text-broadcast-apply').click();
         await flushAsync();
         return new URL(harness.elements.get('share-text-prompt-link').value);
     };

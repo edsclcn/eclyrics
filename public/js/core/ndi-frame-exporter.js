@@ -2,12 +2,13 @@
 (function () {
     'use strict';
 
-    const WIDTH = 1280;
-    const HEIGHT = 720;
+    const WIDTH = 1920;
+    const HEIGHT = 1080;
+    const MAX_FPS = 30;
     const STAGE_WIDTH = 1920;
     const STAGE_HEIGHT = 1080;
     const MAX_TEXT_CACHE_HEIGHT = 8192;
-    const TEXT_CACHE_PADDING = 36; // 24 whole pixels at the NDI output scale.
+    const TEXT_CACHE_PADDING = 36; // Logical stage pixels at the 1080p output scale.
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
@@ -345,7 +346,7 @@
         let pendingPixels = null;
         let frameId = null;
         let lastFrameAt = -Infinity;
-        let fps = 60;
+        let fps = MAX_FPS;
         let frameCallback = null;
         let failureCallback = onError;
         let dirty = false;
@@ -660,7 +661,7 @@
                 if (typeof callback !== 'function') throw new TypeError('An NDI frame callback is required.');
                 if (active) return;
                 if (renderTask || sendTask) throw new Error('Wait for the NDI frame exporter to stop.');
-                fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(60, options.fps)) : 60;
+                fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(MAX_FPS, options.fps)) : MAX_FPS;
                 failureCallback = typeof options.onError === 'function' ? options.onError : onError;
                 frameCallback = callback;
                 active = true;

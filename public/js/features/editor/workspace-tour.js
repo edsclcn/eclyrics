@@ -52,13 +52,13 @@
                 </div>`,
         },
         {
-            title: 'Preview and send to prompter',
-            description: 'The preview follows the selected block in the same blue 16∶9 stage used by the prompter. Send to prompter opens or updates the live presentation. Place it on another monitor that is not covered by other apps, or behind this controls page with a small visible edge so it stays active.',
+            title: 'Preview and broadcast',
+            description: 'The preview follows the selected block in the same 16∶9 stage used by the prompt. Choose Broadcast to select where the live presentation should appear.',
             visual: `
                 <div class="tour-art__window tour-art__prompter-art">
                     <div class="tour-art__stage-shell"><div class="tour-art__stage"></div></div>
                     <div class="tour-art__stage-shortcuts"><span><i class="fa-solid fa-keyboard"></i> KEYBOARD SHORTCUTS</span><small>Open the complete reference</small></div>
-                    <div class="tour-art__stage-controls"><span class="is-emphasis"><i class="fa-solid fa-display"></i> SEND TO PROMPTER</span><i class="fa-solid fa-play"></i><i class="fa-solid fa-chevron-left"></i><i class="fa-solid fa-chevron-right"></i><i class="fa-solid fa-chevron-up"></i><i class="fa-solid fa-chevron-down"></i><i class="fa-solid fa-angles-up"></i><i class="fa-solid fa-font"></i><i class="fa-solid fa-font"></i><i class="fa-solid fa-arrows-left-right"></i><i class="fa-solid fa-arrows-left-right"></i><i class="fa-solid fa-palette"></i><b>SPEED ━━━━━</b></div>
+                    <div class="tour-art__stage-controls"><span class="is-emphasis"><i class="fa-solid fa-tower-broadcast"></i> BROADCAST</span><i class="fa-solid fa-play"></i><i class="fa-solid fa-chevron-left"></i><i class="fa-solid fa-chevron-right"></i><i class="fa-solid fa-chevron-up"></i><i class="fa-solid fa-chevron-down"></i><i class="fa-solid fa-angles-up"></i><i class="fa-solid fa-font"></i><i class="fa-solid fa-font"></i><i class="fa-solid fa-arrows-left-right"></i><i class="fa-solid fa-arrows-left-right"></i><i class="fa-solid fa-palette"></i><b>SPEED ━━━━━</b></div>
                 </div>`,
         },
         {
@@ -69,7 +69,7 @@
                 <div class="tour-art__window tour-art__controls-art">
                     <p class="tour-art__control-instruction">Click any control below to see what it does. The selected control shows its keyboard shortcut when one exists.</p>
                     <div class="tour-art__control-row">
-                        <button type="button" class="tour-art__control-button tour-art__control-button--send" data-control-name="Send to prompter" data-control-description="Click and hold a text block to send it; the filling ring shows the hold progress."><i class="fa-solid fa-display"></i><small>Send to prompter</small></button>
+                        <button type="button" class="tour-art__control-button tour-art__control-button--send" data-control-name="Broadcast" data-control-description="Choose where the live prompt should appear."><i class="fa-solid fa-tower-broadcast"></i><small>Broadcast</small></button>
                         <button type="button" class="tour-art__control-button" data-control-name="Play / pause" data-control-description="Start or pause automatic lyric scrolling." data-control-shortcut="Space"><i class="fa-solid fa-play"></i><small>Play</small></button>
                         <button type="button" class="tour-art__control-button" data-control-name="Previous block" data-control-description="Click once to move to the previous lyric block." data-control-shortcut="Double-press ←"><i class="fa-solid fa-chevron-left"></i><small>Prev</small></button>
                         <button type="button" class="tour-art__control-button" data-control-name="Next block" data-control-description="Click once to move to the next lyric block." data-control-shortcut="Double-press →"><i class="fa-solid fa-chevron-right"></i><small>Next</small></button>

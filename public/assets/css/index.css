@@ -176,7 +176,8 @@ a:hover {
     flex: 1;
 }
 
-.sidebar-nav button {
+.sidebar-nav button,
+.sidebar-nav .sidebar-nav-download {
     font-family: inherit;
     font-size: 0.88rem;
     font-weight: 600;
@@ -191,9 +192,11 @@ a:hover {
     display: flex;
     align-items: center;
     gap: 0.65rem;
+    text-decoration: none;
 }
 
-.sidebar-nav button[hidden] {
+.sidebar-nav button[hidden],
+.sidebar-nav .sidebar-nav-download[hidden] {
     display: none;
 }
 
@@ -208,8 +211,14 @@ a:hover {
     color: var(--nav-active-fg, var(--blue-deep));
 }
 
-.sidebar-nav button:hover {
+.sidebar-nav button:hover,
+.sidebar-nav .sidebar-nav-download:hover {
     background: var(--nav-hover-bg);
+}
+
+.sidebar-nav .sidebar-nav-download:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--lyrics-focus-ring);
 }
 
 .sidebar-nav button.is-active {
@@ -223,7 +232,8 @@ a:hover {
     cursor: not-allowed;
 }
 
-.app-shell.sidebar-collapsed .sidebar-nav button {
+.app-shell.sidebar-collapsed .sidebar-nav button,
+.app-shell.sidebar-collapsed .sidebar-nav .sidebar-nav-download {
     justify-content: center;
     padding: 0.65rem 0.4rem;
 }
@@ -399,7 +409,6 @@ a:hover {
 .lyrics-toolbar {
     background: var(--card);
     border: 1px solid var(--border);
-    border-left: 2px solid var(--blue-mid);
     border-radius: var(--radius-lg);
     padding: 0.8rem 1rem 0.85rem;
     box-shadow: var(--shadow-sm);
@@ -1273,31 +1282,6 @@ a:hover {
     flex: 1;
     min-height: 260px;
     border-radius: var(--radius-md);
-}
-
-.textarea-send-hold-indicator {
-    position: absolute;
-    z-index: 3;
-    right: 10px;
-    bottom: 10px;
-    display: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: conic-gradient(var(--lyrics-block-selected-border) 0deg var(--send-hold-progress, 0deg), color-mix(in srgb, var(--lyrics-block-selected-border) 18%, transparent) var(--send-hold-progress, 0deg) 360deg);
-    pointer-events: none;
-}
-
-.textarea-send-hold-indicator::after {
-    position: absolute;
-    inset: 2.5px;
-    border-radius: inherit;
-    background: var(--card);
-    content: '';
-}
-
-.textarea-send-hold-indicator.is-pending {
-    display: block;
 }
 
 .textarea-cell.is-empty .textarea-cell-body textarea {
@@ -2218,6 +2202,31 @@ a:hover {
     margin: 0;
     font-size: 0.92rem;
     font-weight: 700;
+}
+
+.broadcast-output-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-left: auto;
+    color: var(--foreground-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.broadcast-output-select input {
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--blue-mid);
+}
+
+.broadcast-output-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem;
 }
 
 .broadcast-output-card > p {
@@ -3669,7 +3678,6 @@ a:hover {
 
 .lyrics-toolbar {
     padding: 0.8rem 1rem 0.85rem;
-    border-left-width: 2px;
 }
 
 .tabs-toolbar-row {
@@ -4308,11 +4316,6 @@ a:hover {
     color: var(--blue-deep);
 }
 
-.preview-shortcuts-dialog__hold-icon {
-    margin-right: 0.45em;
-    font-size: 0.7em;
-}
-
 .dark .preview-shortcuts-dialog__list dt {
     color: var(--blue-label, var(--blue-mid));
 }
@@ -4919,7 +4922,8 @@ a:hover {
         scrollbar-width: thin;
     }
 
-    .sidebar-nav button {
+    .sidebar-nav button,
+    .sidebar-nav .sidebar-nav-download {
         flex: 0 0 auto;
         justify-content: center;
         align-items: center;
@@ -5052,6 +5056,7 @@ a:hover {
 }
 
 .app-shell.sidebar-compact .sidebar-nav button,
+.app-shell.sidebar-compact .sidebar-nav .sidebar-nav-download,
 .app-shell.sidebar-compact .sidebar-utility-btn {
     position: relative;
     overflow: hidden;
@@ -5169,7 +5174,8 @@ a:hover {
         overflow-x: auto;
     }
 
-    .sidebar-nav button {
+    .sidebar-nav button,
+    .sidebar-nav .sidebar-nav-download {
         flex: 0 0 auto;
         justify-content: center;
         align-items: center;
