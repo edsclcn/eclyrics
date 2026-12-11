@@ -426,15 +426,18 @@ On branch `codex/ndi-pipeline-profiling`, focused NDI JavaScript tests passed
 suite passed (316/316), and `git diff --check` passed. Rust NDI tests were not
 completed after the profiling changes: their build was stopped when free disk
 space approached the safety limit, then generated Cargo artifacts were cleaned.
-The Windows cross-target build is also unverified on this Mac because the
-Windows/MSVC SDK headers are unavailable. No Windows installer or live NDI
-output was built or tested as part of this profiling change.
+This Mac cannot run a local Windows cross-target build because the Windows/MSVC
+SDK headers are unavailable. The Windows review workflow did build an unsigned
+installer successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
+but the installer has not been installed or manually tested. No live NDI/vMix
+result is verified.
 
 Earlier review and v0.1.4 draft installers were built before the direct-frame
-NDI implementation and are stale for this change. A new Windows review build
-is still required. The browser links also need a Brave two-device check against
-the configured Worker before they are considered manually verified for this
-branch.
+NDI implementation and are stale for this change. The current unsigned review
+installer is available in the [successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946),
+but still needs to be installed and manually tested. The browser links also need
+a Brave two-device check against the configured Worker before they are
+considered manually verified for this branch.
 
 Before calling NDI ready, test the Windows 10/11 app, ideally on a machine
 without NDI Runtime or NDI Tools installed. Open Text, Image, and Video prompts,

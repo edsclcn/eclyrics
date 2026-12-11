@@ -180,16 +180,19 @@ In the current worktree, focused NDI JavaScript tests passed (32/32), focused
 Tauri bridge tests passed (10/10), root `npm test` passed (316/316), and
 `git diff --check` passed. Rust NDI tests were not completed after this
 profiling refactor: compilation was stopped when free disk space approached the
-safety limit, and generated Cargo artifacts were cleaned. A Windows cross-target
-build is also unverified because the Mac host lacks the Windows/MSVC SDK
-headers. These checks do not prove pixel parity, covered-window repaint, NDI
-runtime loading, vMix discovery, or receiver smoothness. A Windows review build
-and hands-on vMix check are still required.
+safety limit, and generated Cargo artifacts were cleaned. This Mac cannot run a
+local Windows cross-target build because the Windows/MSVC SDK headers are
+unavailable. The Windows review workflow did build an unsigned installer
+successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
+but it has not been installed or manually tested. The successful build does not
+prove pixel parity, covered-window repaint, NDI runtime loading, vMix discovery,
+or receiver smoothness; hands-on Windows/vMix checks are still required.
 
-Before calling NDI ready, install the new review build on Windows 10/11,
-ideally on a machine without NDI Runtime or NDI Tools installed. Add each of
-the three sources in vMix. Check that Text scrolling, Image
-scrolling/selection, and Video playback/cues update, including while the
+Before calling NDI ready, install the unsigned review installer from the
+[successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)
+and test it on Windows 10/11, ideally on a machine without NDI Runtime or NDI
+Tools installed. Add each of the three sources in vMix. Check that Text scrolling,
+Image scrolling/selection, and Video playback/cues update, including while the
 prompt window is covered. Compare the NDI image with the same on-screen prompt
 and note frame cadence and resource use. NDI behavior remains unverified until
 these Windows checks pass.
