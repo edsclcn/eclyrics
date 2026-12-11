@@ -7,9 +7,64 @@
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const XHTML_NS = 'http://www.w3.org/1999/xhtml';
     const kinds = new Set(['text', 'image', 'video']);
-    let cachedFontFaceRules;
 
-    function inlineComputedStyles(source, clone) {
+    function assetError(label) {
+        return new Error(`NDI could not embed the prompt ${label}. Make sure it loads in EC Lyrics, then restart the NDI feed.`);
+    }
+
+    function objectUrlForBlob(blob, label, objectUrls) {
+        try {
+            const url = URL.createObjectURL(blob);
+            objectUrls.add(url);
+            return url;
+        } catch {
+            throw assetError(label);
+        }
+    }
+
+    async function embeddedAssetUrl(value, baseUrl, label, assetUrls, objectUrls) {
+        if (/^data:/i.test(value)) return value;
+
+        let url;
+        try {
+            url = new URL(value, baseUrl);
+            if (url.origin !== new URL(location.href).origin) throw assetError(label);
+        } catch (error) {
+            if (error?.message?.startsWith('NDI could not embed')) throw error;
+            throw assetError(label);
+        }
+
+        if (!assetUrls.has(url.href)) {
+            const request = fetch(url.href, { mode: 'same-origin' })
+                .then(response => {
+                    if (!response.ok) throw new Error('Prompt asset request failed.');
+                    return response.blob();
+                })
+                .then(blob => objectUrlForBlob(blob, label, objectUrls))
+                .catch(() => {
+                    assetUrls.delete(url.href);
+                    throw assetError(label);
+                });
+            assetUrls.set(url.href, request);
+        }
+        return assetUrls.get(url.href);
+    }
+
+    async function inlineCssUrls(value, baseUrl, label, assetUrls, objectUrls) {
+        const css = String(value);
+        const matches = [...css.matchAll(/url\((['"]?)(.*?)\1\)/g)];
+        let result = '';
+        let cursor = 0;
+        for (const match of matches) {
+            result += css.slice(cursor, match.index);
+            const assetUrl = await embeddedAssetUrl(match[2], baseUrl, label, assetUrls, objectUrls);
+            result += `url("${assetUrl}")`;
+            cursor = match.index + match[0].length;
+        }
+        return result + css.slice(cursor);
+    }
+
+    function inlineComputedStyles(source, clone, assets) {
         if (source.nodeType === Node.ELEMENT_NODE) {
             const computed = getComputedStyle(source);
             const animatedOpacity = computed.opacity;
@@ -21,39 +76,59 @@
             clone.style.transition = 'none';
             // Freeze Web Animations at the sampled frame, including lyric fades.
             clone.style.opacity = animatedOpacity;
+
+            const familyList = computed.fontFamily || '';
+            for (const family of familyList.split(',')) {
+                assets.fontFamilies.add(family.trim().replace(/^['"]|['"]$/g, '').toLowerCase());
+            }
+            if (source.matches?.('.video-stage-lyric')) {
+                assets.videoFontFamily = familyList.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+            }
+
+            const backgroundImage = computed.backgroundImage;
+            if (backgroundImage && backgroundImage !== 'none' && /url\(/i.test(backgroundImage)) {
+                assets.backgroundImages.push({ element: clone, value: backgroundImage });
+            }
         }
 
         const sourceChildren = source.childNodes;
         const cloneChildren = clone.childNodes;
         for (let index = 0; index < sourceChildren.length; index++) {
-            if (cloneChildren[index]) inlineComputedStyles(sourceChildren[index], cloneChildren[index]);
+            if (cloneChildren[index]) inlineComputedStyles(sourceChildren[index], cloneChildren[index], assets);
         }
     }
 
-    function fontFaceRules() {
-        if (cachedFontFaceRules !== undefined) return cachedFontFaceRules;
+    async function fontFaceRules(usedFamilies, assetUrls, objectUrls) {
         const rules = [];
         for (const sheet of document.styleSheets) {
+            let sheetUrl;
+            let cssRules;
             try {
-                if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+                sheetUrl = sheet.href || location.href;
+                if (new URL(sheetUrl).origin !== location.origin) continue;
+                cssRules = sheet.cssRules;
             } catch {
                 continue;
             }
-            try {
-                for (const rule of sheet.cssRules) {
-                    if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
-                    rules.push(rule.cssText.replace(/url\((['"]?)(.*?)\1\)/g, (match, quote, value) => {
-                        if (/^(?:data:|blob:|https?:|file:)/i.test(value)) return match;
-                        const absolute = new URL(value, sheet.href || location.href).href;
-                        return `url("${absolute}")`;
-                    }));
-                }
-            } catch {
-                // Cross-origin or unavailable stylesheets are not needed for computed layout.
+
+            for (const rule of cssRules) {
+                if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
+                const family = (rule.style?.getPropertyValue('font-family') || '')
+                    .trim()
+                    .replace(/^['"]|['"]$/g, '')
+                    .toLowerCase();
+                if (!usedFamilies.has(family)) continue;
+                rules.push(await inlineCssUrls(rule.cssText, sheetUrl, 'font', assetUrls, objectUrls));
             }
         }
-        cachedFontFaceRules = rules.join('\n');
-        return cachedFontFaceRules;
+        return rules.join('\n');
+    }
+
+    async function inlineBackgroundImages(backgroundImages, assetUrls, objectUrls) {
+        await Promise.all(backgroundImages.map(async ({ element, value }) => {
+            const embedded = await inlineCssUrls(value, location.href, 'background image', assetUrls, objectUrls);
+            element.style.setProperty('background-image', embedded);
+        }));
     }
 
     function rootFor(kind, stage) {
@@ -88,26 +163,28 @@
         if (kind === 'video') clone.style.background = 'transparent';
     }
 
-    function customFontFaceRule(source, fontUrls) {
-        const lyric = source.querySelector('.video-stage-lyric');
-        if (!lyric) return '';
-        const family = getComputedStyle(lyric).fontFamily.split(',')[0].replace(/["']/g, '').trim();
+    async function customFontFaceRule(family, fontObjectUrls, objectUrls) {
         if (!/^ECVideoFont_[a-f0-9]{32}$/.test(family)) return '';
 
         const descriptor = window.eclyricsVideoFonts?.descriptor(family);
         if (!descriptor?.blob) return '';
 
-        let url = fontUrls.get(family);
-        if (!url) {
-            url = URL.createObjectURL(descriptor.blob);
-            fontUrls.set(family, url);
+        let objectUrl = fontObjectUrls.get(family);
+        if (!objectUrl) {
+            objectUrl = objectUrlForBlob(descriptor.blob, 'selected Video Lyrics font', objectUrls);
+            fontObjectUrls.set(family, objectUrl);
         }
-        return `@font-face{font-family:"${family}";src:url("${url}");font-weight:400;font-style:normal;font-display:block;}`;
+        return `@font-face{font-family:"${family}";src:url("${objectUrl}");font-weight:400;font-style:normal;font-display:block;}`;
     }
 
-    function makeSvg(source, kind, customFontRule) {
+    async function makeSvg(source, kind, fontObjectUrls, assetUrls, objectUrls) {
         const clone = source.cloneNode(true);
-        inlineComputedStyles(source, clone);
+        const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
+        inlineComputedStyles(source, clone, assets);
+        await inlineBackgroundImages(assets.backgroundImages, assetUrls, objectUrls);
+        const customFontRule = kind === 'video'
+            ? await customFontFaceRule(assets.videoFontFamily, fontObjectUrls, objectUrls)
+            : '';
         fixedLogicalSize(clone, kind);
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
 
@@ -148,7 +225,7 @@
         }
 
         const style = document.createElementNS(XHTML_NS, 'style');
-        style.textContent = `${fontFaceRules()}\n${customFontRule}`;
+        style.textContent = `${await fontFaceRules(assets.fontFamilies, assetUrls, objectUrls)}\n${customFontRule}`;
         htmlRoot.prepend(style);
         foreignObject.append(htmlRoot);
         svg.append(foreignObject);
@@ -194,6 +271,28 @@
             && video.videoHeight > 0) || null;
     }
 
+    function drawImagePrompt(context, stage) {
+        const image = stage.querySelector('.image-prompter-content img');
+        if (!image) return false;
+
+        if (!image.complete || !image.naturalWidth || !image.naturalHeight) return true;
+
+        const stageRect = stage.getBoundingClientRect();
+        const imageRect = image.getBoundingClientRect();
+        if (!stageRect.width || !stageRect.height || !imageRect.width || !imageRect.height) return true;
+
+        const scaleX = WIDTH / stageRect.width;
+        const scaleY = HEIGHT / stageRect.height;
+        context.drawImage(
+            image,
+            (imageRect.left - stageRect.left) * scaleX,
+            (imageRect.top - stageRect.top) * scaleY,
+            imageRect.width * scaleX,
+            imageRect.height * scaleY,
+        );
+        return true;
+    }
+
     function create({ kind, stage, onError = () => {} } = {}) {
         if (!kinds.has(kind)) throw new Error('The NDI prompt type is invalid.');
         const source = rootFor(kind, stage);
@@ -218,26 +317,35 @@
         let videoFrameCallbackId = null;
         let fallbackFrameId = null;
         let animationWatchFrameId = null;
-        const fontUrls = new Map();
+        const fontObjectUrls = new Map();
+        const assetObjectUrls = new Map();
+        const objectUrls = new Set();
         const onVideoStateChange = () => {
             requestFrame();
             followVideoFrames();
             followAnimationFrames();
         };
+        const onImageStateChange = () => requestFrame();
 
         async function renderFrame() {
             if (destroyed) throw new Error('The NDI frame exporter has stopped.');
             if (document.fonts?.ready) await document.fonts.ready;
-            const customFontRule = kind === 'video' ? customFontFaceRule(source, fontUrls) : '';
-            const image = await loadImage(makeSvg(source, kind, customFontRule));
+            const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
+            const svgImage = promptImage ? null : await loadImage(await makeSvg(source, kind, fontObjectUrls, assetObjectUrls, objectUrls));
             context.setTransform(1, 0, 0, 1, 0, 0);
             context.clearRect(0, 0, WIDTH, HEIGHT);
-            if (kind === 'video') {
+            if (kind === 'image') {
+                context.fillStyle = '#000';
+                context.fillRect(0, 0, WIDTH, HEIGHT);
+                if (!drawImagePrompt(context, source)) context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
+            } else if (kind === 'video') {
                 context.fillStyle = '#000';
                 context.fillRect(0, 0, WIDTH, HEIGHT);
                 drawCover(context, activeVideo(source));
+                context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
+            } else {
+                context.drawImage(svgImage, 0, 0, WIDTH, HEIGHT);
             }
-            context.drawImage(image, 0, 0, WIDTH, HEIGHT);
             try {
                 const data = context.getImageData(0, 0, WIDTH, HEIGHT).data;
                 return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -343,6 +451,10 @@
                 for (const eventName of ['playing', 'pause', 'loadeddata', 'emptied', 'seeked']) {
                     source.addEventListener(eventName, onVideoStateChange, true);
                 }
+            } else if (kind === 'image') {
+                for (const eventName of ['load', 'error']) {
+                    source.addEventListener(eventName, onImageStateChange, true);
+                }
             }
             window.addEventListener('resize', requestFrame);
         }
@@ -353,6 +465,10 @@
             if (kind === 'video') {
                 for (const eventName of ['playing', 'pause', 'loadeddata', 'emptied', 'seeked']) {
                     source.removeEventListener(eventName, onVideoStateChange, true);
+                }
+            } else if (kind === 'image') {
+                for (const eventName of ['load', 'error']) {
+                    source.removeEventListener(eventName, onImageStateChange, true);
                 }
             }
             window.removeEventListener('resize', requestFrame);
@@ -400,11 +516,18 @@
             await inFlightTask;
         }
 
-        function destroy() {
-            stop();
+        async function destroy() {
             destroyed = true;
-            for (const url of fontUrls.values()) URL.revokeObjectURL(url);
-            fontUrls.clear();
+            try {
+                await stop();
+            } catch {
+                // Frame errors are reported through failureCallback; cleanup must still release assets.
+            } finally {
+                for (const url of objectUrls) URL.revokeObjectURL(url);
+                objectUrls.clear();
+                fontObjectUrls.clear();
+                assetObjectUrls.clear();
+            }
         }
 
         return {
