@@ -55,6 +55,7 @@
     let shareLastError = '';
     let sharePlaybackTick = 0;
     let ndiActive = false, ndiSessionId = null, externalActive = false, chooserStateTimer = 0;
+    let ndiFrameExporter = null, ndiFrameReady = false;
     const ndiDiagnosticsControls = useNativeOutput && tauriBridge.isWindows
         ? tauriBridge.mountNdiDiagnosticsControls('video', shareElements.ndiCard, () => ({ active: ndiActive, sessionId: ndiSessionId }))
         : null;
@@ -147,9 +148,9 @@
     }
     function refreshVideoOutputChoices() {
         if (!shareDialog || shareDialog.hidden) return;
-        const promptOpen = isVideoPromptOpen();
-        if (externalActive && !promptOpen) externalActive = false;
         const textSyncExternal = Boolean(document.querySelector('[data-lyrics-sync-toggle]')?.checked && window.eclyricsIsTextOutputExternal?.());
+        const promptOpen = externalActive || textSyncExternal ? isVideoPromptOpen() : false;
+        if (externalActive && !promptOpen) externalActive = false;
         setVideoOutputChoice(shareElements.externalSelected, Boolean(promptOpen && (externalActive || textSyncExternal)));
         setVideoOutputChoice(shareElements.ndiSelected, ndiActive);
         const remote = currentShareState().remote;
@@ -214,34 +215,74 @@
     async function startVideoNdiOutput() {
         if (ndiActive) return;
         if (!useNativeOutput || !tauriBridge.isWindows) throw new Error('NDI is available in the Windows app.');
+        const exporterApi = window.eclyricsNdiFrameExporter;
+        if (!previewHost?.querySelector('.video-stage-canvas') || !exporterApi?.create) {
+            throw new Error('The Video Lyrics preview is not ready for NDI.');
+        }
+        let output = null;
         try {
-            if (!popup || popup.closed) {
-                const result = openOutputWindow();
-                if (result?.ok === false) throw new Error('Could not open the Video prompt for NDI.');
-            }
-            if (!tauriBridge.isVideoOutputOpen()) throw new Error('Could not open the Video prompt for NDI.');
             shareElements.ndiStatus.textContent = 'Starting NDI feed…';
-            const output = await tauriBridge.startNdiOutput('video', shareElements.ndiName?.value.trim() || 'EC Lyrics - Video');
+            output = await tauriBridge.startNdiOutput('video', shareElements.ndiName?.value.trim() || 'EC Lyrics - Video', 'controller');
+            if (!output?.sessionId) throw new Error('NDI could not start a Video frame session. Try again.');
             ndiActive = true;
             ndiSessionId = output.sessionId;
-            shareElements.ndiStatus.textContent = liveNdiStatus(output);
-            shareElements.ndiStatus.classList.remove('is-error');
+            ndiFrameReady = false;
+            if (!tauriBridge.prepareNdiFrameSession?.('video', output.sessionId)) {
+                throw new Error('The Video NDI frame session could not be prepared.');
+            }
+            ndiFrameExporter = exporterApi.create({
+                kind: 'video',
+                stage: previewHost,
+                onError: error => {
+                    if (ndiSessionId !== output.sessionId) return;
+                    const message = error?.message || 'EC Lyrics could not render the Video Lyrics preview for NDI.';
+                    shareElements.ndiStatus.textContent = message;
+                    shareElements.ndiStatus.classList.add('is-error');
+                    void stopVideoNdiOutput(message);
+                },
+            });
+            ndiFrameExporter.start(async (pixels, dimensions) => {
+                if (ndiSessionId !== output.sessionId) return;
+                const result = await tauriBridge.pushNdiFrame('video', output.sessionId, pixels, dimensions);
+                if (result === 'sent' && !ndiFrameReady) {
+                    ndiFrameReady = true;
+                    shareElements.ndiStatus.textContent = liveNdiStatus(output);
+                    shareElements.ndiStatus.classList.remove('is-error');
+                } else if (result !== 'sent' && result !== 'droppedBusy') {
+                    throw new Error('The Video preview frame was not accepted by NDI.');
+                }
+            }, { fps: 30 });
             await tauriBridge.focusControlWindow();
             updateBroadcastControls();
         } catch (error) {
-            shareElements.ndiStatus.textContent = typeof error === 'string' ? error : error?.message || 'Could not start the NDI feed.';
-            shareElements.ndiStatus.classList.add('is-error');
+            const message = typeof error === 'string' ? error : error?.message || 'Could not start the NDI feed.';
+            if (ndiSessionId && ndiSessionId === output?.sessionId) await stopVideoNdiOutput(message);
+            else {
+                shareElements.ndiStatus.textContent = message;
+                shareElements.ndiStatus.classList.add('is-error');
+            }
             throw error;
         }
     }
 
-    async function stopVideoNdiOutput() {
-        if (!ndiActive) return;
-        await tauriBridge.stopNdiOutput('video');
+    async function stopVideoNdiOutput(errorMessage = '', sessionId = ndiSessionId, stopNative = true) {
+        if (!sessionId || (ndiSessionId && ndiSessionId !== sessionId)) return;
+        const exporter = ndiFrameExporter;
+        ndiFrameExporter = null;
+        ndiFrameReady = false;
+        await exporter?.stopAndWait?.().catch(() => {});
+        await exporter?.destroy?.().catch(() => {});
+        tauriBridge.releaseNdiFrameBuffer?.('video', sessionId);
         ndiActive = false;
         ndiSessionId = null;
-        shareElements.ndiStatus.textContent = 'NDI feed stopped.';
-        shareElements.ndiStatus.classList.remove('is-error');
+        let stopError = '';
+        if (stopNative) {
+            try { await tauriBridge.stopNdiOutput('video'); }
+            catch (error) { stopError = error?.message || 'Could not stop the NDI feed cleanly.'; }
+        }
+        const message = errorMessage || stopError || 'NDI feed stopped.';
+        shareElements.ndiStatus.textContent = message;
+        shareElements.ndiStatus.classList.toggle('is-error', Boolean(errorMessage || stopError));
         updateBroadcastControls();
     }
 
@@ -271,11 +312,7 @@
     window.addEventListener('eclyrics-ndi-output-closed', event => {
         const detail = event.detail;
         if (detail?.kind !== 'video' || !ndiSessionId || detail.sessionId !== ndiSessionId) return;
-        ndiActive = false;
-        ndiSessionId = null;
-        shareElements.ndiStatus.textContent = detail.message || 'NDI feed stopped because the Video prompt closed.';
-        shareElements.ndiStatus.classList.toggle('is-error', Boolean(detail.message));
-        updateBroadcastControls();
+        void stopVideoNdiOutput(detail.message || '', detail.sessionId, false);
     });
 
     function backgroundMime(background) {
@@ -556,7 +593,7 @@
         handleOutputMessage(event.data);
     });
     const closedCheck = setInterval(() => {
-        if (!isVideoPromptOpen() && popup) {
+        if (popup && !isVideoPromptOpen()) {
             popup = null;
             ready = false;
             externalActive = false;
@@ -565,5 +602,5 @@
         } else if (!shareDialog.hidden) refreshVideoOutputChoices();
     }, 1000);
     initVideoShare();
-    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePlaybackTick); if (chooserStateTimer) clearInterval(chooserStateTimer); stage.destroy(); });
+    window.addEventListener('pagehide', () => { clearInterval(closedCheck); clearInterval(sharePlaybackTick); if (chooserStateTimer) clearInterval(chooserStateTimer); void stopVideoNdiOutput(); stage.destroy(); });
 })();

@@ -33,6 +33,8 @@
     let latestText = null;
     let ndiActive = false;
     let ndiSessionId = null;
+    let ndiFrameExporter = null;
+    let ndiFrameReady = false;
     let externalActive = false;
     let chooserStateTimer = 0;
     const ndiDiagnosticsControls = tauriBridge?.isTauri && tauriBridge.isWindows
@@ -160,24 +162,61 @@
     async function startNdiOutput() {
         if (ndiActive) return;
         if (!tauriBridge?.isTauri || !tauriBridge.isWindows) throw new Error('NDI is available in the Windows app.');
-        if (!window.eclyricsEnsureTextOutput) throw new Error('Could not open the Text prompt for NDI.');
-        await window.eclyricsEnsureTextOutput();
-        if (!tauriBridge.isTextOutputOpen()) throw new Error('Could not open the Text prompt for NDI.');
+        if (!window.eclyricsPrepareTextNdiPreview) throw new Error('The Text preview is not ready for NDI.');
+        await window.eclyricsPrepareTextNdiPreview();
+        const stage = document.getElementById('preview-viewfinder-stage');
+        const exporterApi = window.eclyricsNdiFrameExporter;
+        if (!stage || !exporterApi?.create) throw new Error('The Text preview is not ready for NDI.');
         setNdiStatus('Starting NDI feed…');
-        const output = await tauriBridge.startNdiOutput('text', elements.ndiName?.value.trim() || 'EC Lyrics - Text');
-        ndiActive = true;
-        ndiSessionId = output.sessionId;
-        setNdiStatus(liveNdiStatus(output));
-        await tauriBridge.focusControlWindow();
-        updateNdiControls();
+        const output = await tauriBridge.startNdiOutput('text', elements.ndiName?.value.trim() || 'EC Lyrics - Text', 'controller');
+        try {
+            ndiActive = true;
+            ndiSessionId = output.sessionId;
+            ndiFrameReady = false;
+            window.eclyricsSetTextNdiRendererActive?.(true);
+            tauriBridge.prepareNdiFrameSession?.('text', output.sessionId);
+            ndiFrameExporter = exporterApi.create({
+                kind: 'text',
+                stage,
+                onError: error => {
+                    if (ndiSessionId !== output.sessionId) return;
+                    const message = error?.message || 'EC Lyrics could not render the Text preview for NDI.';
+                    setNdiStatus(message, true);
+                    void stopNdiOutput(message);
+                },
+            });
+            ndiFrameExporter.start(async (pixels, dimensions) => {
+                if (ndiSessionId !== output.sessionId) return;
+                const result = await tauriBridge.pushNdiFrame('text', output.sessionId, pixels, dimensions);
+                if (result === 'sent' && !ndiFrameReady) {
+                    ndiFrameReady = true;
+                    setNdiStatus(liveNdiStatus(output));
+                } else if (result !== 'sent' && result !== 'droppedBusy') {
+                    throw new Error('The Text preview frame was not accepted by NDI.');
+                }
+            });
+            await tauriBridge.focusControlWindow();
+            updateNdiControls();
+        } catch (error) {
+            await stopNdiOutput(error?.message || 'Could not start the Text NDI feed.');
+            throw error;
+        }
     }
 
-    async function stopNdiOutput() {
+    async function stopNdiOutput(errorMessage = '') {
         if (!ndiActive) return;
-        await tauriBridge.stopNdiOutput('text');
+        const sessionId = ndiSessionId;
+        const exporter = ndiFrameExporter;
+        ndiFrameExporter = null;
+        ndiFrameReady = false;
+        await exporter?.stopAndWait?.().catch(() => {});
+        await exporter?.destroy?.();
+        if (sessionId) tauriBridge.releaseNdiFrameBuffer?.('text', sessionId);
         ndiActive = false;
         ndiSessionId = null;
-        setNdiStatus('NDI feed stopped.');
+        window.eclyricsSetTextNdiRendererActive?.(false);
+        await tauriBridge.stopNdiOutput('text');
+        setNdiStatus(errorMessage || 'NDI feed stopped.', Boolean(errorMessage));
         updateNdiControls();
     }
 
@@ -207,8 +246,15 @@
     window.addEventListener('eclyrics-ndi-output-closed', event => {
         const detail = event.detail;
         if (detail?.kind !== 'text' || !ndiSessionId || detail.sessionId !== ndiSessionId) return;
+        const exporter = ndiFrameExporter;
+        ndiFrameExporter = null;
+        ndiFrameReady = false;
+        void exporter?.stopAndWait?.().catch(() => {});
+        void exporter?.destroy?.();
+        tauriBridge.releaseNdiFrameBuffer?.('text', detail.sessionId);
         ndiActive = false;
         ndiSessionId = null;
+        window.eclyricsSetTextNdiRendererActive?.(false);
         setNdiStatus(detail.message || 'NDI feed stopped because the Text prompt closed.', Boolean(detail.message));
         updateNdiControls();
     });

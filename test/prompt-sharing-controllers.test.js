@@ -271,6 +271,14 @@ function makeSharingApi({ uploadAsset, connectToShareService } = {}) {
 function loadImageController(sharing, { tauriBridge } = {}) {
     const env = makeEnvironment();
     env.getElement('panel-image').classList.add('is-active');
+    const preview = env.getElement('image-lyrics-preview-image');
+    preview.complete = true;
+    preview.decode = async () => {};
+    env.window.eclyricsNdiFrameExporter = {
+        create() {
+            return { start() {}, async stopAndWait() {}, async destroy() {} };
+        },
+    };
     env.window.eclyricsPromptSharing = sharing.api;
     if (tauriBridge) env.window.eclyricsTauriBridge = tauriBridge;
     vm.runInNewContext(imageController, env.context, { filename: 'image-lyrics/index.js' });
@@ -291,6 +299,11 @@ function loadVideoController(sharing, model, playback, { fonts, tauriBridge } = 
         advance() {},
     };
     env.window.eclyricsPromptSharing = sharing.api;
+    env.window.eclyricsNdiFrameExporter = {
+        create() {
+            return { start() {}, async stopAndWait() {}, async destroy() {} };
+        },
+    };
     if (tauriBridge) env.window.eclyricsTauriBridge = tauriBridge;
     env.window.eclyricsVideoLyrics = api;
     env.window.eclyricsVideoFonts = {
@@ -336,6 +349,9 @@ function makeWindowsBroadcastBridge() {
                 state.starts.push(kind);
                 return { sessionId: `${kind}-session`, width: 1920, height: 1080 };
             },
+            prepareNdiFrameSession() { return true; },
+            async pushNdiFrame() { return 'sent'; },
+            releaseNdiFrameBuffer() { return true; },
             async stopNdiOutput(kind) { state.stops.push(kind); },
             async focusControlWindow() {},
         },

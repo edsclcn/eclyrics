@@ -2,12 +2,79 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+function extractFunction(source, name) {
+    const start = source.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `expected ${name}() to exist`);
+    const signatureEnd = source.indexOf(') {', start);
+    assert.ok(signatureEnd >= 0, `expected ${name}() to have a body`);
+    const bodyStart = signatureEnd + 2;
+    let depth = 0;
+    for (let index = bodyStart; index < source.length; index += 1) {
+        if (source[index] === '{') depth += 1;
+        if (source[index] === '}' && --depth === 0) return source.slice(start, index + 1);
+    }
+    assert.fail(`expected ${name}() to have a complete body`);
+}
 function model() {
     const window = { eclyricsVideoFonts: { allowedFamilies: ['Satoshi', 'Inter'] } };
     vm.runInNewContext(fs.readFileSync('public/js/features/video-lyrics/model.js', 'utf8'), { window });
     return window.eclyricsVideoModel.create();
 }
 const song = { id: 'same', title: 'Song', category: ['Original'], lyrics: 'First\r\n\r\nSecond\nThird' };
+test('controller Text NDI semantic position drives Video Lyrics sync without an external prompt', () => {
+    const editor = fs.readFileSync('public/js/features/editor/index.js', 'utf8');
+    const videoIndex = fs.readFileSync('public/js/features/video-lyrics/index.js', 'utf8');
+    const stage = { getBoundingClientRect: () => ({ top: 100, height: 200 }) };
+    const lines = [
+        { dataset: { prompterSourceLine: '2' }, textContent: 'Earlier line', getClientRects: () => [{ top: 120, bottom: 140, width: 300, height: 20 }] },
+        { dataset: { prompterSourceLine: '7' }, textContent: 'The live lyric', getClientRects: () => [{ top: 190, bottom: 220, width: 300, height: 30 }] },
+    ];
+    const content = { querySelectorAll: () => lines };
+    const posted = [];
+    const syncedVideo = model();
+    syncedVideo.setTextLineup({ lineupKey: 'text-tab-1', title: 'Song', songs: [{
+        lineupKey: 'text-tab-1', title: 'Song', blocks: [{
+            blockIndex: 3, title: 'Verse', lines: [{ sourceLineIndex: 7, text: 'The live lyric' }],
+        }],
+    }] });
+    syncedVideo.setTextFollowing(true);
+    syncedVideo.setSyncEnabled(true);
+
+    const context = {
+        textNdiControllerActive: true,
+        isPrompterWindowOpen: () => false,
+        lastPrompterSync: { lineupKey: 'text-tab-1', currentIndex: 3 },
+        lastControllerSemanticPosition: null,
+        controllerPositionScanAt: 0,
+        PROMPTER_POSITION_SCAN_INTERVAL_MS: 90,
+        PROMPTER_BC_NAME: 'eclyrics-prompter',
+        performance: { now: () => 100 },
+        document: { getElementById: id => ({ 'preview-viewfinder-stage': stage, 'lyrics-preview-viewfinder': content })[id] },
+        localStorage: { getItem: () => null },
+        updatePreviewFutureLineOpacity() {},
+        prompterBroadcast: { postMessage(message) {
+            posted.push(message);
+            syncedVideo.updateTextPosition(message);
+        } },
+        lastPrompterPosition: null,
+    };
+    vm.runInNewContext(extractFunction(editor, 'publishControllerSemanticPosition'), context);
+    context.publishControllerSemanticPosition(true);
+
+    assert.equal(context.isPrompterWindowOpen(), false, 'the Text prompt window remains closed');
+    assert.deepEqual(JSON.parse(JSON.stringify(posted[0])), {
+        type: 'eclyrics-prompter-position',
+        lineupKey: 'text-tab-1',
+        blockIndex: 3,
+        sourceLineIndex: 7,
+        lineText: 'The live lyric',
+    });
+    assert.equal(syncedVideo.getState().live.entryId, 'text-sync');
+    assert.equal(syncedVideo.getState().live.text, 'The live lyric');
+    assert.match(videoIndex, /prompterPositionChannel\.addEventListener\('message',[\s\S]*?model\.updateTextPosition\(event\.data\)/,
+        'Video Lyrics consumes the same semantic position event from BroadcastChannel');
+});
+
 test('duplicate songs retain independent stable identities through reorder and removal', () => {
     const m = model(), a = m.add(song), b = m.add(song), c = m.add(song);
     assert.notEqual(a, b); m.move(c, -1);

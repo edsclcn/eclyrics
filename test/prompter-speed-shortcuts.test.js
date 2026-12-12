@@ -50,7 +50,7 @@ function createTextWorkspaceHandler(shortcutApi, panelActive = true) {
         getElementById: id => id === 'panel-text' ? { classList: { contains: () => panelActive } } : null,
     };
     const sentKeys = [];
-    const handler = new Function('document', 'shortcuts', 'sentKeys', 'isPrompterWindowOpen', `
+    const handler = new Function('document', 'shortcuts', 'sentKeys', 'isTextStageActive', `
         let adjacentBlockPressMatcher = { reset() {} };
         function getPrompterShortcutsApi() { return shortcuts; }
         function postPrompterKey(code, key) { sentKeys.push({ code, key }); }

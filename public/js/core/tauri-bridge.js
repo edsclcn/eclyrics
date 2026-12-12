@@ -20,12 +20,13 @@
     const VIDEO_OUTPUT_LABEL = 'video-prompter';
     const VIDEO_CHANNEL_NAME = 'eclyrics-video-prompter-v1';
     const currentWindow = tauri.webviewWindow.getCurrentWebviewWindow();
+    const isMainWindow = currentWindow.label === 'main';
     const isTextOutput = currentWindow.label === OUTPUT_LABEL;
     const isImageOutput = currentWindow.label === IMAGE_OUTPUT_LABEL;
     const isVideoOutput = currentWindow.label === VIDEO_OUTPUT_LABEL;
     const isWindows = /windows/i.test(window.navigator.userAgent);
     const ndiSharedFrameBuffers = new Map();
-    let activeNdiFrameSessionId = null;
+    const activeNdiFrameSessionIds = new Map();
 
     function releaseNdiSharedBuffer(sessionId) {
         const shared = ndiSharedFrameBuffers.get(sessionId);
@@ -39,10 +40,10 @@
         }
     }
 
-    function setNdiFrameSession(sessionId) {
-        activeNdiFrameSessionId = sessionId;
-        for (const existingSessionId of ndiSharedFrameBuffers.keys()) {
-            if (existingSessionId !== sessionId) releaseNdiSharedBuffer(existingSessionId);
+    function setNdiFrameSession(kind, sessionId) {
+        activeNdiFrameSessionIds.set(kind, sessionId);
+        for (const [existingSessionId, shared] of ndiSharedFrameBuffers) {
+            if (shared.kind === kind && existingSessionId !== sessionId) releaseNdiSharedBuffer(existingSessionId);
         }
         const shared = ndiSharedFrameBuffers.get(sessionId);
         if (shared && shared.pendingReleaseTimer !== null) {
@@ -52,7 +53,8 @@
     }
 
     const outputKind = isTextOutput ? 'text' : isImageOutput ? 'image' : isVideoOutput ? 'video' : null;
-    const webview = outputKind && isWindows ? window.chrome?.webview : null;
+    const isNdiFrameHost = isMainWindow || Boolean(outputKind);
+    const webview = isNdiFrameHost && isWindows ? window.chrome?.webview : null;
     if (webview && typeof webview.addEventListener === 'function') {
         webview.addEventListener('sharedbufferreceived', event => {
             let arrayBuffer;
@@ -65,8 +67,11 @@
 
             const metadata = event.additionalData;
             const byteLength = 1920 * 1080 * 2;
+            const expectedFrameSource = isMainWindow ? 'controller' : 'prompt';
+            const expectedKind = isMainWindow ? ['text', 'image', 'video'].includes(metadata?.kind) : metadata?.kind === outputKind;
             const valid = metadata?.type === 'eclyrics-ndi-frame-buffer'
-                && metadata.kind === outputKind
+                && expectedKind
+                && metadata.frameSource === expectedFrameSource
                 && typeof metadata.sessionId === 'string'
                 && metadata.width === 1920
                 && metadata.height === 1080
@@ -80,7 +85,9 @@
                 return;
             }
 
-            if (activeNdiFrameSessionId && metadata.sessionId !== activeNdiFrameSessionId) {
+            const activeSessionId = activeNdiFrameSessionIds.get(metadata.kind);
+            if ((activeSessionId && metadata.sessionId !== activeSessionId)
+                || (isMainWindow && metadata.sessionId !== ndiSessions.get(metadata.kind)?.sessionId)) {
                 try { webview.releaseBuffer(arrayBuffer); } catch {}
                 return;
             }
@@ -89,12 +96,13 @@
                 arrayBuffer,
                 bytes: new Uint8Array(arrayBuffer),
                 webview,
+                kind: metadata.kind,
                 failed: false,
                 pendingReleaseTimer: null,
             };
-            if (!activeNdiFrameSessionId) {
+            if (!activeSessionId) {
                 shared.pendingReleaseTimer = setTimeout(() => {
-                    if (activeNdiFrameSessionId !== metadata.sessionId) releaseNdiSharedBuffer(metadata.sessionId);
+                    if (activeNdiFrameSessionIds.get(metadata.kind) !== metadata.sessionId) releaseNdiSharedBuffer(metadata.sessionId);
                 }, 5000);
             }
             ndiSharedFrameBuffers.set(metadata.sessionId, shared);
@@ -291,7 +299,8 @@
     function stopNdiSessionAfterOutputError(kind, message) {
         if (message?.type !== 'ndi-error') return;
         const session = ndiSessions.get(kind);
-        if (!session || session.sessionId !== message.sessionId || !readyNdiSessions.has(session.sessionId)) return;
+        if (!session || session.frameSource !== 'prompt'
+            || session.sessionId !== message.sessionId || !readyNdiSessions.has(session.sessionId)) return;
         void stopNdiNativeSession(kind, session, message.message || 'NDI stopped because the prompt could not be rendered.');
     }
 
@@ -384,6 +393,8 @@
     async function stopNdiNativeSession(kind, session, message = '') {
         if (ndiSessions.get(kind)?.sessionId === session?.sessionId) {
             ndiSessions.delete(kind);
+            activeNdiFrameSessionIds.delete(kind);
+            releaseNdiSharedBuffer(session.sessionId);
             readyNdiSessions.delete(session.sessionId);
             const listeners = commandListeners(kind);
             listeners?.forEach(listener => listener({ type: 'ndi-output-closed', sessionId: session.sessionId }));
@@ -404,24 +415,31 @@
         }
         ndiSessions.delete(kind);
         readyNdiSessions.delete(session.sessionId);
-        await sendStopToPrompt(kind, session);
+        activeNdiFrameSessionIds.delete(kind);
+        releaseNdiSharedBuffer(session.sessionId);
+        if (session.frameSource === 'prompt') await sendStopToPrompt(kind, session);
         await tauri.core.invoke('ndi_stop_output', { kind, sessionId: session.sessionId });
     }
 
-    async function startNdiSession(kind, sourceName) {
-        if (currentWindow.label !== 'main') throw new Error('Start NDI from the EC Lyrics control window.');
+    async function startNdiSession(kind, sourceName, frameSource = 'prompt') {
+        if (!isMainWindow) throw new Error('Start NDI from the EC Lyrics control window.');
         if (!['text', 'image', 'video'].includes(kind)) throw new Error('The selected NDI output is invalid.');
+        if (frameSource !== 'prompt' && frameSource !== 'controller') throw new Error('The selected NDI frame source is invalid.');
         if (ndiSessions.has(kind)) await stopNdiSession(kind);
 
-        const outputAlive = ({ text: outputWindowAlive, image: imageOutputWindowAlive, video: videoOutputWindowAlive })[kind];
-        if (!outputAlive) throw new Error('Open the prompt before starting an NDI feed.');
+        if (frameSource === 'prompt') {
+            const outputAlive = ({ text: outputWindowAlive, image: imageOutputWindowAlive, video: videoOutputWindowAlive })[kind];
+            if (!outputAlive) throw new Error('Open the prompt before starting an NDI feed.');
+        }
 
-        const session = await tauri.core.invoke('ndi_start_output', { kind, sourceName });
+        const nativeSession = await tauri.core.invoke('ndi_start_output', { kind, sourceName, frameSource });
+        const session = nativeSession ? { ...nativeSession, frameSource } : null;
         if (!session?.sessionId) {
             await tauri.core.invoke('ndi_stop_output', { kind });
-            throw new Error('NDI could not start a prompt session. Try again.');
+            throw new Error('NDI could not start a frame session. Try again.');
         }
         ndiSessions.set(kind, session);
+        if (frameSource === 'controller') setNdiFrameSession(kind, session.sessionId);
 
         if (isWindows) {
             try {
@@ -430,6 +448,11 @@
                 // Keep the raw-frame path available when this WebView2 runtime cannot share buffers.
                 console.warn('eclyrics: NDI shared frame buffer is unavailable; using the compatible frame path', error);
             }
+        }
+
+        if (frameSource === 'controller') {
+            readyNdiSessions.add(session.sessionId);
+            return session;
         }
 
         const waiter = waitForNdiOutputMessage(kind, session.sessionId, 'ndi-ready');
@@ -454,13 +477,23 @@
     }
 
     function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080, format = 'rgba' } = {}) {
-        if (!isTauri || currentWindow.label === 'main') throw new Error('NDI frames can only be sent by a prompt output.');
+        if (!isTauri) throw new Error('NDI frames require the desktop app.');
+        const frameSource = isMainWindow ? 'controller' : 'prompt';
+        if (isMainWindow) {
+            const session = ndiSessions.get(kind);
+            if (!session || session.sessionId !== sessionId || session.frameSource !== frameSource) {
+                throw new Error('This controller window does not own the selected NDI frame session.');
+            }
+        } else if (outputKind !== kind) {
+            throw new Error('NDI frames can only be sent by their matching prompt output.');
+        }
         if (format !== 'rgba' && format !== 'uyvy') throw new Error('The NDI frame format is invalid.');
         const exporter = window.eclyricsNdiFrameExporter;
-        exporter?.setSession?.(sessionId);
-        const frameProfile = exporter?.takeFrameProfile?.(pixels) || null;
+        exporter?.setSession?.(kind, sessionId);
+        const frameProfile = exporter?.takeFrameProfile?.(kind, sessionId, pixels) || null;
         const headers = {
             'x-eclyrics-ndi-kind': kind,
+            'x-eclyrics-ndi-frame-source': frameSource,
             'x-eclyrics-ndi-session': sessionId,
             'x-eclyrics-ndi-width': String(width),
             'x-eclyrics-ndi-height': String(height),
@@ -471,11 +504,11 @@
         }
         const startedAt = frameProfile ? monotonicNow() : null;
         const recordResult = (result, transport) => {
-            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, result, transport);
+            if (frameProfile) exporter?.recordBridgeResult?.(kind, sessionId, frameProfile, monotonicNow() - startedAt, result, transport);
             return result;
         };
         const recordError = (error, transport) => {
-            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, 'error', transport);
+            if (frameProfile) exporter?.recordBridgeResult?.(kind, sessionId, frameProfile, monotonicNow() - startedAt, 'error', transport);
             throw error;
         };
         const sendRawFrame = transport => tauri.core.invoke('ndi_push_frame', pixels, { headers })
@@ -494,6 +527,7 @@
             return tauri.core.invoke('ndi_push_shared_frame', {
                 kind,
                 sessionId,
+                frameSource,
                 sequence: frameProfile?.sequence ?? null,
                 slot: 0,
                 width,
@@ -509,7 +543,11 @@
     }
 
     function reportNdiDiagnostics(snapshot) {
-        if (!isTauri || currentWindow.label === 'main' || !snapshot || !['text', 'image', 'video'].includes(snapshot.kind)) return;
+        if (!isTauri || !snapshot || !['text', 'image', 'video'].includes(snapshot.kind)) return;
+        if (isMainWindow) {
+            rememberNdiFrontendSnapshot(snapshot);
+            return;
+        }
         void tauri.event.emitTo('main', 'eclyrics://ndi/frontend-diagnostics', snapshot).catch(() => {});
     }
 
@@ -545,11 +583,23 @@
         const session = ndiSessions.get(kind);
         if (!session || session.sessionId !== sessionId) throw new Error('This NDI feed has stopped. Start it again before capturing performance.');
         const requestId = String(++ndiProfileRequestId);
-        const ack = waitForNdiProfileAck(requestId);
+        let ack = null;
         let nativeCaptureChanged = false;
         try {
             await tauri.core.invoke('ndi_set_profiling', { kind, sessionId, enabled });
             nativeCaptureChanged = true;
+            if (session.frameSource === 'controller') {
+                const exporter = window.eclyricsNdiFrameExporter;
+                exporter?.setSession?.(kind, sessionId);
+                const current = exporter?.getDiagnostics?.(kind, sessionId);
+                if (!current || current.sessionId !== sessionId) throw new Error('The NDI preview renderer is not ready. Start the feed again and retry.');
+                const accepted = await exporter.setProfiling?.(kind, enabled, sessionId);
+                if (!accepted) throw new Error('The NDI feed session has changed.');
+                const snapshot = exporter.getDiagnostics(kind, sessionId);
+                rememberNdiFrontendSnapshot(snapshot);
+                return snapshot;
+            }
+            ack = waitForNdiProfileAck(requestId);
             await tauri.event.emitTo(ndiOutputLabel(kind), 'eclyrics://ndi/profile-control', {
                 kind, sessionId, enabled, requestId,
             });
@@ -557,17 +607,17 @@
             if (response?.error) throw new Error(response.error);
             return response?.snapshot || null;
         } catch (error) {
-            ack.cancel();
+            ack?.cancel();
             if (nativeCaptureChanged && enabled) {
-                await Promise.allSettled([
-                    tauri.event.emitTo(ndiOutputLabel(kind), 'eclyrics://ndi/profile-control', {
+                const frontendRollback = session.frameSource === 'controller'
+                    ? Promise.resolve().then(() => window.eclyricsNdiFrameExporter?.setProfiling?.(kind, false, sessionId))
+                    : tauri.event.emitTo(ndiOutputLabel(kind), 'eclyrics://ndi/profile-control', {
                         kind,
                         sessionId,
                         enabled: false,
                         requestId: `${requestId}-rollback`,
-                    }),
-                    tauri.core.invoke('ndi_set_profiling', { kind, sessionId, enabled: false }),
-                ]);
+                    });
+                await Promise.allSettled([frontendRollback, tauri.core.invoke('ndi_set_profiling', { kind, sessionId, enabled: false })]);
             }
             throw error;
         }
@@ -609,12 +659,12 @@
             const payload = event.payload;
             if (payload?.kind !== kind || !payload.sessionId || !payload.requestId) return;
             const exporter = window.eclyricsNdiFrameExporter;
-            const current = exporter?.getDiagnostics?.();
+            const current = exporter?.getDiagnostics?.(kind, payload.sessionId);
             if (!current || current.sessionId !== payload.sessionId) return;
             try {
-                const accepted = await exporter.setProfiling?.(payload.enabled === true, payload.sessionId);
+                const accepted = await exporter.setProfiling?.(kind, payload.enabled === true, payload.sessionId);
                 if (!accepted) throw new Error('The NDI feed session has changed.');
-                const snapshot = exporter.getDiagnostics();
+                const snapshot = exporter.getDiagnostics(kind, payload.sessionId);
                 reportNdiDiagnostics(snapshot);
                 await tauri.event.emitTo('main', 'eclyrics://ndi/profile-ack', {
                     requestId: payload.requestId, snapshot,
@@ -891,7 +941,7 @@
                 outputWindow = null;
                 pendingOutputMessages.length = 0;
                 const session = ndiSessions.get('text');
-                if (session) void stopNdiNativeSession('text', session);
+                if (session?.frameSource === 'prompt') void stopNdiNativeSession('text', session);
             });
             outputWindow.once('tauri://error', (event) => {
                 console.error('eclyrics: could not create the Text prompter window', event.payload);
@@ -900,7 +950,7 @@
                 outputWindow = null;
                 pendingOutputMessages.length = 0;
                 const session = ndiSessions.get('text');
-                if (session) void stopNdiNativeSession('text', session);
+                if (session?.frameSource === 'prompt') void stopNdiNativeSession('text', session);
             });
             return outputWindowHandle;
         },
@@ -908,7 +958,7 @@
             return outputWindowAlive;
         },
         onImageOutputMessage(listener) {
-            if (currentWindow.label !== 'main' || typeof listener !== 'function') return () => {};
+            if (!isMainWindow || typeof listener !== 'function') return () => {};
             imageOutputListeners.add(listener);
             return () => imageOutputListeners.delete(listener);
         },
@@ -949,7 +999,7 @@
                     imageOutputWindow = null;
                     pendingImageOutputMessages.length = 0;
                     const session = ndiSessions.get('image');
-                    if (session) void stopNdiNativeSession('image', session);
+                    if (session?.frameSource === 'prompt') void stopNdiNativeSession('image', session);
                 });
                 imageOutputWindow.once('tauri://error', (event) => {
                     console.error('eclyrics: could not create the Image Lyrics prompter window', event.payload);
@@ -958,7 +1008,7 @@
                     imageOutputWindow = null;
                     pendingImageOutputMessages.length = 0;
                     const session = ndiSessions.get('image');
-                    if (session) void stopNdiNativeSession('image', session);
+                    if (session?.frameSource === 'prompt') void stopNdiNativeSession('image', session);
                 });
             } catch (error) {
                 console.error('eclyrics: could not create the Image Lyrics prompter window', error);
@@ -1014,7 +1064,7 @@
                     videoOutputWindow = null;
                     pendingVideoOutputMessage = null;
                     const session = ndiSessions.get('video');
-                    if (session) void stopNdiNativeSession('video', session);
+                    if (session?.frameSource === 'prompt') void stopNdiNativeSession('video', session);
                 });
                 videoOutputWindow.once('tauri://error', (event) => {
                     console.error('eclyrics: could not create the Video Lyrics prompter window', event.payload);
@@ -1023,7 +1073,7 @@
                     videoOutputWindow = null;
                     pendingVideoOutputMessage = null;
                     const session = ndiSessions.get('video');
-                    if (session) void stopNdiNativeSession('video', session);
+                    if (session?.frameSource === 'prompt') void stopNdiNativeSession('video', session);
                 });
             } catch (error) {
                 console.error('eclyrics: could not create the Video Lyrics prompter window', error);
@@ -1055,20 +1105,34 @@
         focusControlWindow() {
             return currentWindow.setFocus();
         },
-        startNdiOutput(kind, sourceName) {
-            return startNdiSession(kind, sourceName);
+        startNdiOutput(kind, sourceName, frameSource = 'prompt') {
+            return startNdiSession(kind, sourceName, frameSource);
         },
         stopNdiOutput(kind) {
             return stopNdiSession(kind);
         },
-        prepareNdiFrameSession(sessionId) {
-            if (!outputKind || typeof sessionId !== 'string' || !sessionId) return;
-            setNdiFrameSession(sessionId);
+        prepareNdiFrameSession(kindOrSessionId, maybeSessionId) {
+            if (isMainWindow) {
+                const kind = kindOrSessionId;
+                const sessionId = maybeSessionId;
+                const session = ndiSessions.get(kind);
+                if (!['text', 'image', 'video'].includes(kind)
+                    || typeof sessionId !== 'string' || !sessionId
+                    || session?.sessionId !== sessionId || session.frameSource !== 'controller') return false;
+                setNdiFrameSession(kind, sessionId);
+                return true;
+            }
+            if (!outputKind || typeof kindOrSessionId !== 'string' || !kindOrSessionId) return false;
+            setNdiFrameSession(outputKind, kindOrSessionId);
+            return true;
         },
-        releaseNdiFrameBuffer(sessionId) {
-            if (!outputKind || typeof sessionId !== 'string' || !sessionId) return;
+        releaseNdiFrameBuffer(kindOrSessionId, maybeSessionId) {
+            const kind = isMainWindow ? kindOrSessionId : outputKind;
+            const sessionId = isMainWindow ? maybeSessionId : kindOrSessionId;
+            if (!kind || typeof sessionId !== 'string' || !sessionId) return false;
             releaseNdiSharedBuffer(sessionId);
-            if (activeNdiFrameSessionId === sessionId) activeNdiFrameSessionId = null;
+            if (activeNdiFrameSessionIds.get(kind) === sessionId) activeNdiFrameSessionIds.delete(kind);
+            return true;
         },
         pushNdiFrame(kind, sessionId, pixels, dimensions) {
             return pushNdiFrame(kind, sessionId, pixels, dimensions);

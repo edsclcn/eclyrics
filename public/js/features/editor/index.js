@@ -24,6 +24,7 @@ const PROMPTER_POPUP_W = 1920;
 const PROMPTER_POPUP_H = 1080;
 const DEFAULT_PROMPTER_WIDTH_PX = 1444;
 const PROMPTER_BC_NAME = 'eclyrics-prompter';
+const PROMPTER_POSITION_SCAN_INTERVAL_MS = 90;
 /** Single reused popup name so Send never opens a second window while the first is open. */
 const PROMPTER_WINDOW_NAME = 'eclyricsPrompter';
 
@@ -42,6 +43,12 @@ const PROMPTER_PARITY_BACKUP_MS = 5000;
 let reportParityDrift = null;
 let prompterParityWatchdog = 0;
 let prompterPopupWindow = null;
+let textNdiControllerActive = false;
+let controllerPreviewScrollFrame = 0;
+let controllerPreviewScrollAt = null;
+let controllerPreviewResumeTimer = 0;
+let controllerPositionScanAt = 0;
+let lastControllerSemanticPosition = null;
 let activeTabs = [];
 let textNum = {};
 /** One full-lyrics editor at a time; opening another block switches content. */
@@ -91,9 +98,11 @@ function getPreviewScaleFactor(wrap) {
 function applyPreviewStageTheme(theme) {
     const wp = document.querySelector('.workspace-preview');
     if (!wp || (theme !== 'lyrics' && theme !== 'bw')) return;
+    if (wp.dataset.stageTheme === theme) return;
     wp.classList.remove('preview-stage--lyrics', 'preview-stage--bw');
     wp.classList.add(theme === 'lyrics' ? 'preview-stage--lyrics' : 'preview-stage--bw');
     wp.dataset.stageTheme = theme;
+    window.eclyricsNdiFrameExporter?.refresh?.();
 }
 
 function getSyncGuardApi() {
@@ -275,7 +284,7 @@ function getPreviewScrollRange(contentH, viewH) {
 
 /** Block HTML from prompter lineup — matches #prompter-content exactly when stage is open. */
 function getPrompterStageBlockHtml() {
-    if (!isPrompterWindowOpen() || !lastPrompterSync) return null;
+    if ((!isPrompterWindowOpen() && !textNdiControllerActive) || !lastPrompterSync) return null;
     const key = lastPrompterSync.lineupKey;
     const idx = lastPrompterSync.currentIndex;
     if (typeof key !== 'string' || typeof idx !== 'number' || idx < 0) return null;
@@ -384,27 +393,302 @@ function getPrompterTargetOrigin() {
 }
 
 function postPrompterControl(payload) {
-    if (!prompterPopupWindow || prompterPopupWindow.closed) return false;
-    try {
-        prompterPopupWindow.postMessage({ type: 'eclyrics-prompter-control', ...payload }, getPrompterTargetOrigin());
-        return true;
-    } catch (e) {
-        return false;
+    if (isPrompterWindowOpen()) {
+        try {
+            prompterPopupWindow.postMessage({ type: 'eclyrics-prompter-control', ...payload }, getPrompterTargetOrigin());
+            return true;
+        } catch (e) {
+            prompterPopupWindow = null;
+        }
     }
+    return textNdiControllerActive ? applyControllerPreviewControl(payload) : false;
 }
 
 function postPrompterKey(code, key) {
-    if (!prompterPopupWindow || prompterPopupWindow.closed) return false;
-    try {
-        prompterPopupWindow.postMessage(
-            { type: 'eclyrics-prompter-key', code, key: key || '' },
-            getPrompterTargetOrigin(),
-        );
-        return true;
-    } catch (e) {
-        return false;
+    if (isPrompterWindowOpen()) {
+        try {
+            prompterPopupWindow.postMessage(
+                { type: 'eclyrics-prompter-key', code, key: key || '' },
+                getPrompterTargetOrigin(),
+            );
+            return true;
+        } catch (e) {
+            prompterPopupWindow = null;
+        }
+    }
+    return textNdiControllerActive ? applyControllerPreviewKey(code) : false;
+}
+
+function isTextStageActive() {
+    return isPrompterWindowOpen() || textNdiControllerActive;
+}
+
+function publishControllerPreviewSync(force = false) {
+    if (!textNdiControllerActive || isPrompterWindowOpen() || !lastPrompterSync) return;
+    const now = Date.now();
+    if (!force && now - lastShareSyncAt < SHARE_SCROLL_HEARTBEAT_MS) return;
+    lastShareSyncAt = now;
+    window.eclyricsPromptSharing?.publishPrompterSync(lastPrompterSync, getPrompterStageBlockHtml());
+}
+
+function publishControllerSemanticPosition(force = false) {
+    if (!textNdiControllerActive || isPrompterWindowOpen() || !lastPrompterSync || !prompterBroadcast) return;
+    const now = performance.now();
+    if (!force && now - controllerPositionScanAt < PROMPTER_POSITION_SCAN_INTERVAL_MS) return;
+    controllerPositionScanAt = now;
+
+    const stage = document.getElementById('preview-viewfinder-stage');
+    const content = document.getElementById('lyrics-preview-viewfinder');
+    if (!stage || !content) return;
+    const markerRatio = (() => {
+        try {
+            const storedValue = localStorage.getItem('eclyrics-prompter-reading-marker-ratio');
+            const storedRatio = storedValue === null ? Number.NaN : Number(storedValue);
+            return Number.isFinite(storedRatio) ? Math.min(0.9, Math.max(0.1, storedRatio)) : 0.5;
+        } catch (_) {
+            return 0.5;
+        }
+    })();
+    const stageRect = stage.getBoundingClientRect();
+    const markerY = stageRect.top + stageRect.height * markerRatio;
+    let activeLine = null;
+    for (const line of content.querySelectorAll('[data-prompter-source-line]')) {
+        const lineText = line.textContent.replace(/\s+/g, ' ').trim();
+        if (!lineText) continue;
+        const sourceLineIndex = Number(line.dataset.prompterSourceLine);
+        if (!Number.isInteger(sourceLineIndex)) continue;
+        if ([...line.getClientRects()].some(rect => rect.width > 0 && rect.height > 0 && rect.top <= markerY && markerY < rect.bottom)) {
+            activeLine = { sourceLineIndex, lineText };
+            break;
+        }
+    }
+
+    const position = {
+        type: 'eclyrics-prompter-position',
+        lineupKey: lastPrompterSync.lineupKey || null,
+        blockIndex: lastPrompterSync.currentIndex,
+        sourceLineIndex: activeLine?.sourceLineIndex ?? null,
+        lineText: activeLine?.lineText || '',
+    };
+    if (!force && lastControllerSemanticPosition
+        && lastControllerSemanticPosition.lineupKey === position.lineupKey
+        && lastControllerSemanticPosition.blockIndex === position.blockIndex
+        && lastControllerSemanticPosition.sourceLineIndex === position.sourceLineIndex
+        && lastControllerSemanticPosition.lineText === position.lineText) return;
+
+    lastControllerSemanticPosition = position;
+    lastPrompterPosition = position;
+    updatePreviewFutureLineOpacity();
+    prompterBroadcast.postMessage(position);
+}
+
+function updateControllerPreviewState(patch = {}, { forceShare = true } = {}) {
+    if (!lastPrompterSync) lastPrompterSync = defaultPrompterSync();
+    lastPrompterSync = { ...lastPrompterSync, ...patch, sampledAt: Date.now() };
+    lastPrompterSyncAt = lastPrompterSync.sampledAt;
+    if (typeof patch.top === 'number') applyPreviewScrollTop(patch.top);
+    else applyViewfinderFromPrompterSync();
+    updatePreviewDockFromSync(lastPrompterSync);
+    updatePreviewFutureLineOpacity();
+    publishControllerPreviewSync(forceShare);
+    publishControllerSemanticPosition(forceShare);
+}
+
+function clampControllerPreviewTop(top) {
+    const inner = document.getElementById('lyrics-preview-viewfinder');
+    const contentHeight = Math.max(inner?.scrollHeight || 0, Number(lastPrompterSync?.contentH) || 0, PROMPTER_POPUP_H);
+    return Math.min(0, Math.max(-contentHeight, top));
+}
+
+function stopControllerPreviewScroll() {
+    if (controllerPreviewScrollFrame) cancelAnimationFrame(controllerPreviewScrollFrame);
+    controllerPreviewScrollFrame = 0;
+    controllerPreviewScrollAt = null;
+}
+
+function startControllerPreviewScroll() {
+    if (controllerPreviewScrollFrame || !textNdiControllerActive || isPrompterWindowOpen()) return;
+    const tick = timestamp => {
+        controllerPreviewScrollFrame = 0;
+        if (!textNdiControllerActive || isPrompterWindowOpen() || lastPrompterSync?.playing !== true) {
+            controllerPreviewScrollAt = null;
+            return;
+        }
+        if (controllerPreviewScrollAt !== null) {
+            const elapsed = Math.max(0, Math.min(50, timestamp - controllerPreviewScrollAt));
+            updateControllerPreviewState({
+                top: clampControllerPreviewTop((Number(lastPrompterSync.top) || 0) - (Number(lastPrompterSync.speed) || PREVIEW_PROMPTER.defaultSpeed) * elapsed * 0.06),
+            }, { forceShare: false });
+        }
+        controllerPreviewScrollAt = timestamp;
+        controllerPreviewScrollFrame = requestAnimationFrame(tick);
+    };
+    controllerPreviewScrollFrame = requestAnimationFrame(tick);
+}
+
+function watchControllerPreviewPromptClose() {
+    if (controllerPreviewResumeTimer || !textNdiControllerActive) return;
+    controllerPreviewResumeTimer = window.setInterval(() => {
+        if (!textNdiControllerActive) {
+            window.clearInterval(controllerPreviewResumeTimer);
+            controllerPreviewResumeTimer = 0;
+            return;
+        }
+        if (!isPrompterWindowOpen() && lastPrompterSync?.playing === true) startControllerPreviewScroll();
+    }, 200);
+}
+
+function applyControllerPreviewControl(message) {
+    if (!textNdiControllerActive || isPrompterWindowOpen() || !message || typeof message !== 'object') return false;
+    switch (message.action) {
+        case 'playPause':
+            updateControllerPreviewState({ playing: lastPrompterSync?.playing !== true });
+            if (lastPrompterSync.playing) startControllerPreviewScroll();
+            else stopControllerPreviewScroll();
+            return true;
+        case 'pauseOnly':
+            updateControllerPreviewState({ playing: false });
+            stopControllerPreviewScroll();
+            return true;
+        case 'scrollBy':
+            stopControllerPreviewScroll();
+            updateControllerPreviewState({
+                playing: false,
+                top: clampControllerPreviewTop((Number(lastPrompterSync?.top) || 0) + (Number(message.delta) || 0)),
+            });
+            return true;
+        case 'scrollTop':
+            stopControllerPreviewScroll();
+            updateControllerPreviewState({ playing: false, top: 0 });
+            return true;
+        case 'goToSourceLine': {
+            if (
+                message.lineupKey !== lastPrompterSync?.lineupKey ||
+                message.blockIndex !== lastPrompterSync?.currentIndex ||
+                !Number.isInteger(message.sourceLineIndex) || message.sourceLineIndex < 0
+            ) return false;
+            const stage = document.getElementById('preview-viewfinder-stage');
+            const inner = document.getElementById('lyrics-preview-viewfinder');
+            const sourceLine = [...(inner?.querySelectorAll('[data-prompter-source-line]') || [])].find(line =>
+                Number(line.dataset.prompterSourceLine) === message.sourceLineIndex && line.textContent.replace(/\s+/g, ' ').trim(),
+            );
+            const sourceLineRect = sourceLine && [...sourceLine.getClientRects()].find(rect => rect.width > 0 && rect.height > 0);
+            if (!stage || !sourceLineRect) return false;
+            const scale = getPreviewScaleFactor(stage);
+            const logicalLineY = (sourceLineRect.top - stage.getBoundingClientRect().top) / scale;
+            let markerRatio = 0.5;
+            try {
+                const storedValue = localStorage.getItem('eclyrics-prompter-reading-marker-ratio');
+                const storedRatio = storedValue === null ? Number.NaN : Number(storedValue);
+                if (Number.isFinite(storedRatio)) markerRatio = Math.min(0.9, Math.max(0.1, storedRatio));
+            } catch (_) {
+                /* Keep the default marker position when storage is unavailable. */
+            }
+            stopControllerPreviewScroll();
+            updateControllerPreviewState({
+                playing: false,
+                top: clampControllerPreviewTop(
+                    (Number(lastPrompterSync.top) || 0) + PROMPTER_POPUP_H * markerRatio - logicalLineY,
+                ),
+                seekVersion: (Number(lastPrompterSync.seekVersion) || 0) + 1,
+            });
+            return true;
+        }
+        case 'setSpeed': {
+            const speed = Number(message.speed);
+            if (!Number.isFinite(speed)) return false;
+            updateControllerPreviewState({ speed: Math.min(PREVIEW_PROMPTER.speedMax, Math.max(PREVIEW_PROMPTER.speedMin, speed)) });
+            return true;
+        }
+        case 'toggleTheme':
+            updateControllerPreviewState({ theme: lastPrompterSync?.theme === 'bw' ? 'lyrics' : 'bw' });
+            return true;
+        default:
+            return false;
     }
 }
+
+function applyControllerPreviewKey(code) {
+    if (!textNdiControllerActive || isPrompterWindowOpen()) return false;
+    const state = lastPrompterSync || defaultPrompterSync();
+    switch (code) {
+        case 'Space': return applyControllerPreviewControl({ action: 'playPause' });
+        case 'BracketLeft': updateControllerPreviewState({ fs: Math.max(8, (Number(state.fs) || 138) - 2) }); return true;
+        case 'BracketRight': updateControllerPreviewState({ fs: Math.min(500, (Number(state.fs) || 138) + 2) }); return true;
+        case 'Minus': updateControllerPreviewState({ cw: Math.max(PROMPTER_POPUP_W / 3, (Number(state.cw) || DEFAULT_PROMPTER_WIDTH_PX) - 50) }); return true;
+        case 'Equal': updateControllerPreviewState({ cw: Math.min(PROMPTER_POPUP_W, (Number(state.cw) || DEFAULT_PROMPTER_WIDTH_PX) + 50) }); return true;
+        case 'KeyT': return applyControllerPreviewControl({ action: 'scrollTop' });
+        case 'KeyP': return applyControllerPreviewControl({ action: 'toggleTheme' });
+        case 'NumpadSubtract': return applyControllerPreviewControl({ action: 'setSpeed', speed: (Number(state.speed) || PREVIEW_PROMPTER.defaultSpeed) - PREVIEW_PROMPTER.speedStep });
+        case 'NumpadAdd':
+            updateControllerPreviewState({ speed: Math.min(PREVIEW_PROMPTER.speedMax, (Number(state.speed) || PREVIEW_PROMPTER.defaultSpeed) + PREVIEW_PROMPTER.speedStep) });
+            return applyControllerPreviewControl({ action: 'playPause' });
+        default: return false;
+    }
+}
+
+function initializeControllerTextPreview(tabId, textId) {
+    const textarea = document.getElementById(`textarea-${tabId}-${textId}`);
+    if (!textarea) return false;
+    const guard = getSyncGuardApi();
+    const html = `\n${formatText(textarea.value)}`;
+    const base = lastPrompterSync || defaultPrompterSync();
+    lastPrompterSync = {
+        ...base,
+        type: 'eclyrics-prompter-sync',
+        lineupKey: getLineupKeyForTab(tabId),
+        currentIndex: textId - 1,
+        contentFingerprint: guard?.hashString?.(textarea.value) || null,
+        sampledAt: Date.now(),
+        top: 0,
+        contentH: document.getElementById('lyrics-preview-viewfinder')?.scrollHeight || html.length,
+        speed: getCurrentPrompterSpeedPreference(),
+        playing: false,
+        seekVersion: Number.isSafeInteger(base.seekVersion) ? base.seekVersion : 0,
+    };
+    lastPrompterSyncAt = lastPrompterSync.sampledAt;
+    updatePreview();
+    updatePreviewDockFromSync(lastPrompterSync);
+    applyViewfinderFromPrompterSync();
+    publishControllerSemanticPosition(true);
+    return true;
+}
+
+window.eclyricsPrepareTextNdiPreview = () => {
+    if (isPrompterWindowOpen()) return true;
+    const textarea = getPrompterNavigationTextarea();
+    const match = textarea?.id.match(/^textarea-(\d+)-(\d+)$/);
+    if (!match) throw new Error('Choose a lyric block before starting NDI.');
+    sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10), {
+        openIfClosed: false,
+        controllerPreview: true,
+        focusWindow: false,
+    });
+    return true;
+};
+
+window.eclyricsSetTextNdiRendererActive = active => {
+    textNdiControllerActive = active === true;
+    if (textNdiControllerActive) {
+        watchControllerPreviewPromptClose();
+    } else if (controllerPreviewResumeTimer) {
+        window.clearInterval(controllerPreviewResumeTimer);
+        controllerPreviewResumeTimer = 0;
+    }
+    if (textNdiControllerActive && !isPrompterWindowOpen()) {
+        const liveTextarea = getLivePrompterTextarea();
+        const match = liveTextarea?.id.match(/^textarea-(\d+)-(\d+)$/);
+        if (match && (lastPrompterSync?.lineupKey !== getLineupKeyForTab(parseInt(match[1], 10))
+            || lastPrompterSync?.currentIndex !== parseInt(match[2], 10) - 1)) {
+            initializeControllerTextPreview(parseInt(match[1], 10), parseInt(match[2], 10));
+        }
+        if (lastPrompterSync?.playing) startControllerPreviewScroll();
+        publishControllerSemanticPosition(true);
+    } else {
+        stopControllerPreviewScroll();
+    }
+    updatePreviewPrompterDock();
+};
 
 function isPrompterWindowOpen() {
     if (prompterPopupWindow && prompterPopupWindow.closed) {
@@ -438,7 +722,7 @@ function stopPreviewHoldScroll() {
 
 function previewHoldScrollTick(ts) {
     if (!previewHoldScroll.dir) return;
-    if (!isPrompterWindowOpen()) {
+    if (!isTextStageActive()) {
         stopPreviewHoldScroll();
         return;
     }
@@ -452,7 +736,7 @@ function previewHoldScrollTick(ts) {
 }
 
 function startPreviewHoldScroll(dir) {
-    if (!isPrompterWindowOpen()) return;
+    if (!isTextStageActive()) return;
     if (previewHoldScroll.dir === dir && previewHoldScroll.raf) return;
     stopPreviewHoldScroll();
     previewHoldScroll.dir = dir;
@@ -483,7 +767,7 @@ function bindPreviewHoldScrollButton(btn, dir) {
 }
 
 function updatePreviewPrompterDock() {
-    const open = isPrompterWindowOpen();
+    const open = isTextStageActive();
     const dock = document.getElementById('preview-prompter-dock');
     const panel = document.getElementById('workspace-preview-panel');
     if (panel) {
@@ -563,7 +847,7 @@ function readSavedPreviewSpeed() {
 
 /** Prefer live prompter speed when open; otherwise slider / saved value. */
 function getCurrentPrompterSpeedPreference() {
-    if (isPrompterWindowOpen() && typeof lastPrompterSync?.speed === 'number' && !Number.isNaN(lastPrompterSync.speed)) {
+    if (isTextStageActive() && typeof lastPrompterSync?.speed === 'number' && !Number.isNaN(lastPrompterSync.speed)) {
         return Math.min(
             PREVIEW_PROMPTER.speedMax,
             Math.max(PREVIEW_PROMPTER.speedMin, lastPrompterSync.speed),
@@ -605,7 +889,7 @@ function handleGlobalPrompterShortcut(event) {
     const sc = getPrompterShortcutsApi();
     if (!sc) return;
 
-    const ctx = { prompterOpen: isPrompterWindowOpen() };
+    const ctx = { prompterOpen: isTextStageActive() };
     if (sc.shouldIgnorePrompterShortcut(event, ctx)) {
         adjacentBlockPressMatcher?.reset();
         return;
@@ -824,15 +1108,15 @@ window.eclyricsEditorPrompter = {
         return tabId == null ? null : buildTextLineupProjection(tabId);
     },
     getBoundLineupKey() {
-        if (prompterBoundTabId == null || !isPrompterWindowOpen()) return null;
+        if (prompterBoundTabId == null || !isTextStageActive()) return null;
         return getLineupKeyForTab(prompterBoundTabId);
     },
     getBoundLineup() {
-        if (prompterBoundTabId == null || !isPrompterWindowOpen()) return null;
+        if (prompterBoundTabId == null || !isTextStageActive()) return null;
         return buildTextLineupProjection(prompterBoundTabId);
     },
     navigateToSourceLine({ lineupKey, blockIndex, sourceLineIndex } = {}) {
-        if (!isPrompterWindowOpen()) return false;
+        if (!isTextStageActive()) return false;
         if (
             typeof lineupKey !== 'string' ||
             !Number.isInteger(blockIndex) || blockIndex < 0 ||
@@ -905,7 +1189,7 @@ function initPreviewViewfinderWheel() {
     wheelZone.addEventListener(
         'wheel',
         (e) => {
-            if (!isPrompterWindowOpen()) return;
+            if (!isTextStageActive()) return;
             /* Do not capture Ctrl/meta + wheel — that is browser zoom, not a prompter control. */
             if (e.ctrlKey || e.metaKey) return;
             e.preventDefault();
@@ -1479,10 +1763,10 @@ function sendActiveBlockToPrompter() {
     window.eclyricsOpenTextBroadcast?.();
 }
 
-function sendTextareaToPrompter(textarea) {
+function sendTextareaToPrompter(textarea, options = {}) {
     const match = textarea?.id.match(/^textarea-(\d+)-(\d+)$/);
     if (!match) return;
-    sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10));
+    sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10), options);
 }
 
 let textExternalOutputActive = false;
@@ -1498,13 +1782,13 @@ window.eclyricsEnsureTextOutput = () => {
     if (isPrompterWindowOpen()) return prompterPopupWindow;
     const textarea = getSelectedTextareaForActiveTab();
     if (!textarea) throw new Error('Choose a lyric block before broadcasting.');
-    sendTextareaToPrompter(textarea);
+    sendTextareaToPrompter(textarea, { forceOpen: true });
     if (!isPrompterWindowOpen()) throw new Error('Could not open the Text prompt. Allow pop-ups and try again.');
     return prompterPopupWindow;
 };
 window.eclyricsPrepareTextBroadcast = () => {
     const liveOutputHtml = getPrompterStageBlockHtml();
-    const currentOutputIsOpen = isPrompterWindowOpen() && lastPrompterSync && typeof liveOutputHtml === 'string';
+    const currentOutputIsOpen = isTextStageActive() && lastPrompterSync && typeof liveOutputHtml === 'string';
     let sync;
     let html;
     if (currentOutputIsOpen) {
@@ -2356,7 +2640,9 @@ function openVideoPrompterWhenSyncIsEnabled() {
 }
 
 function sendPrompt(tabId, textId, options = {}) {
-    const openIfClosed = options.openIfClosed !== false;
+    const openIfClosed = options.forceOpen === true || (!options.controllerPreview
+        && options.openIfClosed !== false
+        && !(textNdiControllerActive && !isPrompterWindowOpen()));
     const focusWindow = options.focusWindow !== false;
 
     const data = [];
@@ -2388,6 +2674,9 @@ function sendPrompt(tabId, textId, options = {}) {
     updatePreview();
 
     prompterBoundTabId = tabId;
+    if ((options.controllerPreview || textNdiControllerActive) && !isPrompterWindowOpen()) {
+        initializeControllerTextPreview(tabId, textId);
+    }
     publishTextLineupProjection();
 
     const payload = {

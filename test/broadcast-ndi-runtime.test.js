@@ -157,7 +157,7 @@ test('Text, Image, and Video handlers display string native errors directly', ()
     const handlers = [
         ['public/js/features/prompt-sharing/session.js', /setStatus\(typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the selected outputs/],
         ['public/js/features/image-lyrics/index.js', /ndiStatus\.textContent=typeof error==='string'\?error:error\?\.message\|\|'Could not start the NDI feed\.'/],
-        ['public/js/features/video-lyrics/output.js', /ndiStatus\.textContent = typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the NDI feed\.'/],
+        ['public/js/features/video-lyrics/output.js', /const message = typeof error === 'string' \? error : error\?\.message \|\| 'Could not start the NDI feed\.'[\s\S]*?ndiStatus\.textContent = message/],
     ];
 
     for (const [file, pattern] of handlers) {

@@ -57,7 +57,7 @@
                                         <h3 id="image-lyrics-shortcuts-dialog-title">Image prompter controls</h3>
                                         <button type="button" class="preview-shortcuts-dialog__close" id="image-lyrics-shortcuts-dialog-close" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                                     </header>
-                                    <p class="preview-shortcuts-dialog__lede">These shortcuts control Image Lyrics while its panel is active. Playback and scrolling shortcuts require the image prompter to be open.</p>
+                                    <p class="preview-shortcuts-dialog__lede">These shortcuts control Image Lyrics while its panel is active. Playback and scrolling work while the image prompter or NDI feed is active.</p>
                                     <dl class="preview-shortcuts-dialog__list">
                                         <div><dt>Broadcast</dt><dd><kbd>`</kbd></dd></div>
                                         <div><dt>Play / pause</dt><dd><kbd>Space</kbd></dd></div>
@@ -103,8 +103,7 @@
                                 </section>
                                 <section class="broadcast-output-card broadcast-output-card--ndi" id="image-broadcast-ndi-card" hidden aria-labelledby="image-broadcast-ndi-title">
                                     <div class="broadcast-output-card__heading"><i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i><h4 id="image-broadcast-ndi-title">NDI® feed</h4><label class="broadcast-output-select"><input type="checkbox" id="image-broadcast-select-ndi"><span>Add</span></label></div>
-                                    <p>Send this prompt to vMix or another NDI receiver.</p>
-                                    <p>NDI uses a live prompt window; keep it open while the feed is running.</p>
+                                    <p>Send the current preview to vMix or another NDI receiver. No external display is needed.</p>
                                     <label class="broadcast-source-control">Source name
                                         <input id="image-broadcast-ndi-name" type="text" maxlength="80" value="EC Lyrics - Image" autocomplete="off">
                                     </label>

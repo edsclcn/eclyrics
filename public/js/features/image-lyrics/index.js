@@ -18,12 +18,13 @@ const shareElements={
     ndiCard:$('image-broadcast-ndi-card'),ndiName:$('image-broadcast-ndi-name'),ndiStatus:$('image-broadcast-ndi-status'),ndiRuntimeLink:$('image-broadcast-ndi-runtime')
 };
 const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
+const IMAGE_STAGE_WIDTH=1920, IMAGE_STAGE_HEIGHT=1080, IMAGE_MAX_SPEED=6.5;
 const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpeg','image/png','image/webp']);
 let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true, speed=.5, scrollTop=0;
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
 let imageShareTick=0, imageShareSampledAt=0, imageShareSeekVersion=0;
-let imageNdiActive=false,imageNdiSessionId=null,imageExternalActive=false,imageChooserStateTimer=0;
+let imageNdiActive=false,imageNdiSessionId=null,imageNdiFrameExporter=null,imageNdiFrameReady=false,imageNdiScrollFrame=0,imageNdiScrollAt=null,imageExternalActive=false,imageChooserStateTimer=0;
 const ndiDiagnosticsControls=nativeOutput&&tauriBridge.isWindows?tauriBridge.mountNdiDiagnosticsControls('image',shareElements.ndiCard,()=>({active:imageNdiActive,sessionId:imageNdiSessionId})):null;
 let pendingImageArrow='', pendingImageArrowAt=0;
 function matchImageArrow(code,repeat=false){if(repeat)return false;if(code!=='ArrowLeft'&&code!=='ArrowRight'){pendingImageArrow='';pendingImageArrowAt=0;return false}const now=Date.now(),matched=pendingImageArrow===code&&now-pendingImageArrowAt<=400;pendingImageArrow=matched?'':code;pendingImageArrowAt=matched?0:now;return matched}
@@ -71,19 +72,42 @@ async function startImageNdiOutput(){
     if(imageNdiActive)return;
     if(!nativeOutput||!tauriBridge.isWindows)throw new Error('NDI is available in the Windows app.');
     try{
-        if(!lineup().length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
-        open();
-        await new Promise(resolve=>setTimeout(resolve,180));
-        if(!tauriBridge.isImageOutputOpen())throw new Error('Open the Image prompt before starting an NDI feed.');
+        const items=lineup();
+        if(!items.length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
+        if(!items.some(item=>item.blockIndex===selected)){selected=items[0].blockIndex;scrollTop=0;updatePreview()}
+        if(preview.hidden)throw new Error('Choose an image that can be previewed before starting an NDI feed.');
+        if(!preview.complete)await new Promise((resolve,reject)=>{preview.addEventListener('load',resolve,{once:true});preview.addEventListener('error',()=>reject(new Error('The selected image could not be loaded for NDI.')),{once:true})});
+        else if(typeof preview.decode==='function')await preview.decode();
+        const exporterApi=window.eclyricsNdiFrameExporter;
+        if(!stage||!exporterApi?.create)throw new Error('The Image preview is not ready for NDI.');
         shareElements.ndiStatus.textContent='Starting NDI feed…';
-        const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image');
-        imageNdiActive=true;imageNdiSessionId=output.sessionId;shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error');await tauriBridge.focusControlWindow();updateBroadcastControls();
-    }catch(error){shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error');throw error}
+        const output=await tauriBridge.startNdiOutput('image',shareElements.ndiName?.value.trim()||'EC Lyrics - Image','controller');
+        imageNdiActive=true;imageNdiSessionId=output.sessionId;imageNdiFrameReady=false;
+        if(!tauriBridge.prepareNdiFrameSession?.('image',output.sessionId))throw new Error('The Image NDI frame session could not be prepared.');
+        imageNdiFrameExporter=exporterApi.create({kind:'image',stage,onError:error=>{
+            if(imageNdiSessionId!==output.sessionId)return;
+            const message=error?.message||'EC Lyrics could not render the Image preview for NDI.';
+            void stopImageNdiOutput(message);
+        }});
+        imageNdiFrameExporter.start(async(pixels,dimensions)=>{
+            if(imageNdiSessionId!==output.sessionId)return;
+            const result=await tauriBridge.pushNdiFrame('image',output.sessionId,pixels,dimensions);
+            if(result==='sent'&&!imageNdiFrameReady){imageNdiFrameReady=true;shareElements.ndiStatus.textContent=liveImageNdiStatus(output);shareElements.ndiStatus.classList.remove('is-error')}
+            else if(result!=='sent'&&result!=='droppedBusy')throw new Error('The Image preview frame was not accepted by NDI.');
+        },{fps:30});
+        await tauriBridge.focusControlWindow();updateBroadcastControls();
+        if(!isImagePromptOpen()&&!paused)startImageNdiPreviewScroll();
+    }catch(error){if(imageNdiActive)await stopImageNdiOutput();shareElements.ndiStatus.textContent=typeof error==='string'?error:error?.message||'Could not start the NDI feed.';shareElements.ndiStatus.classList.add('is-error');throw error}
 }
-async function stopImageNdiOutput(){
+async function stopImageNdiOutput(errorMessage=''){
     if(!imageNdiActive)return;
-    await tauriBridge.stopNdiOutput('image');imageNdiActive=false;imageNdiSessionId=null;
-    shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');updateBroadcastControls();
+    const sessionId=imageNdiSessionId,exporter=imageNdiFrameExporter;
+    imageNdiFrameExporter=null;imageNdiFrameReady=false;stopImageNdiPreviewScroll();
+    await exporter?.stopAndWait?.().catch(()=>{});await exporter?.destroy?.();
+    if(sessionId)tauriBridge.releaseNdiFrameBuffer?.('image',sessionId);
+    imageNdiActive=false;imageNdiSessionId=null;
+    await tauriBridge.stopNdiOutput('image');
+    shareElements.ndiStatus.textContent=errorMessage||'NDI feed stopped.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(errorMessage));updateBroadcastControls();
 }
 async function applyImageBroadcastOutputs(){
     if(!shareElements.externalSelected.checked&&!shareElements.ndiSelected.checked&&!shareElements.linkSelected.checked){shareStatus('Choose at least one output.');return}
@@ -100,11 +124,13 @@ async function applyImageBroadcastOutputs(){
     }catch(error){shareStatus(typeof error==='string'?error:error?.message||'Could not start the selected outputs. Try again.',true)}
     finally{shareElements.apply.disabled=false;updateImageShareControls()}
 }
-window.addEventListener('eclyrics-ndi-output-closed',event=>{
+window.addEventListener('eclyrics-ndi-output-closed',async event=>{
     const detail=event.detail;
     if(detail?.kind!=='image'||!imageNdiSessionId||detail.sessionId!==imageNdiSessionId)return;
+    const exporter=imageNdiFrameExporter;imageNdiFrameExporter=null;imageNdiFrameReady=false;stopImageNdiPreviewScroll();
+    await exporter?.stopAndWait?.().catch(()=>{});await exporter?.destroy?.();tauriBridge.releaseNdiFrameBuffer?.('image',detail.sessionId);
     imageNdiActive=false;imageNdiSessionId=null;
-    shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped because the Image prompt closed.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateBroadcastControls();
+    shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateBroadcastControls();
 });
 function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
 function imageShareSnapshot(){
@@ -288,7 +314,7 @@ label.addEventListener('drop',e=>assign(i,e.dataTransfer?.files?.[0]));a.onclick
 function renderBlocks(){blocksEl.replaceChildren();tab().blocks.forEach((b,i)=>blocksEl.append(makeBlock(b,i,tab().blocks.length)));$('image-lyrics-selected-title').textContent=block()?.file?.name||('Block '+(selected+1))}
 function updatePreviewPosition(){if(preview.hidden||!preview.naturalWidth||!stage.clientWidth)return;const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,scrollScale=stage.clientWidth/1920,maxPreviewScroll=Math.max(0,renderedHeight-stage.clientHeight);preview.style.position='absolute';preview.style.left='0';preview.style.top=renderedHeight<=stage.clientHeight?(stage.clientHeight-renderedHeight)/2+'px':-Math.min(maxPreviewScroll,Math.max(0,scrollTop*scrollScale))+'px';preview.style.margin='0';preview.style.transform=''}
 function updatePreview(){const b=block(),sourceUrl=b?.url||'',visible=!!sourceUrl&&preview.dataset.previewFailedUrl!==sourceUrl;preview.hidden=!visible;empty.hidden=visible;if(visible){if(preview.dataset.previewUrl!==sourceUrl){preview.dataset.previewUrl=sourceUrl;preview.dataset.previewFailedUrl='';preview.onload=updatePreviewPosition;preview.onerror=()=>{if(preview.dataset.previewUrl!==sourceUrl||block()?.url!==sourceUrl)return;preview.dataset.previewFailedUrl=sourceUrl;preview.hidden=true;empty.hidden=false;preview.removeAttribute('src');status('Unable to preview this image. Choose another file.',true)};preview.src=sourceUrl}updatePreviewPosition()}else{preview.dataset.previewUrl='';preview.onload=null;preview.onerror=null;if(preview.hasAttribute('src'))preview.removeAttribute('src');preview.style.transform=''}
-const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Choose where to broadcast Image Lyrics':'Add content to the active lineup before broadcasting';const enabled=has&&popup&&!popup.closed;Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
+const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Choose where to broadcast Image Lyrics':'Add content to the active lineup before broadcasting';const enabled=has&&(isImagePromptOpen()||imageNdiActive);Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
 function render(){renderTabs();renderBlocks();updatePreview();queueImageSharePublish()}
 function send(m){if(popup&&!popup.closed){if(nativeOutput)tauriBridge.sendToImageOutput(m);else popup.postMessage(m,location.origin==='null'?'*':location.origin)}}
 function sendInit(){const l=lineup();send({type:prefix+'init',lineup:l,currentIndex:Math.max(0,l.findIndex(x=>x.blockIndex===selected)),speed,paused,scrollTop});queueImageSharePublish()}
@@ -342,7 +368,24 @@ async function loadLineup(file){
         status('That file is not a valid Image Lyrics lineup JSON.',true);
     }
 }
-function control(action,extra={}){send({type:prefix+'control',action,...extra})}
+function maxImageScroll(){return preview.naturalWidth?Math.max(0,preview.naturalHeight*IMAGE_STAGE_WIDTH/preview.naturalWidth-IMAGE_STAGE_HEIGHT):0}
+function stopImageNdiPreviewScroll(){if(imageNdiScrollFrame)cancelAnimationFrame(imageNdiScrollFrame);imageNdiScrollFrame=0;imageNdiScrollAt=null}
+function startImageNdiPreviewScroll(){if(imageNdiScrollFrame||!imageNdiActive||isImagePromptOpen()||paused)return;const tick=timestamp=>{imageNdiScrollFrame=0;if(!imageNdiActive||isImagePromptOpen()||paused){imageNdiScrollAt=null;return}if(imageNdiScrollAt!==null){const elapsed=Math.max(0,Math.min(50,timestamp-imageNdiScrollAt));scrollTop=Math.min(maxImageScroll(),scrollTop+speed*elapsed*0.06);imageShareSampledAt=Date.now();updatePreviewPosition();if(scrollTop>=maxImageScroll()){paused=true;imageShareSeekVersion++;updatePreview();queueImageSharePublish();return}}imageNdiScrollAt=timestamp;imageNdiScrollFrame=requestAnimationFrame(tick)};imageNdiScrollFrame=requestAnimationFrame(tick)}
+function applyControllerImageControl(action,extra={}){
+    const items=lineup(),index=items.findIndex(item=>item.blockIndex===selected);
+    switch(action){
+        case 'playPause':paused=!paused;if(paused)stopImageNdiPreviewScroll();else startImageNdiPreviewScroll();break;
+        case 'pause':paused=true;stopImageNdiPreviewScroll();break;
+        case 'previous':case 'next':case 'select':{const target=action==='previous'?index-1:action==='next'?index+1:Number(extra.index);if(!Number.isInteger(target)||!items[target])return;selected=items[target].blockIndex;scrollTop=0;paused=true;stopImageNdiPreviewScroll();renderBlocks();break}
+        case 'scrollBy':paused=true;stopImageNdiPreviewScroll();scrollTop=Math.max(0,Math.min(maxImageScroll(),scrollTop-(Number(extra.delta)||0)));break;
+        case 'top':paused=true;stopImageNdiPreviewScroll();scrollTop=0;break;
+        case 'speed':speed=Math.max(.1,Math.min(IMAGE_MAX_SPEED,Number(extra.speed)||.5));controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1);break;
+        case 'speedNudge':{const delta=Number(extra.delta)||0;speed=Math.max(.1,Math.min(IMAGE_MAX_SPEED,speed+delta));controls.speed.value=String(speed);$('image-lyrics-speed-value').value=speed.toFixed(1);if(delta>0&&paused){paused=false;startImageNdiPreviewScroll()}else if(speed<=.1&&delta<0){paused=true;stopImageNdiPreviewScroll()}break}
+        default:return;
+    }
+    imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();updatePreview();queueImageSharePublish();
+}
+function control(action,extra={}){const message={type:prefix+'control',action,...extra};send(message);if(imageNdiActive&&!isImagePromptOpen())applyControllerImageControl(action,extra)}
 function open(){if(!lineup().length){status('Add at least one image before broadcasting.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
 exportButton.addEventListener('click',saveLineup);
 importButton.addEventListener('click',()=>importInput.click());
@@ -409,7 +452,7 @@ function handlePrompterMessage(message){
     queueImageSharePublish();
 }
 if(nativeOutput)tauriBridge.onImageOutputMessage(handlePrompterMessage);else window.addEventListener('message',e=>{if(e.source!==popup)return;handlePrompterMessage(e.data)});
-window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
+window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}if(imageNdiActive){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;imageExternalActive=false;updatePreview();if(imageNdiActive&&!paused)startImageNdiPreviewScroll()}},1000);
 document.addEventListener('keydown', (event) => {
     if (!shortcutsDialog.hidden) {
         resetImageArrow();

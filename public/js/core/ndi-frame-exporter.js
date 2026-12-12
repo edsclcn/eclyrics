@@ -17,6 +17,7 @@
     const PROFILE_REPORT_INTERVAL_MS = 5000;
     const kinds = new Set(['text', 'image', 'video']);
     const frameProfiles = new WeakMap();
+    const exporters = new Map();
     let activeExporter = null;
     let uyvyDisabled = false;
 
@@ -242,13 +243,22 @@
 
     function rootFor(kind, stage) {
         if (!(stage instanceof HTMLElement)) throw new Error('The prompt output is not ready for NDI.');
-        if (kind === 'text' && stage.id === 'bgPrompter') return stage;
-        if (kind === 'image' && stage.id === 'image-prompter-stage') return stage;
+        if (kind === 'text' && (stage.id === 'bgPrompter' || stage.id === 'preview-viewfinder-stage')) return stage;
+        if (kind === 'image' && (stage.id === 'image-prompter-stage' || stage.id === 'image-lyrics-preview-stage')) return stage;
         if (kind === 'video') {
             const source = stage.querySelector('.video-stage-canvas');
             if (source) return source;
+            throw new Error('The Video Lyrics preview is not ready for NDI.');
         }
         throw new Error('The prompt output is not ready for NDI.');
+    }
+
+    function textContentFor(source) {
+        return source.querySelector('#prompter-content, #lyrics-preview-viewfinder');
+    }
+
+    function imageContentFor(source) {
+        return source.querySelector('.image-prompter-content img, #image-lyrics-preview-image');
     }
 
     function fixedLogicalSize(clone, kind) {
@@ -288,14 +298,36 @@
 
     async function makeSvg(source, kind, fontDataUrls, assetUrls, textLayer, profile) {
         let startedAt = profile ? monotonicNow() : null;
-        const clone = source.cloneNode(textLayer?.type !== 'background');
+        const isTextPreviewStage = kind === 'text' && source.id === 'preview-viewfinder-stage';
+        const clone = source.cloneNode(textLayer?.type !== 'background' || isTextPreviewStage);
         if (profile) profile.domCloneMs = (profile.domCloneMs ?? 0) + monotonicNow() - startedAt;
         const assets = { fontFamilies: new Set(), backgroundImages: [], videoFontFamily: '' };
         startedAt = profile ? monotonicNow() : null;
         inlineComputedStyles(source, clone, assets);
         if (profile) profile.computedStyleMs = (profile.computedStyleMs ?? 0) + monotonicNow() - startedAt;
-        if (textLayer?.type === 'lyrics') {
-            assets.backgroundImages = assets.backgroundImages.filter(({ element }) => element !== clone);
+        if (textLayer?.type === 'lyrics') assets.backgroundImages = assets.backgroundImages.filter(({ element }) => clone.contains(element));
+        if (isTextPreviewStage) {
+            const pan = clone.querySelector('#preview-viewfinder-pan');
+            if (pan) pan.style.transform = 'none';
+            for (const selector of ['.preview-viewfinder-stage-bg', '.preview-viewfinder-clip']) {
+                const layer = clone.querySelector(selector);
+                if (layer) {
+                    layer.style.width = 'auto';
+                    layer.style.height = 'auto';
+                    layer.style.inset = '0';
+                }
+            }
+            if (textLayer?.type === 'background') {
+                clone.querySelector('.preview-viewfinder-clip')?.remove();
+                clone.querySelector('#preview-scroll-progress')?.remove();
+                clone.querySelector('#lyrics-sync-reading-marker')?.remove();
+            } else if (textLayer?.type === 'lyrics') {
+                clone.querySelector('.preview-viewfinder-stage-bg')?.remove();
+                clone.querySelector('#preview-scroll-progress')?.remove();
+                clone.querySelector('#lyrics-sync-reading-marker')?.remove();
+                const clip = clone.querySelector('.preview-viewfinder-clip');
+                if (clip) clip.style.overflow = 'visible';
+            }
         }
         startedAt = profile ? monotonicNow() : null;
         await inlineBackgroundImages(assets.backgroundImages, assetUrls);
@@ -305,11 +337,18 @@
         const fontRules = await fontFaceRules(assets.fontFamilies, assetUrls);
         if (profile) profile.assetInlineMs = (profile.assetInlineMs ?? 0) + monotonicNow() - startedAt;
         fixedLogicalSize(clone, kind);
+        if (isTextPreviewStage) {
+            clone.style.border = '0';
+            clone.style.borderRadius = '0';
+            clone.style.boxShadow = 'none';
+            clone.style.padding = '0';
+        }
         if (kind === 'video') clone.querySelectorAll('video').forEach(video => video.remove());
         if (textLayer?.type === 'lyrics') {
             clone.style.background = 'transparent';
             clone.style.overflow = 'visible';
-            const lyricsStyle = clone.querySelector('#prompter-content').style;
+            const lyricsStyle = textContentFor(clone)?.style;
+            if (!lyricsStyle) throw new Error('The Text prompt content is not ready for NDI.');
             // Computed styles include both physical and logical positioning.
             lyricsStyle.top = lyricsStyle.insetBlockStart = `${TEXT_CACHE_PADDING}px`;
         }
@@ -428,7 +467,7 @@
     }
 
     function drawImagePrompt(context, stage) {
-        const image = stage.querySelector('.image-prompter-content img');
+        const image = imageContentFor(stage);
         if (!image) return false;
 
         if (!image.complete || !image.naturalWidth || !image.naturalHeight) return true;
@@ -706,7 +745,7 @@
                 profile.counters.attemptedFrames++;
             }
             if (document.fonts?.ready) await document.fonts.ready;
-            const promptImage = kind === 'image' ? source.querySelector('.image-prompter-content img') : null;
+            const promptImage = kind === 'image' ? imageContentFor(source) : null;
             const layers = active && kind === 'text' ? await renderTextLayers(frameProfile, profileThisFrame) : null;
             const textTop = layers ? readTextTop(textContent) : null;
             let svgImage = null;
@@ -783,7 +822,7 @@
                 const isSecurityError = error?.name === 'SecurityError';
                 throw new Error(isSecurityError
                     ? kind === 'video'
-                        ? 'NDI cannot read this video frame because the video source blocks canvas access. Enable CORS for the video source, then reopen the prompt.'
+                        ? 'NDI cannot read this video frame because the video source blocks canvas access. Enable CORS for the video source, then restart the NDI feed.'
                         : 'NDI cannot read this prompt because an image or background blocks canvas access.'
                     : uyvyPacker
                         ? error?.message || 'EC Lyrics could not pack the rendered NDI frame.'
@@ -879,9 +918,13 @@
 
         function observePromptChanges() {
             mutationObserver?.disconnect();
+            const mutationTarget = kind === 'text' && source.id === 'preview-viewfinder-stage'
+                ? textContentFor(source)
+                : source;
+            if (!mutationTarget) throw new Error('The Text preview content is not ready for NDI.');
             mutationObserver = new MutationObserver((records = []) => {
                 if (kind === 'text') {
-                    const content = source.querySelector('#prompter-content');
+                    const content = textContentFor(source);
                     const style = content ? textLayoutStyle(content) : '';
                     const scrollOnly = content && content === textContent && style === textStyle && records.length
                         && records.every(record => record.type === 'attributes'
@@ -897,7 +940,7 @@
                 followVideoFrames();
                 followAnimationFrames();
             });
-            mutationObserver.observe(source, {
+            mutationObserver.observe(mutationTarget, {
                 attributes: true,
                 childList: true,
                 characterData: true,
@@ -1037,7 +1080,8 @@
                 videoOverlay = null;
                 textLayers = null;
                 uyvyPacker?.destroy();
-                if (activeExporter === exporter) activeExporter = null;
+                if (exporters.get(kind) === exporter) exporters.delete(kind);
+                if (activeExporter === exporter) activeExporter = [...exporters.values()].at(-1) || null;
             }
         }
 
@@ -1139,7 +1183,7 @@
                 active = true;
                 lastFrameAt = -Infinity;
                 if (kind === 'text') {
-                    textContent = source.querySelector('#prompter-content');
+                    textContent = textContentFor(source);
                     textStyle = textContent ? textLayoutStyle(textContent) : '';
                 }
                 observePromptChanges();
@@ -1147,12 +1191,24 @@
                 followVideoFrames();
                 followAnimationFrames();
             },
+            refresh() {
+                if (!active || destroyed) return false;
+                requestPromptFrame();
+                return true;
+            },
             stop,
             stopAndWait: stop,
             destroy,
             get active() { return active; },
         };
+        exporters.set(kind, exporter);
         activeExporter = exporter;
+        return exporter;
+    }
+
+    function getExporter(kind, sessionId) {
+        const exporter = kinds.has(kind) ? exporters.get(kind) : activeExporter;
+        if (!exporter || (sessionId && exporter.getDiagnostics().sessionId !== sessionId)) return null;
         return exporter;
     }
 
@@ -1160,13 +1216,34 @@
         create,
         width: WIDTH,
         height: HEIGHT,
-        takeFrameProfile(pixels) { return activeExporter?.takeFrameProfile(pixels) || null; },
-        recordBridgeResult(frameProfile, duration, result, transport) {
-            activeExporter?.recordBridgeResult(frameProfile, duration, result, transport);
+        takeFrameProfile(kindOrPixels, sessionId, maybePixels) {
+            const usesKind = kinds.has(kindOrPixels);
+            const exporter = usesKind ? getExporter(kindOrPixels, sessionId) : activeExporter;
+            return exporter?.takeFrameProfile(usesKind ? maybePixels : kindOrPixels) || null;
         },
-        getDiagnostics() { return activeExporter?.getDiagnostics() || null; },
-        setSession(value) { activeExporter?.setSession(value); },
-        setProfiling(enabled, value) { return activeExporter?.setProfiling(enabled, value) || false; },
-        isProfilingEnabled() { return Boolean(activeExporter?.getDiagnostics()?.profileActive); },
+        refresh(kind) {
+            if (kinds.has(kind)) return getExporter(kind)?.refresh() || false;
+            let refreshed = false;
+            for (const exporter of exporters.values()) refreshed = exporter.refresh() || refreshed;
+            return refreshed;
+        },
+        recordBridgeResult(kindOrProfile, sessionId, profileOrDuration, durationOrResult, resultOrTransport, maybeTransport) {
+            const usesKind = kinds.has(kindOrProfile);
+            const exporter = usesKind ? getExporter(kindOrProfile, sessionId) : activeExporter;
+            if (!exporter) return;
+            if (usesKind) exporter.recordBridgeResult(profileOrDuration, durationOrResult, resultOrTransport, maybeTransport);
+            else exporter.recordBridgeResult(kindOrProfile, sessionId, profileOrDuration, durationOrResult);
+        },
+        getDiagnostics(kind, sessionId) { return getExporter(kind, sessionId)?.getDiagnostics() || null; },
+        setSession(kindOrValue, maybeValue) {
+            const usesKind = kinds.has(kindOrValue);
+            getExporter(usesKind ? kindOrValue : undefined)?.setSession(usesKind ? maybeValue : kindOrValue);
+        },
+        setProfiling(kindOrEnabled, enabledOrValue, maybeValue) {
+            const usesKind = kinds.has(kindOrEnabled);
+            const exporter = getExporter(usesKind ? kindOrEnabled : undefined, usesKind ? maybeValue : enabledOrValue);
+            return exporter?.setProfiling(usesKind ? enabledOrValue : kindOrEnabled, usesKind ? maybeValue : enabledOrValue) || false;
+        },
+        isProfilingEnabled(kind, sessionId) { return Boolean(getExporter(kind, sessionId)?.getDiagnostics()?.profileActive); },
     };
 })();

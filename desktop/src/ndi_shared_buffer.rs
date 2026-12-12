@@ -11,7 +11,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows::core::{Interface, PCWSTR};
 
-use crate::ndi_capture::{OutputKind, FRAME_HEIGHT, FRAME_WIDTH, UYVY_FRAME_BYTE_LEN};
+use crate::ndi_capture::{
+    NdiFrameSource, OutputKind, FRAME_HEIGHT, FRAME_WIDTH, UYVY_FRAME_BYTE_LEN,
+};
 
 const SLOT_COUNT: usize = 1;
 const WEBVIEW_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -21,6 +23,7 @@ pub(crate) struct SharedFrameBuffer {
     pointer: usize,
     byte_len: usize,
     kind: OutputKind,
+    frame_source: NdiFrameSource,
     session_id: String,
     read_lock: Mutex<()>,
     window: WebviewWindow<Wry>,
@@ -36,12 +39,13 @@ impl SharedFrameBuffer {
     pub(crate) fn create(
         window: &WebviewWindow<Wry>,
         kind: OutputKind,
+        frame_source: NdiFrameSource,
         session_id: &str,
     ) -> Result<Self, String> {
-        let expected_label = kind.window_label();
+        let expected_label = frame_source.window_label(kind);
         if window.label() != expected_label {
             return Err(
-                "The NDI shared buffer was requested by the wrong prompt window.".to_owned(),
+                "The NDI shared buffer was requested by the wrong render window.".to_owned(),
             );
         }
 
@@ -92,6 +96,10 @@ impl SharedFrameBuffer {
                     let metadata = serde_json::json!({
                         "type": "eclyrics-ndi-frame-buffer",
                         "kind": kind.as_str(),
+                        "frameSource": match frame_source {
+                            NdiFrameSource::Controller => "controller",
+                            NdiFrameSource::Prompt => "prompt",
+                        },
                         "sessionId": session_id,
                         "width": FRAME_WIDTH,
                         "height": FRAME_HEIGHT,
@@ -117,6 +125,7 @@ impl SharedFrameBuffer {
                         pointer: pointer as usize,
                         byte_len,
                         kind,
+                        frame_source,
                         session_id,
                         read_lock: Mutex::new(()),
                         window: owner_window,
@@ -134,10 +143,14 @@ impl SharedFrameBuffer {
     pub(crate) fn copy_frame(
         &self,
         expected_kind: OutputKind,
+        expected_frame_source: NdiFrameSource,
         expected_session_id: &str,
         slot: usize,
     ) -> Result<Vec<u8>, String> {
-        if self.kind != expected_kind || self.session_id != expected_session_id {
+        if self.kind != expected_kind
+            || self.frame_source != expected_frame_source
+            || self.session_id != expected_session_id
+        {
             return Err("This NDI shared buffer belongs to a different output session.".to_owned());
         }
         if slot >= SLOT_COUNT {
@@ -163,6 +176,10 @@ impl SharedFrameBuffer {
 
     pub(crate) fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    pub(crate) fn frame_source(&self) -> NdiFrameSource {
+        self.frame_source
     }
 }
 

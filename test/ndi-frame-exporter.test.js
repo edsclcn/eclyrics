@@ -68,11 +68,25 @@ class FakeElement {
     }
 
     matches(selector) {
-        if (selector === '*') return true;
-        if (selector.startsWith('#')) return this.id === selector.slice(1);
-        const [tagName, className] = selector.split('.');
-        return (!tagName || this.tagName.toLowerCase() === tagName.toLowerCase())
-            && (!className || this.className.split(/\s+/).includes(className));
+        const matchesSimple = (value, element = this) => {
+            if (value === '*') return true;
+            if (value.startsWith('#')) return element.id === value.slice(1);
+            const [tagName, className] = value.split('.');
+            return (!tagName || element.tagName.toLowerCase() === tagName.toLowerCase())
+                && (!className || element.className.split(/\s+/).includes(className));
+        };
+        const matchesSelector = value => {
+            const parts = value.trim().split(/\s+/);
+            if (!matchesSimple(parts.at(-1))) return false;
+            let ancestor = this.parentNode;
+            for (let index = parts.length - 2; index >= 0; index--) {
+                while (ancestor && !matchesSimple(parts[index], ancestor)) ancestor = ancestor.parentNode;
+                if (!ancestor) return false;
+                ancestor = ancestor.parentNode;
+            }
+            return true;
+        };
+        return selector.split(',').some(matchesSelector);
     }
 
     querySelector(selector) {
@@ -535,6 +549,46 @@ test('NDI profiling attaches bounded stage timings and increasing sequence numbe
     }
     assert.equal(h.api.takeFrameProfile(firstPixels), null, 'a frame profile is consumed once');
     await exporter.destroy();
+});
+
+test('simultaneous Text and Video exporters keep frame diagnostics isolated by kind and session', async () => {
+    const h = makeHarness({ kind: 'text' });
+    h.stage.id = 'preview-viewfinder-stage';
+    const textContent = new FakeHTMLElement('div', { id: 'lyrics-preview-viewfinder' });
+    textContent.textContent = 'Text cue';
+    h.stage.append(textContent);
+
+    const videoStage = new FakeHTMLElement('main', { id: 'video-prompter-stage' });
+    videoStage.append(h.stageCanvas);
+    const text = h.api.create({ kind: 'text', stage: h.stage });
+    const video = h.api.create({ kind: 'video', stage: videoStage });
+    text.setSession('text-session');
+    video.setSession('video-session');
+    text.start(() => 'sent');
+    video.start(() => 'sent');
+    assert.equal(await h.api.setProfiling('text', true, 'text-session'), true);
+    assert.equal(await h.api.setProfiling('video', true, 'video-session'), true);
+
+    const textPixels = await text.renderOnce();
+    const videoPixels = await video.renderOnce();
+    const textProfile = h.api.takeFrameProfile('text', 'text-session', textPixels);
+    const videoProfile = h.api.takeFrameProfile('video', 'video-session', videoPixels);
+    h.api.recordBridgeResult('text', 'text-session', textProfile, 2, 'sent', 'shared');
+    h.api.recordBridgeResult('video', 'video-session', videoProfile, 5, 'sent', 'raw');
+
+    const textDiagnostics = h.api.getDiagnostics('text', 'text-session');
+    const videoDiagnostics = h.api.getDiagnostics('video', 'video-session');
+    assert.equal(textProfile.sessionId, 'text-session');
+    assert.equal(videoProfile.sessionId, 'video-session');
+    assert.equal(textDiagnostics.kind, 'text');
+    assert.equal(textDiagnostics.sharedTransportSuccesses, 1);
+    assert.equal(textDiagnostics.rawTransportSuccesses, 0);
+    assert.equal(videoDiagnostics.kind, 'video');
+    assert.equal(videoDiagnostics.sharedTransportSuccesses, 0);
+    assert.equal(videoDiagnostics.rawTransportSuccesses, 1);
+
+    await text.destroy();
+    await video.destroy();
 });
 
 test('NDI diagnostics distinguish shared, raw, and raw-fallback frame deliveries', async () => {

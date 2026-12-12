@@ -548,6 +548,7 @@ test('internal Text send keeps the paired Video output synchronized when Sync is
             publishTextLineupProjection() { projectionCalls.push('published'); },
             isPrompterWindowOpen: () => Boolean(popup && !popup.closed),
             prompterPopupWindow: null,
+            textNdiControllerActive: false,
         };
         vm.runInNewContext(source, context);
         return { calls, context, popup: () => popup, statuses, syncFeedback, projectionCalls };
@@ -573,4 +574,45 @@ test('internal Text send keeps the paired Video output synchronized when Sync is
     assert.equal(blocked.syncFeedback.textContent, 'Sync is on. Allow pop-ups to open the video prompter.');
     assert.equal(blocked.syncFeedback.hidden, false, 'the blocked Video popup uses the visible Sync feedback element');
     assert.deepEqual(blocked.statuses.map(status => status.textContent), ['', ''], 'popup feedback does not replace normal status text');
+});
+
+test('Text NDI resumes controller preview scrolling after an optional prompt window closes', () => {
+    const editor = read('public/js/features/editor/index.js');
+    let intervalCallback = null;
+    const animationFrames = [];
+    const window = {
+        setInterval(callback) { intervalCallback = callback; this.intervalCallback = callback; return 17; },
+        clearInterval() {},
+    };
+    const source = `
+        let textNdiControllerActive = true;
+        let controllerPreviewResumeTimer = 0;
+        let controllerPreviewScrollFrame = 0;
+        let controllerPreviewScrollAt = null;
+        let externalPromptOpen = true;
+        const lastPrompterSync = { playing: true, top: 0, speed: 1 };
+        function isPrompterWindowOpen() { return externalPromptOpen; }
+        function updateControllerPreviewState() {}
+        function clampControllerPreviewTop(value) { return value; }
+        function requestAnimationFrame(callback) { animationFrames.push(callback); return animationFrames.length; }
+        function cancelAnimationFrame() {}
+        ${extractFunction(editor, 'startControllerPreviewScroll')}
+        ${extractFunction(editor, 'watchControllerPreviewPromptClose')}
+        globalThis.testState = {
+            open: value => { externalPromptOpen = value; },
+            watch: watchControllerPreviewPromptClose,
+            get timer() { return window.intervalCallback; },
+            get frames() { return animationFrames; },
+        };
+    `;
+    const context = { window, animationFrames };
+    vm.runInNewContext(source, context);
+
+    context.testState.watch();
+    context.testState.timer();
+    assert.equal(context.testState.frames.length, 0, 'the optional prompt is still open, so controller scrolling stays paused');
+
+    context.testState.open(false);
+    context.testState.timer();
+    assert.equal(context.testState.frames.length, 1, 'closing the optional prompt schedules the controller preview animation loop');
 });

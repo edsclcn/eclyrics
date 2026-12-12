@@ -275,14 +275,18 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   Text playback controls publish as soon as the controller reports them.
   A large image, video, or font transfer can delay updates on the same link.
 - **NDI feed** targets 30 fps at 1920×1080 from the selected Text, Image, or
-  Video output. On Windows, it uses UYVY 4:2:2 when WebGL2 initializes: each
+  Video output. It renders from the controller's current preview in the main
+  WebView, so an External display prompt does not need to be opened. External
+  display can be added while NDI is running. Text and Video NDI feeds remain
+  independent, so synchronized Text+Video can send both previews separately.
+  On Windows, it uses UYVY 4:2:2 when WebGL2 initializes: each
   packed frame is 4,147,200 bytes, half the 8,294,400-byte RGBA frame. If
   WebGL2 cannot initialize, that feed uses RGBA. The exporter can render during
   a send and keeps only the newest frame waiting to go out. The Windows sender
-  uses the NDI SDK’s asynchronous send when available. Keep the selected prompt
-  open while broadcasting. On Windows WebView2, NDI uses one shared UYVY frame
-  slot when supported: the prompt copies a frame into shared memory and sends
-  only metadata through Tauri, then Rust copies it into native-owned memory.
+  uses the NDI SDK’s asynchronous send when available. On Windows WebView2,
+  NDI uses one shared UYVY frame slot when supported: the controller preview
+  copies a frame into shared memory and sends only metadata through Tauri, then
+  Rust copies it into native-owned memory.
   Raw-frame Tauri transfer remains the fallback. This removes the large pixel
   payload from the supported path, but has no measured speed or latency result
   yet. Receiver cadence and resource use still need Windows testing.
@@ -306,15 +310,16 @@ feed rather than switching formats mid-session. A fresh feed started in the
 same prompt document then uses RGBA.
 
 For the shared-memory path, the controller creates one 4,147,200-byte WebView2
-buffer per feed and sends it to the prompt WebView. The prompt writes the UYVY
-frame into that slot and invokes `ndi_push_shared_frame` with its session and
-frame metadata. The native command validates the sender, session, dimensions,
-format, and slot, then copies the bytes into native-owned storage before the
-next write. The existing exporter allows only one bridge callback in flight and
-keeps the newest pending rendered frame. If WebView2 setup or a shared transfer
-fails, the bridge falls back to `ndi_push_frame`, which sends raw frame bytes.
-There is still a JavaScript-to-shared-buffer copy and a native copy; this is not
-a zero-copy path.
+buffer per feed and exposes it to the main controller WebView. The controller
+preview writes the UYVY frame into that slot and invokes
+`ndi_push_shared_frame` with its session and frame metadata. The native command
+validates the sender, session, dimensions, format, and slot, then copies the
+bytes into native-owned storage before the next write. The existing exporter
+allows only one bridge callback in flight and keeps the newest pending rendered
+frame. If WebView2 setup or a shared transfer fails, the bridge falls back to
+`ndi_push_frame`, which sends raw frame bytes. There is still a
+JavaScript-to-shared-buffer copy and a native copy; this is not a zero-copy
+path.
 
 Image Lyrics draws the uploaded image directly into the frame at its displayed
 position and scroll offset. The exporter paces frames at up to 30 fps, and the
@@ -351,7 +356,9 @@ latency.
 The controls exist only in the Windows Tauri controller while an NDI feed is
 active. Browser users do not get NDI controls or diagnostics. The exporter is
 idle unless a Tauri NDI session starts it; browser Broadcast links and browser
-lyrics caching keep their existing behavior.
+lyrics caching keep their existing behavior. Controller-owned NDI diagnostics
+are routed by output kind and session, so simultaneous Text and Video feeds
+keep separate performance reports.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
 current macOS app cannot start an NDI feed. The Windows CI builds bundle the
@@ -402,10 +409,11 @@ When using Local Desktop Capture, turn off **Show Cursor** in the vMix input.
 vMix 27 added cursor control for WindowsGraphicsCapture
 ([release notes](https://blog.vmix.com/vmix-27-is-here/)); use vMix 27 or later.
 
-This capture-software guidance applies to External display capture. It does
-not confirm that the NDI frame output matches the on-screen prompt or continues
-to update while its window is covered. Test those behaviors with the Windows
-app and vMix.
+This capture-software guidance applies to External display capture. NDI reads
+the controller preview rather than capturing an External display window, but
+this does not confirm visual parity or continued output while the controller
+window is covered or minimized. Test those behaviors with the Windows app and
+vMix.
 
 ### Built-in video backgrounds and package size
 
@@ -451,17 +459,17 @@ video bytes at the same URL.
 
 ## Validation status
 
-On branch `codex/ndi-shared-buffer`, focused bridge tests passed (15/15) and
-exporter tests passed (27/27), including transport counters and latest-frame
-coalescing. Changed JavaScript syntax checks and `git diff --check` passed via
-the bundled Node runner. Local host and Windows-target Cargo checks could not
-complete because the machine ran out of disk space. Windows review build and
-installer packaging passed in [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
-for commit `2e1687792037722a2e663d8f38b3f27717040725`; its
-`ec-lyrics-windows-review-33` artifact expires December 26, 2026. No fresh
-Windows/vMix performance report exists. The shared-buffer change is not verified
-for receiver cadence, visual parity, covered-window repaint, NDI discovery, CPU
-use, or memory use.
+On branch `codex/ndi-shared-buffer`, JavaScript syntax checks passed for 81
+files, the focused NDI tests passed (75/75), the full Node suite passed
+(335/335), `rustfmt --edition 2021 --check` passed for the changed Rust files,
+and `git diff --check` passed. These checks cover controller-owned sessions,
+semantic Text cue updates into Video sync, resuming Text NDI after an optional
+prompt closes, and per-kind performance data for simultaneous feeds. The
+Windows review build at [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
+was for an earlier commit and predates controller-preview NDI; its artifact is
+not suitable for testing this change. No fresh Windows/vMix performance report
+exists. Receiver cadence, visual parity, discovery, CPU use, and memory use are
+still unverified for the controller-preview path.
 
 The exporter tests use a fake WebGL2 context to check the packing path and frame
 metadata. They do not prove actual GPU output, driver behavior, or smoother
@@ -474,14 +482,17 @@ before testing the new transport. The browser links still need a Brave
 two-device check against the configured Worker before they are considered
 manually verified for this branch.
 
-Before calling NDI ready, test the Windows 10/11 app, ideally on a machine
-without NDI Runtime or NDI Tools installed. Open Text, Image, and Video prompts,
-start a feed for each, and confirm all three named sources appear and update in
-vMix. Compare each source with its on-screen prompt, including text/image
-scrolling and video cues, while the prompt is covered. Capture and save a
-performance report for each mode, then record receiver cadence and CPU/memory
-use. NDI output and smoothness remain unverified until these Windows checks
-pass.
+Before calling NDI ready, test a new Windows 10/11 review build, ideally on a
+machine without NDI Runtime or NDI Tools installed. In the controller's
+Broadcast dialog, start Text, Image, and Video NDI feeds with External display
+unchecked; confirm all three named sources appear and update in vMix. Test
+synchronized Text+Video with both feeds active and confirm Video follows the
+current Text cue. While a feed remains active, add External display and confirm
+it reflects the same current prompt state. Compare the NDI source with the
+controller preview and optional external output, including text/image scrolling
+and video motion. Capture a performance report for each mode, then record
+receiver cadence and CPU/memory use. Discovery, output smoothness, and visual
+parity remain unverified until these Windows checks pass.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS

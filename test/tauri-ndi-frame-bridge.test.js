@@ -27,7 +27,7 @@ function createEventBus() {
 }
 
 function loadBridge(label, {
-    eventBus = createEventBus(), exporter = null, invokeResults = {}, invokeErrors = {},
+    eventBus = createEventBus(), exporter = null, invokeResults = {}, invokeErrors = {}, invokeHandler = null,
 } = {}) {
     const invocations = [];
     const windowListeners = new Map();
@@ -45,6 +45,7 @@ function loadBridge(label, {
             invoke(...args) {
                 invocations.push(args);
                 if (Object.hasOwn(invokeErrors, args[0])) return Promise.reject(invokeErrors[args[0]]);
+                if (invokeHandler) return Promise.resolve(invokeHandler(...args));
                 return Promise.resolve(Object.hasOwn(invokeResults, args[0]) ? invokeResults[args[0]] : 'sent');
             },
         },
@@ -120,7 +121,7 @@ function loadBrowserBridge() {
 }
 
 test('NDI frame bridge sends raw bytes with metadata headers', async () => {
-    const { bridge, invocations } = loadBridge('text-prompter');
+    const { bridge, invocations } = loadBridge('video-prompter');
     const backing = new Uint8Array(24);
     const pixels = new Uint8Array(backing.buffer, 4, 16);
 
@@ -136,6 +137,7 @@ test('NDI frame bridge sends raw bytes with metadata headers', async () => {
     assert.deepEqual(JSON.parse(JSON.stringify(invocations[0][2])), {
         headers: {
             'x-eclyrics-ndi-kind': 'video',
+            'x-eclyrics-ndi-frame-source': 'prompt',
             'x-eclyrics-ndi-session': 'session-42',
             'x-eclyrics-ndi-width': '1920',
             'x-eclyrics-ndi-height': '1080',
@@ -177,6 +179,7 @@ test('Windows NDI bridge writes UYVY into one shared slot and releases it at sto
     bridge.prepareNdiFrameSession(sessionId);
     const sharedBuffer = emitSharedBuffer({
         type: 'eclyrics-ndi-frame-buffer', kind: 'text', sessionId,
+        frameSource: 'prompt',
         width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 1,
     });
     const pixels = new Uint8Array(byteLength);
@@ -188,7 +191,7 @@ test('Windows NDI bridge writes UYVY into one shared slot and releases it at sto
     assert.equal(invocations.length, 1, 'the large raw-frame invocation is avoided');
     assert.equal(invocations[0][0], 'ndi_push_shared_frame');
     assert.deepEqual(JSON.parse(JSON.stringify(invocations[0][1])), {
-        kind: 'text', sessionId, sequence: null, slot: 0, width: 1920, height: 1080, format: 'uyvy',
+        kind: 'text', sessionId, frameSource: 'prompt', sequence: null, slot: 0, width: 1920, height: 1080, format: 'uyvy',
     });
     const sharedBytes = new Uint8Array(sharedBuffer);
     assert.equal(sharedBytes[0], 0x31);
@@ -205,6 +208,7 @@ test('invalid WebView2 buffer metadata is released and falls back to raw UYVY', 
     bridge.prepareNdiFrameSession(sessionId);
     const invalidBuffer = emitSharedBuffer({
         type: 'eclyrics-ndi-frame-buffer', kind: 'image', sessionId,
+        frameSource: 'prompt',
         width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 2,
     });
     const pixels = new Uint8Array(byteLength);
@@ -227,6 +231,7 @@ test('failed shared-frame invoke falls back to raw UYVY for that frame', async (
     bridge.prepareNdiFrameSession(sessionId);
     emitSharedBuffer({
         type: 'eclyrics-ndi-frame-buffer', kind: 'video', sessionId,
+        frameSource: 'prompt',
         width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 1,
     });
     const pixels = new Uint8Array(byteLength);
@@ -268,6 +273,127 @@ test('Windows controller treats shared-buffer setup as best-effort before starti
     assert.equal(prompt.invocations.at(-1)[0], 'ndi_push_frame', 'unsupported shared buffers use raw UYVY');
 });
 
+test('controller starts independent NDI-only sessions for Text, Image, and Video without prompt windows', async () => {
+    const eventBus = createEventBus();
+    const sessions = new Map();
+    const controller = loadBridge('main', {
+        eventBus,
+        invokeHandler(command, args) {
+            if (command === 'ndi_start_output') {
+                const session = { sessionId: `${args.kind}-controller-session`, width: 1920, height: 1080 };
+                sessions.set(args.kind, session);
+                return session;
+            }
+            return 'sent';
+        },
+    });
+    const byteLength = 1920 * 1080 * 2;
+    const frames = new Map();
+
+    for (const kind of ['text', 'image', 'video']) {
+        const output = await controller.bridge.startNdiOutput(kind, `EC Lyrics - ${kind}`, 'controller');
+        assert.equal(output.sessionId, `${kind}-controller-session`);
+        assert.equal(controller.bridge.prepareNdiFrameSession(kind, output.sessionId), true);
+        const sharedBuffer = controller.emitSharedBuffer({
+            type: 'eclyrics-ndi-frame-buffer', kind, sessionId: output.sessionId,
+            frameSource: 'controller', width: 1920, height: 1080, format: 'uyvy',
+            slotBytes: byteLength, slotCount: 1,
+        });
+        assert.equal(sharedBuffer.byteLength, byteLength);
+
+        const pixels = new Uint8Array(byteLength);
+        pixels[0] = kind.length;
+        assert.equal(await controller.bridge.pushNdiFrame(kind, output.sessionId, pixels, { format: 'uyvy' }), 'sent');
+        assert.equal(controller.invocations.at(-1)[0], 'ndi_push_shared_frame');
+        assert.equal(controller.invocations.at(-1)[1].kind, kind);
+        assert.equal(controller.invocations.at(-1)[1].frameSource, 'controller');
+        frames.set(kind, pixels);
+    }
+
+    assert.equal(
+        eventBus.emissions.some(({ target }) => target.endsWith('-prompter')),
+        false,
+        'controller-owned NDI does not send start commands to prompt windows',
+    );
+
+    await controller.bridge.stopNdiOutput('text');
+    assert.throws(
+        () => controller.bridge.pushNdiFrame('text', sessions.get('text').sessionId, frames.get('text'), { format: 'uyvy' }),
+        /does not own the selected NDI frame session/i,
+    );
+    for (const kind of ['image', 'video']) {
+        assert.equal(
+            await controller.bridge.pushNdiFrame(kind, sessions.get(kind).sessionId, frames.get(kind), { format: 'uyvy' }),
+            'sent',
+            `${kind} session remains independent when Text stops`,
+        );
+    }
+});
+
+test('controller-owned NDI profiling avoids prompt events and returns the matching kind/session snapshot', async () => {
+    const eventBus = createEventBus();
+    const snapshots = new Map();
+    const profileCalls = [];
+    const nativeOutputs = [];
+    const exporter = {
+        setSession(kind, sessionId) {
+            snapshots.set(`${kind}:${sessionId}`, {
+                kind, sessionId, profileActive: false, profileCompleted: false, renderedFrames: 0,
+            });
+        },
+        getDiagnostics(kind, sessionId) { return snapshots.get(`${kind}:${sessionId}`) || null; },
+        async setProfiling(kind, enabled, sessionId) {
+            const snapshot = snapshots.get(`${kind}:${sessionId}`);
+            if (!snapshot) return false;
+            snapshot.profileActive = enabled;
+            snapshot.profileCompleted = !enabled;
+            snapshot.renderedFrames = kind === 'text' ? 7 : 13;
+            snapshot.metrics = { renderMs: { p95: kind === 'text' ? 3 : 8 } };
+            profileCalls.push({ kind, enabled, sessionId });
+            return true;
+        },
+    };
+    const controller = loadBridge('main', {
+        eventBus,
+        exporter,
+        invokeHandler(command, args) {
+            if (command === 'ndi_start_output') {
+                const output = { kind: args.kind, sessionId: `${args.kind}-profile-session`, acceptedFrames: 0 };
+                nativeOutputs.push(output);
+                return { sessionId: output.sessionId, width: 1920, height: 1080 };
+            }
+            if (command === 'ndi_get_diagnostics') return { outputs: nativeOutputs };
+            return 'sent';
+        },
+    });
+
+    const text = await controller.bridge.startNdiOutput('text', 'EC Lyrics - Text', 'controller');
+    const video = await controller.bridge.startNdiOutput('video', 'EC Lyrics - Video', 'controller');
+    const textStarted = await controller.bridge.startNdiProfiling('text', text.sessionId);
+    const videoStarted = await controller.bridge.startNdiProfiling('video', video.sessionId);
+
+    assert.deepEqual(profileCalls, [
+        { kind: 'text', enabled: true, sessionId: text.sessionId },
+        { kind: 'video', enabled: true, sessionId: video.sessionId },
+    ]);
+    assert.equal(textStarted.kind, 'text');
+    assert.equal(textStarted.sessionId, text.sessionId);
+    assert.equal(videoStarted.kind, 'video');
+    assert.equal(videoStarted.sessionId, video.sessionId);
+    assert.deepEqual(eventBus.emissions, [], 'controller profiling never sends a request to an external prompt window');
+
+    const textReport = await controller.bridge.getNdiDiagnostics('text', text.sessionId);
+    const videoReport = await controller.bridge.getNdiDiagnostics('video', video.sessionId);
+    assert.deepEqual(JSON.parse(JSON.stringify(textReport.native.outputs)), [nativeOutputs[0]]);
+    assert.deepEqual(Object.keys(textReport.frontend), [`text:${text.sessionId}`]);
+    assert.equal(textReport.frontend[`text:${text.sessionId}`].renderedFrames, 7);
+    assert.equal(textReport.frontend[`text:${text.sessionId}`].metrics.renderMs.p95, 3);
+    assert.deepEqual(JSON.parse(JSON.stringify(videoReport.native.outputs)), [nativeOutputs[1]]);
+    assert.deepEqual(Object.keys(videoReport.frontend), [`video:${video.sessionId}`]);
+    assert.equal(videoReport.frontend[`video:${video.sessionId}`].renderedFrames, 13);
+    assert.equal(videoReport.frontend[`video:${video.sessionId}`].metrics.renderMs.p95, 8);
+});
+
 test('NDI profiling off preserves the raw invoke headers and records no bridge sample', async () => {
     let recordedResults = 0;
     let takenProfiles = 0;
@@ -284,6 +410,7 @@ test('NDI profiling off preserves the raw invoke headers and records no bridge s
     assert.equal(recordedResults, 0);
     assert.deepEqual(JSON.parse(JSON.stringify(invocations[0][2].headers)), {
         'x-eclyrics-ndi-kind': 'video',
+        'x-eclyrics-ndi-frame-source': 'prompt',
         'x-eclyrics-ndi-session': 'session-unprofiled',
         'x-eclyrics-ndi-width': '1920',
         'x-eclyrics-ndi-height': '1080',
@@ -297,7 +424,9 @@ test('NDI frame bridge correlates the native call with its frame sequence and re
     const recorded = [];
     const { bridge, invocations } = loadBridge('image-prompter', {
         exporter: {
-            takeFrameProfile(frame) {
+            takeFrameProfile(kind, sessionId, frame) {
+                assert.equal(kind, 'image');
+                assert.equal(sessionId, 'session-73');
                 assert.equal(frame, pixels);
                 return profile;
             },
@@ -311,9 +440,9 @@ test('NDI frame bridge correlates the native call with its frame sequence and re
     assert.equal(result, 'droppedBusy', 'existing native response strings remain unchanged');
     assert.equal(invocations[0][2].headers['x-eclyrics-ndi-sequence'], '73');
     assert.equal(recorded.length, 1);
-    assert.equal(recorded[0][0], profile);
-    assert.ok(recorded[0][1] >= 0, 'invoke round-trip time is measured');
-    assert.equal(recorded[0][2], 'droppedBusy');
+    assert.deepEqual(recorded[0].slice(0, 3), ['image', 'session-73', profile]);
+    assert.ok(recorded[0][3] >= 0, 'invoke round-trip time is measured');
+    assert.equal(recorded[0][4], 'droppedBusy');
 });
 
 test('controller diagnostics combine native timings with prompt-window summaries', async () => {
@@ -379,8 +508,8 @@ test('failed profiling acknowledgement rolls back prompt and native capture for 
         eventBus,
         exporter: {
             getDiagnostics: () => ({ kind: 'text', sessionId }),
-            async setProfiling(enabled, targetSessionId) {
-                exporterCalls.push({ enabled, sessionId: targetSessionId });
+            async setProfiling(kind, enabled, targetSessionId) {
+                exporterCalls.push({ kind, enabled, sessionId: targetSessionId });
                 return !enabled;
             },
         },
@@ -400,8 +529,8 @@ test('failed profiling acknowledgement rolls back prompt and native capture for 
     );
 
     assert.deepEqual(exporterCalls, [
-        { enabled: true, sessionId },
-        { enabled: false, sessionId },
+        { kind: 'text', enabled: true, sessionId },
+        { kind: 'text', enabled: false, sessionId },
     ], 'the prompt receives a best-effort disable for the session whose acknowledgement failed');
     const nativeProfileCalls = controller.invocations.filter(([command]) => command === 'ndi_set_profiling');
     assert.deepEqual(nativeProfileCalls.map(([, args]) => JSON.parse(JSON.stringify(args))), [
@@ -446,7 +575,7 @@ test('NDI frame bridge rejects calls from the control window', () => {
 
     assert.throws(
         () => bridge.pushNdiFrame('text', 'session-42', pixels),
-        /only be sent by a prompt output/i,
+        /does not own the selected NDI frame session/i,
     );
     assert.equal(invocations.length, 0);
 });

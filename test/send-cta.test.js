@@ -124,10 +124,12 @@ test('Image Send CTA remains disabled without images and enabled for a populated
         controls,
         paused: true,
         popup: null,
+        imageNdiActive: false,
         tab: () => ({ blocks }),
         block: () => blocks[0],
         lineup: () => blocks.flatMap((block, index) => block.file ? [{ ...block, blockIndex: index }] : []),
         updatePreviewPosition: () => {},
+        isImagePromptOpen: () => false,
         status: () => {},
     };
     vm.runInNewContext(`${imageSource.slice(start, end)}\nwindow.updatePreview = updatePreview;`, context);

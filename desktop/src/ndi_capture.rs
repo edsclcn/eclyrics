@@ -1,8 +1,8 @@
-//! Native NDI sender fed by rendered EC Lyrics prompt frames.
-//!
-//! Prompt windows send raw RGBA or UYVY pixels over Tauri IPC. No desktop-window
-//! capture API is used, so Windows border and secondary-window capabilities
-//! do not affect NDI output.
+//! Native NDI sender fed by frames rendered from the controller preview or a
+//! prompt output. The main WebView owns controller-preview feeds; prompt
+//! outputs remain supported for the legacy prompt-source path. No desktop-
+//! window capture API is used, so window borders and secondary-window capture
+//! support do not affect NDI frame generation.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -79,6 +79,32 @@ pub(crate) enum OutputKind {
     Text,
     Image,
     Video,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum NdiFrameSource {
+    Controller,
+    Prompt,
+}
+
+impl NdiFrameSource {
+    #[cfg(windows)]
+    pub(crate) fn window_label(self, kind: OutputKind) -> &'static str {
+        match self {
+            Self::Controller => "main",
+            Self::Prompt => kind.window_label(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn from_header(value: &str) -> Result<Self, String> {
+        match value {
+            "controller" => Ok(Self::Controller),
+            "prompt" => Ok(Self::Prompt),
+            _ => Err("The NDI frame source is invalid.".to_owned()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -189,22 +215,33 @@ pub struct NdiManager {
 #[tauri::command]
 pub(crate) fn ndi_start_output(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     manager: State<'_, NdiManager>,
     kind: OutputKind,
     source_name: String,
+    frame_source: Option<NdiFrameSource>,
 ) -> Result<NdiFrameSize, String> {
+    if window.label() != "main" {
+        return Err("Start NDI from the EC Lyrics control window.".to_owned());
+    }
+
     #[cfg(windows)]
     {
         manager
             .windows
             .lock()
             .map_err(|_| "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned())?
-            .start(&app, kind, source_name)
+            .start(
+                &app,
+                kind,
+                source_name,
+                frame_source.unwrap_or(NdiFrameSource::Prompt),
+            )
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (app, manager, kind, source_name);
+        let _ = (app, manager, kind, source_name, frame_source);
         Err("NDI output is currently available on Windows 10/11 only.".to_owned())
     }
 }
@@ -213,10 +250,15 @@ pub(crate) fn ndi_start_output(
 #[tauri::command]
 pub(crate) fn ndi_create_shared_buffer(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     manager: State<'_, NdiManager>,
     kind: OutputKind,
     session_id: String,
 ) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Prepare NDI from the EC Lyrics control window.".to_owned());
+    }
+
     #[cfg(windows)]
     {
         let output = manager
@@ -227,12 +269,20 @@ pub(crate) fn ndi_create_shared_buffer(
         if output.session_id() != session_id {
             return Err("This NDI output has already restarted.".to_owned());
         }
+        let frame_source = output.frame_source();
         drop(output);
 
         let window = app
-            .get_webview_window(kind.window_label())
-            .ok_or_else(|| "Open the prompt before starting its NDI feed.".to_owned())?;
-        let shared_buffer = SharedFrameBuffer::create(&window, kind, &session_id)?;
+            .get_webview_window(frame_source.window_label(kind))
+            .ok_or_else(|| match frame_source {
+                NdiFrameSource::Controller => {
+                    "The EC Lyrics controller window is unavailable.".to_owned()
+                }
+                NdiFrameSource::Prompt => {
+                    "Open the prompt window before starting its NDI feed.".to_owned()
+                }
+            })?;
+        let shared_buffer = SharedFrameBuffer::create(&window, kind, frame_source, &session_id)?;
         manager
             .windows
             .lock()
@@ -242,7 +292,7 @@ pub(crate) fn ndi_create_shared_buffer(
 
     #[cfg(not(windows))]
     {
-        let _ = (app, manager, kind, session_id);
+        let _ = (app, window, manager, kind, session_id);
         Err("NDI shared buffers are available in the Windows app.".to_owned())
     }
 }
@@ -290,16 +340,24 @@ pub(crate) fn ndi_set_profiling(
     }
 }
 
-/// Accept a raw 1920x1080 RGBA or UYVY frame from an EC Lyrics prompt output.
+/// Accept a raw 1920x1080 RGBA or UYVY frame from its authorized EC Lyrics WebView.
 /// Metadata travels in request headers to keep the pixel buffer binary.
 #[tauri::command]
 pub(crate) async fn ndi_push_frame(
+    window: tauri::WebviewWindow,
     request: tauri::ipc::Request<'_>,
     manager: State<'_, NdiManager>,
 ) -> Result<NdiFramePushResult, String> {
     #[cfg(windows)]
     {
         let kind = OutputKind::from_header(request_header(&request, "x-eclyrics-ndi-kind")?)?;
+        let frame_source = request_header_optional(&request, "x-eclyrics-ndi-frame-source")?
+            .map(NdiFrameSource::from_header)
+            .transpose()?
+            .unwrap_or(NdiFrameSource::Prompt);
+        if window.label() != frame_source.window_label(kind) {
+            return Err("NDI frames can only be sent by their selected render window.".to_owned());
+        }
         let session_id = request_header(&request, "x-eclyrics-ndi-session")?.to_owned();
         let sequence = request_header_optional(&request, "x-eclyrics-ndi-sequence")?
             .map(parse_sequence)
@@ -323,6 +381,9 @@ pub(crate) async fn ndi_push_frame(
             })?;
             manager.output(kind)?
         };
+        if output.frame_source() != frame_source {
+            return Err("This NDI session belongs to a different render window.".to_owned());
+        }
         let profile_enabled = output.profiling_enabled();
         let request_received_at = profile_enabled.then(Instant::now);
         let permit = output.try_reserve_frame(&session_id, sequence, profile_enabled)?;
@@ -371,18 +432,19 @@ pub(crate) async fn ndi_push_frame(
 
     #[cfg(not(windows))]
     {
-        let _ = (request, manager);
+        let _ = (window, request, manager);
         Err("NDI output is currently available on Windows 10/11 only.".to_owned())
     }
 }
 
-/// Copy one completed UYVY slot from WebView2 shared memory and send it to NDI.
+/// Copy one completed UYVY slot from the session's WebView2 shared memory.
 #[tauri::command]
 pub(crate) async fn ndi_push_shared_frame(
     window: tauri::WebviewWindow,
     manager: State<'_, NdiManager>,
     kind: OutputKind,
     session_id: String,
+    frame_source: Option<NdiFrameSource>,
     sequence: Option<u64>,
     slot: usize,
     width: u32,
@@ -391,8 +453,9 @@ pub(crate) async fn ndi_push_shared_frame(
 ) -> Result<NdiFramePushResult, String> {
     #[cfg(windows)]
     {
-        if window.label() != kind.window_label() {
-            return Err("NDI frames can only be sent by their matching prompt window.".to_owned());
+        let frame_source = frame_source.unwrap_or(NdiFrameSource::Prompt);
+        if window.label() != frame_source.window_label(kind) {
+            return Err("NDI frames can only be sent by their selected render window.".to_owned());
         }
         let format = NdiPixelFormat::from_header(&format)?;
         if format != NdiPixelFormat::Uyvy {
@@ -406,6 +469,9 @@ pub(crate) async fn ndi_push_shared_frame(
             })?;
             manager.output(kind)?
         };
+        if output.frame_source() != frame_source {
+            return Err("This NDI session belongs to a different render window.".to_owned());
+        }
         let profile_enabled = output.profiling_enabled();
         let request_received_at = profile_enabled.then(Instant::now);
         let permit = output.try_reserve_frame(&session_id, sequence, profile_enabled)?;
@@ -451,7 +517,16 @@ pub(crate) async fn ndi_push_shared_frame(
     #[cfg(not(windows))]
     {
         let _ = (
-            window, manager, kind, session_id, sequence, slot, width, height, format,
+            window,
+            manager,
+            kind,
+            session_id,
+            frame_source,
+            sequence,
+            slot,
+            width,
+            height,
+            format,
         );
         Err("NDI output is currently available on Windows 10/11 only.".to_owned())
     }
@@ -459,10 +534,15 @@ pub(crate) async fn ndi_push_shared_frame(
 
 #[tauri::command]
 pub(crate) fn ndi_stop_output(
+    window: tauri::WebviewWindow,
     manager: State<'_, NdiManager>,
     kind: OutputKind,
     session_id: Option<String>,
 ) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Stop NDI from the EC Lyrics control window.".to_owned());
+    }
+
     #[cfg(windows)]
     {
         manager
@@ -474,7 +554,7 @@ pub(crate) fn ndi_stop_output(
 
     #[cfg(not(windows))]
     {
-        let _ = (manager, kind, session_id);
+        let _ = (window, manager, kind, session_id);
         Ok(())
     }
 }
@@ -559,8 +639,8 @@ mod windows_backend {
     use tauri::{AppHandle, Manager};
 
     use super::{
-        MetricSummary, NdiFrameSize, NdiOutputDiagnostics, NdiPixelFormat, OutputKind,
-        FRAME_HEIGHT, FRAME_WIDTH,
+        MetricSummary, NdiFrameSize, NdiFrameSource, NdiOutputDiagnostics, NdiPixelFormat,
+        OutputKind, FRAME_HEIGHT, FRAME_WIDTH,
     };
 
     const PROFILE_SAMPLE_LIMIT: usize = 900;
@@ -844,6 +924,7 @@ mod windows_backend {
         output: Mutex<ActiveNdiOutput>,
         in_flight: Arc<AtomicBool>,
         kind: OutputKind,
+        frame_source: NdiFrameSource,
         #[cfg(windows)]
         shared_buffer: Mutex<Option<Arc<SharedFrameBuffer>>>,
         profile: Mutex<OutputProfile>,
@@ -851,7 +932,7 @@ mod windows_backend {
     }
 
     impl NdiOutputSession {
-        fn new(kind: OutputKind, output: ActiveNdiOutput) -> Self {
+        fn new(kind: OutputKind, frame_source: NdiFrameSource, output: ActiveNdiOutput) -> Self {
             let session_id = output.session_id.clone();
             Self {
                 session_id,
@@ -859,6 +940,7 @@ mod windows_backend {
                 output: Mutex::new(output),
                 in_flight: Arc::new(AtomicBool::new(false)),
                 kind,
+                frame_source,
                 #[cfg(windows)]
                 shared_buffer: Mutex::new(None),
                 profile: Mutex::new(OutputProfile::default()),
@@ -876,6 +958,7 @@ mod windows_backend {
                 return Err("This NDI output has already restarted.".to_owned());
             }
             if shared_buffer.kind() != self.kind
+                || shared_buffer.frame_source() != self.frame_source
                 || shared_buffer.session_id() != expected_session_id
             {
                 return Err(
@@ -924,7 +1007,7 @@ mod windows_backend {
                 .as_ref()
                 .cloned()
                 .ok_or_else(|| "The NDI shared frame buffer is not ready.".to_owned())?;
-            shared_buffer.copy_frame(self.kind, expected_session_id, slot)
+            shared_buffer.copy_frame(self.kind, self.frame_source, expected_session_id, slot)
         }
 
         #[cfg(windows)]
@@ -943,6 +1026,10 @@ mod windows_backend {
 
         pub(super) fn session_id(&self) -> &str {
             &self.session_id
+        }
+
+        pub(super) fn frame_source(&self) -> NdiFrameSource {
+            self.frame_source
         }
 
         pub(super) fn lock_frame_format(
@@ -1172,6 +1259,7 @@ mod windows_backend {
             app: &AppHandle,
             kind: OutputKind,
             source_name: String,
+            frame_source: NdiFrameSource,
         ) -> Result<NdiFrameSize, String> {
             self.stop(kind, None)?;
             let library = match &self.library {
@@ -1203,6 +1291,7 @@ mod windows_backend {
                 kind,
                 Arc::new(NdiOutputSession::new(
                     kind,
+                    frame_source,
                     ActiveNdiOutput {
                         session_id: session_id.clone(),
                         active: true,
