@@ -274,13 +274,14 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
   Text playback controls publish as soon as the controller reports them.
   A large image, video, or font transfer can delay updates on the same link.
-- **NDI feed** targets 30 fps at 1920×1080 RGBA from the selected Text, Image,
-  or Video output. Each raw frame is 8,294,400 bytes (about 7.9 MiB); at the
-  target cadence, that is about 237 MiB/s before IPC overhead. The exporter can
-  render during a send and keeps only the newest frame waiting to go out. The
-  Windows sender uses the NDI SDK’s asynchronous send when available. Keep the
-  selected prompt open while broadcasting. Receiver cadence, latency, and
-  resource use still need Windows testing.
+- **NDI feed** targets 30 fps at 1920×1080 from the selected Text, Image, or
+  Video output. On Windows, it uses UYVY 4:2:2 when WebGL2 initializes: each
+  packed frame is 4,147,200 bytes, half the 8,294,400-byte RGBA frame. If
+  WebGL2 cannot initialize, that feed uses RGBA. The exporter can render during
+  a send and keeps only the newest frame waiting to go out. The Windows sender
+  uses the NDI SDK’s asynchronous send when available. Keep the selected prompt
+  open while broadcasting. Receiver cadence, latency, and resource use still
+  need Windows testing.
 
 Text and Video render self-contained SVG overlays. The exporter embeds
 same-origin background images and active fonts as data URLs so canvas readback
@@ -289,6 +290,16 @@ the exporter reuses cached background and lyric layers as the position changes.
 Video draws the active video onto the canvas and reuses the decoded lyrics
 overlay until the prompt changes. Built-in video files use the CORS header for
 `/assets/videos/**` in [firebase.json](../firebase.json).
+
+The existing Canvas 2D renderer still composes the full prompt frame. WebGL2
+uploads that canvas to a texture and packs each adjacent pixel pair into UYVY
+bytes in `U Y0 V Y1` order, using limited-range Rec.709 4:2:2 chroma. The native
+NDI frame uses the `UYVY` FourCC and a 3,840-byte line stride. This reduces the
+raw frame payload to half the RGBA size; it does not establish a measured
+frame-rate or latency improvement. If WebGL2 cannot initialize, that feed uses
+RGBA. If packing or readback fails after startup, EC Lyrics stops the current
+feed rather than switching formats mid-session. A fresh feed started in the
+same prompt document then uses RGBA.
 
 Image Lyrics draws the uploaded image directly into the frame at its displayed
 position and scroll offset. The exporter paces frames at up to 30 fps, and the
@@ -305,7 +316,8 @@ choose **Stop capture**. Use **Copy report** to put the JSON on the clipboard or
 or Video feed session; start a new capture after restarting a feed.
 
 The report measures prompt-side work (DOM cloning and styles, asset inlining,
-SVG creation and rasterization, canvas composition and pixel readback), frame
+SVG creation and rasterization, canvas composition and pixel readback), UYVY
+GPU packing (`uyvyPackMs`) and GPU buffer readback (`uyvyReadbackMs`), frame
 pacing and age, cache use, queued/replaced frames, and native busy drops. It
 also includes the Tauri invoke round-trip and native frame-copy, worker-wait,
 NDI SDK submit-call, and service timings. The invoke round-trip measures the
@@ -431,6 +443,10 @@ SDK headers are unavailable. The Windows review workflow did build an unsigned
 installer successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
 but the installer has not been installed or manually tested. No live NDI/vMix
 result is verified.
+
+The exporter tests use a fake WebGL2 context to check the packing path and frame
+metadata. They do not prove actual GPU output, driver behavior, or smoother
+vMix cadence. A live Windows 10/11 test is still required.
 
 Earlier review and v0.1.4 draft installers were built before the direct-frame
 NDI implementation and are stale for this change. The current unsigned review

@@ -367,8 +367,9 @@
         }
     }
 
-    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080 } = {}) {
+    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080, format = 'rgba' } = {}) {
         if (!isTauri || currentWindow.label === 'main') throw new Error('NDI frames can only be sent by a prompt output.');
+        if (format !== 'rgba' && format !== 'uyvy') throw new Error('The NDI frame format is invalid.');
         const exporter = window.eclyricsNdiFrameExporter;
         exporter?.setSession?.(sessionId);
         const frameProfile = exporter?.takeFrameProfile?.(pixels) || null;
@@ -377,7 +378,7 @@
             'x-eclyrics-ndi-session': sessionId,
             'x-eclyrics-ndi-width': String(width),
             'x-eclyrics-ndi-height': String(height),
-            'x-eclyrics-ndi-format': 'rgba',
+            'x-eclyrics-ndi-format': format,
         };
         if (frameProfile) {
             headers['x-eclyrics-ndi-sequence'] = String(frameProfile.sequence);

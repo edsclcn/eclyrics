@@ -126,6 +126,23 @@ test('NDI frame bridge defaults to 1080p when dimensions are omitted', async () 
     assert.equal(invocations[0][2].headers['x-eclyrics-ndi-height'], '1080');
 });
 
+test('NDI frame bridge preserves UYVY raw bytes and sends UYVY format metadata', async () => {
+    const { bridge, invocations } = loadBridge('video-prompter');
+    const pixels = new Uint8Array([0x10, 0x81, 0x82, 0x20]);
+
+    assert.equal(await bridge.pushNdiFrame('video', 'session-uyvy', pixels, { format: 'uyvy' }), 'sent');
+    assert.equal(invocations[0][0], 'ndi_push_frame');
+    assert.equal(invocations[0][1], pixels, 'UYVY is sent as the existing raw IPC body');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-format'], 'uyvy');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-width'], '1920');
+    assert.equal(invocations[0][2].headers['x-eclyrics-ndi-height'], '1080');
+    assert.throws(
+        () => bridge.pushNdiFrame('video', 'session-uyvy', pixels, { format: 'yuv' }),
+        /frame format is invalid/i,
+    );
+    assert.equal(invocations.length, 1, 'unsupported formats do not reach native IPC');
+});
+
 test('NDI profiling off preserves the raw invoke headers and records no bridge sample', async () => {
     let recordedResults = 0;
     let takenProfiles = 0;
