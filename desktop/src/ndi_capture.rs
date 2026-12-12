@@ -99,7 +99,7 @@ impl OutputKind {
     }
 
     #[cfg(windows)]
-    fn window_label(self) -> &'static str {
+    pub(crate) fn window_label(self) -> &'static str {
         match self {
             Self::Text => "text-prompter",
             Self::Image => "image-prompter",
@@ -554,6 +554,7 @@ mod windows_backend {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    use crate::ndi_shared_buffer::SharedFrameBuffer;
     use libloading::Library;
     use tauri::{AppHandle, Manager};
 
