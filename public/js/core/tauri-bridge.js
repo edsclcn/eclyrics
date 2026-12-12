@@ -1,5 +1,9 @@
 /* Minimal bridge for native EC Lyrics output windows. Browser popups stay in their existing paths. */
 (function () {
+    function monotonicNow() {
+        return globalThis.performance?.now?.() ?? Date.now();
+    }
+
     const tauri = window.__TAURI__;
     const isTauri = Boolean(window.__TAURI_INTERNALS__ && tauri?.event && tauri?.webviewWindow);
 
@@ -59,6 +63,9 @@
     let pendingVideoOutputMessage = null;
     const ndiSessions = new Map();
     const readyNdiSessions = new Set();
+    const ndiFrontendDiagnostics = new Map();
+    const ndiProfileAcks = new Map();
+    let ndiProfileRequestId = 0;
     let outputWindow = null;
     let outputWindowAlive = false;
     let outputReady = false;
@@ -218,6 +225,23 @@
         return Promise.resolve(false);
     }
 
+    function ndiSessionKey(kind, sessionId) {
+        return `${kind}:${sessionId}`;
+    }
+
+    function rememberNdiFrontendSnapshot(snapshot) {
+        if (!snapshot?.sessionId || !['text', 'image', 'video'].includes(snapshot.kind)) return;
+        const key = ndiSessionKey(snapshot.kind, snapshot.sessionId);
+        ndiFrontendDiagnostics.delete(key);
+        ndiFrontendDiagnostics.set(key, snapshot);
+        const sameKind = [...ndiFrontendDiagnostics.keys()].filter(entry => entry.startsWith(`${snapshot.kind}:`));
+        while (sameKind.length > 3) ndiFrontendDiagnostics.delete(sameKind.shift());
+    }
+
+    function ndiOutputLabel(kind) {
+        return ({ text: OUTPUT_LABEL, image: IMAGE_OUTPUT_LABEL, video: VIDEO_OUTPUT_LABEL })[kind];
+    }
+
     function waitForNdiOutputMessage(kind, sessionId, expectedType, timeoutMs = 15000) {
         const listeners = commandListeners(kind);
         if (!listeners) throw new Error('The selected prompt output is unavailable.');
@@ -343,16 +367,151 @@
         }
     }
 
-    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080 } = {}) {
+    function pushNdiFrame(kind, sessionId, pixels, { width = 1920, height = 1080, format = 'rgba' } = {}) {
         if (!isTauri || currentWindow.label === 'main') throw new Error('NDI frames can only be sent by a prompt output.');
+        if (format !== 'rgba' && format !== 'uyvy') throw new Error('The NDI frame format is invalid.');
+        const exporter = window.eclyricsNdiFrameExporter;
+        exporter?.setSession?.(sessionId);
+        const frameProfile = exporter?.takeFrameProfile?.(pixels) || null;
+        const headers = {
+            'x-eclyrics-ndi-kind': kind,
+            'x-eclyrics-ndi-session': sessionId,
+            'x-eclyrics-ndi-width': String(width),
+            'x-eclyrics-ndi-height': String(height),
+            'x-eclyrics-ndi-format': format,
+        };
+        if (frameProfile) {
+            headers['x-eclyrics-ndi-sequence'] = String(frameProfile.sequence);
+        }
+        const startedAt = frameProfile ? monotonicNow() : null;
         return tauri.core.invoke('ndi_push_frame', pixels, {
-            headers: {
-                'x-eclyrics-ndi-kind': kind,
-                'x-eclyrics-ndi-session': sessionId,
-                'x-eclyrics-ndi-width': String(width),
-                'x-eclyrics-ndi-height': String(height),
-                'x-eclyrics-ndi-format': 'rgba',
+                headers,
+            }).then(result => {
+            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, result);
+            return result;
+        }, error => {
+            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, 'error');
+            throw error;
+        });
+    }
+
+    function reportNdiDiagnostics(snapshot) {
+        if (!isTauri || currentWindow.label === 'main' || !snapshot || !['text', 'image', 'video'].includes(snapshot.kind)) return;
+        void tauri.event.emitTo('main', 'eclyrics://ndi/frontend-diagnostics', snapshot).catch(() => {});
+    }
+
+    function waitForNdiProfileAck(requestId, timeoutMs = 5000) {
+        let resolvePromise;
+        let timer;
+        const promise = new Promise((resolve, reject) => {
+            resolvePromise = resolve;
+            timer = setTimeout(() => {
+                ndiProfileAcks.delete(requestId);
+                reject(new Error('The prompt window did not respond to the performance capture request.'));
+            }, timeoutMs);
+            ndiProfileAcks.set(requestId, snapshot => {
+                clearTimeout(timer);
+                ndiProfileAcks.delete(requestId);
+                resolve(snapshot);
+            });
+        });
+        return {
+            promise,
+            cancel() {
+                clearTimeout(timer);
+                ndiProfileAcks.delete(requestId);
+                resolvePromise(null);
             },
+        };
+    }
+
+    async function setNdiProfiling(kind, sessionId, enabled) {
+        if (currentWindow.label !== 'main') throw new Error('Manage NDI performance capture from the controller window.');
+        if (!['text', 'image', 'video'].includes(kind) || !sessionId) throw new Error('The NDI feed session is unavailable.');
+        if (!window.navigator.userAgent.match(/windows/i)) throw new Error('NDI performance capture is available in the Windows app.');
+        const session = ndiSessions.get(kind);
+        if (!session || session.sessionId !== sessionId) throw new Error('This NDI feed has stopped. Start it again before capturing performance.');
+        const requestId = String(++ndiProfileRequestId);
+        const ack = waitForNdiProfileAck(requestId);
+        let nativeCaptureChanged = false;
+        try {
+            await tauri.core.invoke('ndi_set_profiling', { kind, sessionId, enabled });
+            nativeCaptureChanged = true;
+            await tauri.event.emitTo(ndiOutputLabel(kind), 'eclyrics://ndi/profile-control', {
+                kind, sessionId, enabled, requestId,
+            });
+            const response = await ack.promise;
+            if (response?.error) throw new Error(response.error);
+            return response?.snapshot || null;
+        } catch (error) {
+            ack.cancel();
+            if (nativeCaptureChanged && enabled) {
+                await Promise.allSettled([
+                    tauri.event.emitTo(ndiOutputLabel(kind), 'eclyrics://ndi/profile-control', {
+                        kind,
+                        sessionId,
+                        enabled: false,
+                        requestId: `${requestId}-rollback`,
+                    }),
+                    tauri.core.invoke('ndi_set_profiling', { kind, sessionId, enabled: false }),
+                ]);
+            }
+            throw error;
+        }
+    }
+
+    async function getNdiDiagnostics(kind, sessionId) {
+        if (!isTauri || currentWindow.label !== 'main') {
+            throw new Error('NDI performance reports are available from the controller window.');
+        }
+        const native = await tauri.core.invoke('ndi_get_diagnostics');
+        const filterSession = Boolean(kind && sessionId);
+        const nativeOutputs = native.outputs.filter(output => !filterSession || output.kind === kind && output.sessionId === sessionId);
+        const frontend = Object.fromEntries([...ndiFrontendDiagnostics]
+            .filter(([key, snapshot]) => !filterSession || key === ndiSessionKey(kind, sessionId) && snapshot.sessionId === sessionId));
+        return {
+            native: { outputs: nativeOutputs },
+            frontend,
+        };
+    }
+
+    if (currentWindow.label === 'main') {
+        void tauri.event.listen('eclyrics://ndi/frontend-diagnostics', (event) => {
+            const snapshot = event.payload;
+            if (snapshot && ['text', 'image', 'video'].includes(snapshot.kind)) {
+                rememberNdiFrontendSnapshot(snapshot);
+            }
+        });
+        void tauri.event.listen('eclyrics://ndi/profile-ack', (event) => {
+            const payload = event.payload;
+            if (!payload?.requestId) return;
+            rememberNdiFrontendSnapshot(payload.snapshot);
+            ndiProfileAcks.get(payload.requestId)?.(payload);
+        });
+    }
+
+    if (isTextOutput || isImageOutput || isVideoOutput) {
+        const kind = isTextOutput ? 'text' : isImageOutput ? 'image' : 'video';
+        void tauri.event.listen('eclyrics://ndi/profile-control', async (event) => {
+            const payload = event.payload;
+            if (payload?.kind !== kind || !payload.sessionId || !payload.requestId) return;
+            const exporter = window.eclyricsNdiFrameExporter;
+            const current = exporter?.getDiagnostics?.();
+            if (!current || current.sessionId !== payload.sessionId) return;
+            try {
+                const accepted = await exporter.setProfiling?.(payload.enabled === true, payload.sessionId);
+                if (!accepted) throw new Error('The NDI feed session has changed.');
+                const snapshot = exporter.getDiagnostics();
+                reportNdiDiagnostics(snapshot);
+                await tauri.event.emitTo('main', 'eclyrics://ndi/profile-ack', {
+                    requestId: payload.requestId, snapshot,
+                });
+            } catch (error) {
+                await tauri.event.emitTo('main', 'eclyrics://ndi/profile-ack', {
+                    requestId: payload.requestId,
+                    error: error?.message || 'Could not update performance capture.',
+                }).catch(() => {});
+            }
         });
     }
 
@@ -421,6 +580,149 @@
             return sendToVideoOutput(message);
         },
     };
+
+    function mountNdiDiagnosticsControls(kind, card, getSessionState) {
+        if (!isTauri || !/windows/i.test(window.navigator.userAgent) || !card || !['text', 'image', 'video'].includes(kind)) return null;
+        const existing = card.querySelector(`[data-ndi-profile-kind="${kind}"]`);
+        if (existing) return existing.eclyricsNdiProfileControls || null;
+        const section = document.createElement('section');
+        section.dataset.ndiProfileKind = kind;
+        section.style.cssText = 'margin-top:12px;padding-top:10px;border-top:1px solid var(--border-color,#333);';
+        const title = document.createElement('p');
+        title.textContent = 'Performance capture';
+        title.style.cssText = 'margin:0 0 8px;font-weight:600;';
+        const description = document.createElement('p');
+        description.textContent = 'Capture a short NDI performance report to help find slow points.';
+        description.style.cssText = 'margin:0 0 8px;font-size:.9em;';
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+        const makeButton = label => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.className = 'btn-toolbar lineup-dialog__action';
+            return button;
+        };
+        const start = makeButton('Start capture');
+        start.classList.add('btn-toolbar-primary');
+        const stop = makeButton('Stop capture');
+        const copy = makeButton('Copy report');
+        const save = makeButton('Save JSON');
+        const status = document.createElement('p');
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        status.style.cssText = 'margin:8px 0 0;font-size:.85em;';
+        actions.append(start, stop, copy, save);
+        section.append(title, description, actions, status);
+        card.append(section);
+
+        let busy = false;
+        let captureActive = false;
+        let reportReady = false;
+        let reportSessionId = null;
+        let cachedReport = null;
+        const currentState = () => {
+            const current = typeof getSessionState === 'function' ? getSessionState() : null;
+            if (current?.sessionId && current.sessionId !== reportSessionId) {
+                reportSessionId = current.sessionId;
+                reportReady = false;
+                captureActive = false;
+                cachedReport = null;
+            }
+            return { active: current?.active === true, sessionId: current?.sessionId || null };
+        };
+        const refresh = () => {
+            const current = currentState();
+            if (!current.active) captureActive = false;
+            start.disabled = busy || !current.active || captureActive;
+            stop.disabled = busy || !captureActive;
+            copy.disabled = busy || !reportReady || !reportSessionId;
+            save.disabled = copy.disabled;
+        };
+        const readReport = async () => {
+            const current = currentState();
+            const sessionId = current.sessionId || reportSessionId;
+            if (!sessionId) throw new Error('Start an NDI feed before creating a report.');
+            cachedReport = await getNdiDiagnostics(kind, sessionId);
+            return cachedReport;
+        };
+        start.addEventListener('click', async () => {
+            const current = currentState();
+            if (!current.active || !current.sessionId) return;
+            busy = true;
+            status.textContent = 'Starting capture…';
+            refresh();
+            try {
+                cachedReport = await setNdiProfiling(kind, current.sessionId, true);
+                reportSessionId = current.sessionId;
+                captureActive = true;
+                reportReady = true;
+                status.textContent = 'Capture is running. Let the prompt run for a few seconds, then stop it.';
+            } catch (error) {
+                status.textContent = error?.message || 'Could not start the capture.';
+            } finally {
+                busy = false;
+                refresh();
+            }
+        });
+        stop.addEventListener('click', async () => {
+            const current = currentState();
+            const sessionId = current.sessionId || reportSessionId;
+            if (!sessionId) return;
+            busy = true;
+            status.textContent = 'Finishing capture…';
+            refresh();
+            try {
+                cachedReport = await setNdiProfiling(kind, sessionId, false);
+                captureActive = false;
+                reportReady = true;
+                status.textContent = 'Capture finished. Copy or save the report.';
+            } catch (error) {
+                status.textContent = error?.message || 'Could not finish the capture.';
+            } finally {
+                busy = false;
+                refresh();
+            }
+        });
+        copy.addEventListener('click', async () => {
+            busy = true;
+            refresh();
+            try {
+                const report = await readReport();
+                await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+                status.textContent = 'Report copied.';
+            } catch (error) {
+                status.textContent = error?.message || 'Could not copy the report.';
+            } finally {
+                busy = false;
+                refresh();
+            }
+        });
+        save.addEventListener('click', async () => {
+            busy = true;
+            refresh();
+            try {
+                const report = await readReport();
+                const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `ec-lyrics-ndi-${kind}-report.json`;
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                status.textContent = 'Report saved.';
+            } catch (error) {
+                status.textContent = error?.message || 'Could not save the report.';
+            } finally {
+                busy = false;
+                refresh();
+            }
+        });
+        const controls = { refresh };
+        section.eclyricsNdiProfileControls = controls;
+        refresh();
+        return controls;
+    }
 
     const api = {
         isTauri: true,
@@ -648,6 +950,21 @@
         },
         pushNdiFrame(kind, sessionId, pixels, dimensions) {
             return pushNdiFrame(kind, sessionId, pixels, dimensions);
+        },
+        reportNdiDiagnostics(snapshot) {
+            return reportNdiDiagnostics(snapshot);
+        },
+        getNdiDiagnostics(kind, sessionId) {
+            return getNdiDiagnostics(kind, sessionId);
+        },
+        startNdiProfiling(kind, sessionId) {
+            return setNdiProfiling(kind, sessionId, true);
+        },
+        stopNdiProfiling(kind, sessionId) {
+            return setNdiProfiling(kind, sessionId, false);
+        },
+        mountNdiDiagnosticsControls(kind, card, getSessionState) {
+            return mountNdiDiagnosticsControls(kind, card, getSessionState);
         },
         openNdiRuntimePage() {
             return tauri.core.invoke('open_ndi_runtime_page');

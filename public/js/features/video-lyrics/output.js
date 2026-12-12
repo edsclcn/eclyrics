@@ -55,6 +55,9 @@
     let shareLastError = '';
     let sharePlaybackTick = 0;
     let ndiActive = false, ndiSessionId = null, externalActive = false, chooserStateTimer = 0;
+    const ndiDiagnosticsControls = useNativeOutput && tauriBridge.isWindows
+        ? tauriBridge.mountNdiDiagnosticsControls('video', shareElements.ndiCard, () => ({ active: ndiActive, sessionId: ndiSessionId }))
+        : null;
 
     function promptSharing() { return window.eclyricsPromptSharing; }
     function shareStatus(message, error = false) {
@@ -163,6 +166,7 @@
         if (!ndiActive && !shareElements.ndiStatus.textContent) {
             shareElements.ndiStatus.textContent = 'Ready to send this prompt to an NDI receiver.';
         }
+        ndiDiagnosticsControls?.refresh();
         refreshVideoOutputChoices();
     }
 

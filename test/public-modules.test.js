@@ -205,6 +205,7 @@ test('stopping Text NDI clears On while preserving an inactive pending Broadcast
         externalActive: false,
         ndiActive: true,
         tauriBridge: { isTauri: true, isWindows: true },
+        ndiDiagnosticsControls: { refresh() {} },
         rooms: new Map(),
         setNdiStatus() {},
         window: { eclyricsIsTextOutputExternal: () => false },

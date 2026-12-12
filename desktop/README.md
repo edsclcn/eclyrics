@@ -274,14 +274,14 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   URLs on `https://eclyrics.web.app`; browser links use the current site origin.
   Text playback controls publish as soon as the controller reports them.
   A large image, video, or font transfer can delay updates on the same link.
-- **NDI feed** targets 60 fps at 1280×720 RGBA from the selected Text, Image,
-  or Video output. The logical prompt layout stays at 1920×1080. Each frame
-  contains 3,686,400 raw bytes, reducing the bytes read back, transferred
-  through Tauri IPC, and copied per frame by 55.6% versus 1080p. The exporter
-  can render during a send and keeps only the newest frame waiting to go out.
-  The Windows sender uses the NDI SDK’s asynchronous send when available.
-  Keep the selected prompt open while broadcasting. Actual vMix
-  latency, frame cadence, and resource usage still need Windows testing.
+- **NDI feed** targets 30 fps at 1920×1080 from the selected Text, Image, or
+  Video output. On Windows, it uses UYVY 4:2:2 when WebGL2 initializes: each
+  packed frame is 4,147,200 bytes, half the 8,294,400-byte RGBA frame. If
+  WebGL2 cannot initialize, that feed uses RGBA. The exporter can render during
+  a send and keeps only the newest frame waiting to go out. The Windows sender
+  uses the NDI SDK’s asynchronous send when available. Keep the selected prompt
+  open while broadcasting. Receiver cadence, latency, and resource use still
+  need Windows testing.
 
 Text and Video render self-contained SVG overlays. The exporter embeds
 same-origin background images and active fonts as data URLs so canvas readback
@@ -291,11 +291,49 @@ Video draws the active video onto the canvas and reuses the decoded lyrics
 overlay until the prompt changes. Built-in video files use the CORS header for
 `/assets/videos/**` in [firebase.json](../firebase.json).
 
+The existing Canvas 2D renderer still composes the full prompt frame. WebGL2
+uploads that canvas to a texture and packs each adjacent pixel pair into UYVY
+bytes in `U Y0 V Y1` order, using limited-range Rec.709 4:2:2 chroma. The native
+NDI frame uses the `UYVY` FourCC and a 3,840-byte line stride. This reduces the
+raw frame payload to half the RGBA size; it does not establish a measured
+frame-rate or latency improvement. If WebGL2 cannot initialize, that feed uses
+RGBA. If packing or readback fails after startup, EC Lyrics stops the current
+feed rather than switching formats mid-session. A fresh feed started in the
+same prompt document then uses RGBA.
+
 Image Lyrics draws the uploaded image directly into the frame at its displayed
-position and scroll offset. The exporter tolerates small timing variations near
-60 fps, and the native NDI sender uses the exporter's frame pacing. Windows
-WebView2 readback, visual parity, and scrolling smoothness in vMix still need
-manual validation.
+position and scroll offset. The exporter paces frames at up to 30 fps, and the
+native NDI sender advertises 30 fps. Windows WebView2 readback, visual parity,
+and scrolling smoothness in vMix still need manual validation.
+
+#### Profile NDI performance
+
+The Windows Tauri controller shows **Performance capture** in the NDI card for
+an active feed. Profiling is off by default. To collect a report, start the NDI
+feed, choose **Start capture**, let that prompt run for a few seconds, then
+choose **Stop capture**. Use **Copy report** to put the JSON on the clipboard or
+**Save JSON** to download it. Each capture belongs to the current Text, Image,
+or Video feed session; start a new capture after restarting a feed.
+
+The report measures prompt-side work (DOM cloning and styles, asset inlining,
+SVG creation and rasterization, canvas composition and pixel readback), UYVY
+GPU packing (`uyvyPackMs`) and GPU buffer readback (`uyvyReadbackMs`), frame
+pacing and age, cache use, queued/replaced frames, and native busy drops. It
+also includes the Tauri invoke round-trip and native frame-copy, worker-wait,
+NDI SDK submit-call, and service timings. The invoke round-trip measures the
+desktop bridge call, and the SDK submit timing measures the duration of the SDK
+send call; neither measures when a receiver such as vMix displays the frame.
+Frontend and native timing summaries come from separate process clocks and are
+not end-to-end timestamps. The local JSON report contains timing, counter, and
+session data, not lyric content, and is not uploaded by the app. Use a Windows
+10/11 machine with vMix to compare receiver cadence, output smoothness, CPU use,
+and memory use. A report alone does not establish the receiver's frame rate or
+latency.
+
+The controls exist only in the Windows Tauri controller while an NDI feed is
+active. Browser users do not get NDI controls or diagnostics. The exporter is
+idle unless a Tauri NDI session starts it; browser Broadcast links and browser
+lyrics caching keep their existing behavior.
 
 NDI works only in the Windows app; browser users do not see NDI, and the
 current macOS app cannot start an NDI feed. The Windows CI builds bundle the
@@ -395,25 +433,36 @@ video bytes at the same URL.
 
 ## Validation status
 
-This branch's code checks passed: focused NDI exporter and bridge tests (8/8),
-root `npm test` (293/293), serial desktop Rust tests (16/16), Rust formatting,
-and `git diff --check`. These checks cover JavaScript behavior and host-side
-Rust code; they do not compile the Windows-only NDI FFI or prove NDI output in
-a running Windows app.
+On branch `codex/ndi-pipeline-profiling`, focused NDI JavaScript tests passed
+(32/32), the focused Tauri bridge tests passed (10/10), the root `npm test`
+suite passed (316/316), and `git diff --check` passed. Rust NDI tests were not
+completed after the profiling changes: their build was stopped when free disk
+space approached the safety limit, then generated Cargo artifacts were cleaned.
+This Mac cannot run a local Windows cross-target build because the Windows/MSVC
+SDK headers are unavailable. The Windows review workflow did build an unsigned
+installer successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
+but the installer has not been installed or manually tested. No live NDI/vMix
+result is verified.
+
+The exporter tests use a fake WebGL2 context to check the packing path and frame
+metadata. They do not prove actual GPU output, driver behavior, or smoother
+vMix cadence. A live Windows 10/11 test is still required.
 
 Earlier review and v0.1.4 draft installers were built before the direct-frame
-NDI implementation and are stale for this change. A new Windows review build
-is still required. The browser links also need a Brave two-device check against
-the configured Worker before they are considered manually verified for this
-branch.
+NDI implementation and are stale for this change. The current unsigned review
+installer is available in the [successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946),
+but still needs to be installed and manually tested. The browser links also need
+a Brave two-device check against the configured Worker before they are
+considered manually verified for this branch.
 
-Before calling NDI ready, test the new review installer on Windows 10/11,
-ideally on a machine without NDI Runtime or NDI Tools installed. Open Text,
-Image, and Video prompts, start a feed for each, and confirm all three named
-sources appear and update in vMix. Compare each source with its on-screen
-prompt, including text/image scrolling and video cues, while the prompt is
-covered. Record frame cadence and CPU/memory use. The direct-frame NDI path
-remains unverified until these Windows checks pass.
+Before calling NDI ready, test the Windows 10/11 app, ideally on a machine
+without NDI Runtime or NDI Tools installed. Open Text, Image, and Video prompts,
+start a feed for each, and confirm all three named sources appear and update in
+vMix. Compare each source with its on-screen prompt, including text/image
+scrolling and video cues, while the prompt is covered. Capture and save a
+performance report for each mode, then record receiver cadence and CPU/memory
+use. NDI output and smoothness remain unverified until these Windows checks
+pass.
 
 Covered-window painting remains unverified. All three native output windows
 pass `backgroundThrottling: 'disabled'`; Tauri supports this policy on macOS
@@ -427,8 +476,8 @@ The focused test verifies option forwarding only. The user-linked [kstack issue
 comment reports source inspection and explicitly provides no platform
 measurements. Neither that issue nor API descriptions establish that this app
 will repaint while covered. Test covered-but-not-minimized output, minimized
-output, and 1080p60 on Windows 10/11. Full desktop feature parity also remains
-unverified. See [Tauri background
+output, and 1080p30 NDI on Windows 10/11. Full desktop feature parity also
+remains unverified. See [Tauri background
 throttling](https://v2.tauri.app/reference/config/#backgroundthrottlingpolicy)
 and [WebView2 controller visibility](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2controller.isvisible?view=webview2-dotnet-1.0.4191.47).
 

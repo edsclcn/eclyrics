@@ -35,6 +35,9 @@
     let ndiSessionId = null;
     let externalActive = false;
     let chooserStateTimer = 0;
+    const ndiDiagnosticsControls = tauriBridge?.isTauri && tauriBridge.isWindows
+        ? tauriBridge.mountNdiDiagnosticsControls('text', elements.ndiCard, () => ({ active: ndiActive, sessionId: ndiSessionId }))
+        : null;
 
     function boundedNumber(value, fallback, min, max) {
         const number = Number(value);
@@ -107,6 +110,7 @@
         if (windowsSupported) {
             if (!ndiActive && !elements.ndiStatus.textContent) setNdiStatus('Ready to send this prompt to an NDI receiver.');
         }
+        ndiDiagnosticsControls?.refresh();
         refreshOutputSelections();
     }
 

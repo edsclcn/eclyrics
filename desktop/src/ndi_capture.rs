@@ -1,11 +1,14 @@
 //! Native NDI sender fed by rendered EC Lyrics prompt frames.
 //!
-//! Prompt windows send raw RGBA pixels over Tauri IPC. No desktop-window
+//! Prompt windows send raw RGBA or UYVY pixels over Tauri IPC. No desktop-window
 //! capture API is used, so Windows border and secondary-window capabilities
 //! do not affect NDI output.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
+
+#[cfg(windows)]
+use std::time::Instant;
 
 #[cfg(any(windows, test))]
 const FRAME_WIDTH: u32 = 1920;
@@ -17,8 +20,57 @@ const FRAME_RATE: i32 = 30;
 const BYTES_PER_PIXEL: usize = 4;
 #[cfg(any(windows, test))]
 const FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * BYTES_PER_PIXEL;
+#[cfg(any(windows, test))]
+const UYVY_FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 2;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NdiPixelFormat {
+    Rgba,
+    Uyvy,
+}
+
+#[cfg(any(windows, test))]
+impl NdiPixelFormat {
+    fn from_header(value: &str) -> Result<Self, String> {
+        match value {
+            "rgba" => Ok(Self::Rgba),
+            "uyvy" => Ok(Self::Uyvy),
+            _ => Err("The NDI frame format is invalid.".to_owned()),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgba => "rgba",
+            Self::Uyvy => "uyvy",
+        }
+    }
+
+    fn fourcc(self) -> u32 {
+        match self {
+            Self::Rgba => u32::from_le_bytes(*b"RGBA"),
+            Self::Uyvy => u32::from_le_bytes(*b"UYVY"),
+        }
+    }
+
+    fn line_stride(self) -> i32 {
+        FRAME_WIDTH as i32
+            * match self {
+                Self::Rgba => 4,
+                Self::Uyvy => 2,
+            }
+    }
+
+    fn validate(self, width: u32, height: u32, byte_len: usize) -> Result<(), String> {
+        match self {
+            Self::Rgba => validate_rgba_frame(width, height, byte_len),
+            Self::Uyvy => validate_uyvy_frame(width, height, byte_len),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum OutputKind {
     Text,
@@ -63,6 +115,51 @@ pub(crate) struct NdiFrameSize {
     pub(crate) session_id: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NdiDiagnostics {
+    pub(crate) outputs: Vec<NdiOutputDiagnostics>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NdiOutputDiagnostics {
+    pub(crate) kind: OutputKind,
+    pub(crate) session_id: String,
+    pub(crate) pixel_format: Option<String>,
+    pub(crate) feed_active: bool,
+    pub(crate) profile_active: bool,
+    pub(crate) profile_completed: bool,
+    pub(crate) queue_depth: usize,
+    pub(crate) in_flight_frames: usize,
+    pub(crate) attempted_frames: u64,
+    pub(crate) accepted_frames: u64,
+    pub(crate) dropped_busy_frames: u64,
+    pub(crate) last_attempted_sequence: Option<u64>,
+    pub(crate) last_accepted_sequence: Option<u64>,
+    pub(crate) native_service: MetricSummary,
+    pub(crate) raw_frame_copy: MetricSummary,
+    pub(crate) worker_wait: MetricSummary,
+    pub(crate) ndi_sdk_submit: MetricSummary,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MetricSummary {
+    pub(crate) samples: usize,
+    pub(crate) average_ms: f64,
+    pub(crate) p50_ms: f64,
+    pub(crate) p95_ms: f64,
+    pub(crate) p99_ms: f64,
+    pub(crate) max_ms: f64,
+}
+
+#[cfg(windows)]
+struct NativeFrameTimings {
+    worker_wait_ms: Option<f64>,
+    ndi_sdk_submit_ms: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct NdiManager {
     #[cfg(windows)]
@@ -92,7 +189,50 @@ pub(crate) fn ndi_start_output(
     }
 }
 
-/// Accept a raw 1920x1080 RGBA frame from an EC Lyrics prompt output.
+#[tauri::command]
+pub(crate) fn ndi_get_diagnostics(
+    manager: State<'_, NdiManager>,
+) -> Result<NdiDiagnostics, String> {
+    #[cfg(windows)]
+    {
+        let windows = manager
+            .windows
+            .lock()
+            .map_err(|_| "NDI performance data is unavailable. Restart EC Lyrics.".to_owned())?;
+        Ok(windows.diagnostics())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = manager;
+        Ok(NdiDiagnostics::default())
+    }
+}
+
+#[tauri::command]
+pub(crate) fn ndi_set_profiling(
+    manager: State<'_, NdiManager>,
+    kind: OutputKind,
+    session_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        manager
+            .windows
+            .lock()
+            .map_err(|_| "NDI performance capture is unavailable. Restart EC Lyrics.".to_owned())?
+            .set_profiling(kind, &session_id, enabled)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (manager, kind, session_id, enabled);
+        Err("NDI performance capture is available in the Windows app.".to_owned())
+    }
+}
+
+/// Accept a raw 1920x1080 RGBA or UYVY frame from an EC Lyrics prompt output.
 /// Metadata travels in request headers to keep the pixel buffer binary.
 #[tauri::command]
 pub(crate) async fn ndi_push_frame(
@@ -103,11 +243,13 @@ pub(crate) async fn ndi_push_frame(
     {
         let kind = OutputKind::from_header(request_header(&request, "x-eclyrics-ndi-kind")?)?;
         let session_id = request_header(&request, "x-eclyrics-ndi-session")?.to_owned();
+        let sequence = request_header_optional(&request, "x-eclyrics-ndi-sequence")?
+            .map(parse_sequence)
+            .transpose()?;
         let width = parse_dimension(request_header(&request, "x-eclyrics-ndi-width")?)?;
         let height = parse_dimension(request_header(&request, "x-eclyrics-ndi-height")?)?;
-        if request_header(&request, "x-eclyrics-ndi-format")? != "rgba" {
-            return Err("NDI frames must use RGBA pixels.".to_owned());
-        }
+        let format =
+            NdiPixelFormat::from_header(request_header(&request, "x-eclyrics-ndi-format")?)?;
 
         let pixels = match request.body() {
             tauri::ipc::InvokeBody::Raw(bytes) => bytes,
@@ -115,7 +257,7 @@ pub(crate) async fn ndi_push_frame(
                 return Err("NDI frames must be sent as raw pixel data.".to_owned());
             }
         };
-        validate_rgba_frame(width, height, pixels.len())?;
+        format.validate(width, height, pixels.len())?;
 
         let output = {
             let manager = manager.windows.lock().map_err(|_| {
@@ -123,23 +265,49 @@ pub(crate) async fn ndi_push_frame(
             })?;
             manager.output(kind)?
         };
-        let permit = output.try_reserve_frame(&session_id)?;
+        let profile_enabled = output.profiling_enabled();
+        let request_received_at = profile_enabled.then(Instant::now);
+        let permit = output.try_reserve_frame(&session_id, sequence, profile_enabled)?;
         let Some(permit) = permit else {
             return Ok(NdiFramePushResult::DroppedBusy);
         };
+        output.lock_frame_format(&session_id, format)?;
 
         // The Tauri request owns the raw IPC body. Copy only after reserving the
         // per-output slot, then release the original request buffer before await.
+        let copy_started_at = profile_enabled.then(Instant::now);
         let pixels = pixels.to_vec();
+        let raw_copy_ms =
+            copy_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
         drop(request);
 
+        let queued_at = profile_enabled.then(Instant::now);
+        let send_output = std::sync::Arc::clone(&output);
         let result = tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            output.send_frame(&session_id, pixels)
+            let worker_wait_ms =
+                queued_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
+            let ndi_sdk_submit_ms =
+                send_output.send_frame(&session_id, pixels, format, profile_enabled)?;
+            Ok::<_, String>(NativeFrameTimings {
+                worker_wait_ms,
+                ndi_sdk_submit_ms,
+            })
         })
         .await
         .map_err(|_| "NDI could not send the prompt frame. Try again.".to_owned())?;
-        result?;
+        let timings = result?;
+        if profile_enabled {
+            output.record_accepted(
+                sequence,
+                raw_copy_ms.unwrap_or_default(),
+                timings.worker_wait_ms.unwrap_or_default(),
+                timings.ndi_sdk_submit_ms.unwrap_or_default(),
+                request_received_at
+                    .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
+                    .unwrap_or_default(),
+            );
+        }
         Ok(NdiFramePushResult::Sent)
     }
 
@@ -186,6 +354,29 @@ fn request_header<'request>(
 }
 
 #[cfg(windows)]
+fn request_header_optional<'request>(
+    request: &'request tauri::ipc::Request<'_>,
+    name: &str,
+) -> Result<Option<&'request str>, String> {
+    request
+        .headers()
+        .get(name)
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| format!("NDI frame metadata `{name}` is invalid."))
+        })
+        .transpose()
+}
+
+#[cfg(windows)]
+fn parse_sequence(value: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .map_err(|_| "The NDI frame sequence is invalid.".to_owned())
+}
+
+#[cfg(windows)]
 fn parse_dimension(value: &str) -> Result<u32, String> {
     value
         .parse::<u32>()
@@ -203,19 +394,91 @@ fn validate_rgba_frame(width: u32, height: u32, byte_len: usize) -> Result<(), S
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn validate_uyvy_frame(width: u32, height: u32, byte_len: usize) -> Result<(), String> {
+    if width != FRAME_WIDTH || height != FRAME_HEIGHT {
+        return Err("NDI frames must be 1920 × 1080 pixels.".to_owned());
+    }
+    if byte_len != UYVY_FRAME_BYTE_LEN {
+        return Err("The NDI frame data is incomplete or has the wrong pixel format.".to_owned());
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 mod windows_backend {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::env;
     use std::ffi::{c_void, CString};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     use libloading::Library;
     use tauri::{AppHandle, Manager};
 
-    use super::{validate_rgba_frame, NdiFrameSize, OutputKind, FRAME_HEIGHT, FRAME_WIDTH};
+    use super::{
+        MetricSummary, NdiFrameSize, NdiOutputDiagnostics, NdiPixelFormat, OutputKind,
+        FRAME_HEIGHT, FRAME_WIDTH,
+    };
+
+    const PROFILE_SAMPLE_LIMIT: usize = 900;
+
+    #[derive(Default)]
+    struct RollingMetric {
+        values: VecDeque<f64>,
+    }
+
+    impl RollingMetric {
+        fn record(&mut self, value: f64) {
+            if !value.is_finite() || value < 0.0 {
+                return;
+            }
+            if self.values.len() == PROFILE_SAMPLE_LIMIT {
+                self.values.pop_front();
+            }
+            self.values.push_back(value);
+        }
+
+        fn summary(&self) -> MetricSummary {
+            if self.values.is_empty() {
+                return MetricSummary::default();
+            }
+            let mut ordered = self.values.iter().copied().collect::<Vec<_>>();
+            ordered.sort_by(f64::total_cmp);
+            let percentile = |rank: f64| {
+                let index = ((rank * ordered.len() as f64).ceil() as usize)
+                    .saturating_sub(1)
+                    .min(ordered.len() - 1);
+                ordered[index]
+            };
+            MetricSummary {
+                samples: ordered.len(),
+                average_ms: ordered.iter().sum::<f64>() / ordered.len() as f64,
+                p50_ms: percentile(0.50),
+                p95_ms: percentile(0.95),
+                p99_ms: percentile(0.99),
+                max_ms: ordered[ordered.len() - 1],
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct OutputProfile {
+        attempted_frames: u64,
+        accepted_frames: u64,
+        dropped_busy_frames: u64,
+        last_attempted_sequence: Option<u64>,
+        last_accepted_sequence: Option<u64>,
+        profile_started: bool,
+        profile_active: bool,
+        profile_completed: bool,
+        native_service: RollingMetric,
+        raw_frame_copy: RollingMetric,
+        worker_wait: RollingMetric,
+        ndi_sdk_submit: RollingMetric,
+    }
 
     type NdiSendInstance = *mut c_void;
     type NdiInitializeFn = unsafe extern "C" fn() -> bool;
@@ -366,25 +629,31 @@ mod windows_backend {
             })
         }
 
-        fn send_rgba(&mut self, pixels: Vec<u8>) -> Result<(), String> {
-            validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, pixels.len())?;
+        fn send_frame(
+            &mut self,
+            pixels: Vec<u8>,
+            pixel_format: NdiPixelFormat,
+            collect_timing: bool,
+        ) -> Result<Option<f64>, String> {
+            pixel_format.validate(FRAME_WIDTH, FRAME_HEIGHT, pixels.len())?;
             let width = FRAME_WIDTH as i32;
             let height = FRAME_HEIGHT as i32;
             let frame = NdiVideoFrameV2 {
                 xres: width,
                 yres: height,
-                fourcc: u32::from_le_bytes(*b"RGBA"),
+                fourcc: pixel_format.fourcc(),
                 frame_rate_n: super::FRAME_RATE,
                 frame_rate_d: 1,
                 picture_aspect_ratio: width as f32 / height as f32,
                 frame_format_type: 1,
                 timecode: i64::MAX,
                 p_data: pixels.as_ptr(),
-                line_stride_in_bytes: width * 4,
+                line_stride_in_bytes: pixel_format.line_stride(),
                 p_metadata: std::ptr::null(),
                 timestamp: 0,
             };
 
+            let submit_started_at = collect_timing.then(Instant::now);
             if let Some(send_video_async) = self.library.send_video_async {
                 let frame = Box::new(frame);
                 // Returning from this call releases the previous frame. The SDK
@@ -394,7 +663,7 @@ mod windows_backend {
             } else {
                 unsafe { (self.library.send_video)(self.instance, &frame) };
             }
-            Ok(())
+            Ok(submit_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0))
         }
     }
 
@@ -417,38 +686,144 @@ mod windows_backend {
             &mut self,
             expected_session_id: &str,
             pixels: Vec<u8>,
-        ) -> Result<(), String> {
+            pixel_format: NdiPixelFormat,
+            collect_timing: bool,
+        ) -> Result<Option<f64>, String> {
             if !self.active || self.session_id != expected_session_id {
                 return Err(
                     "This NDI output has stopped. Start it again to send frames.".to_owned(),
                 );
             }
-            self.sender.send_rgba(pixels)
+            self.sender.send_frame(pixels, pixel_format, collect_timing)
         }
     }
 
     pub(super) struct NdiOutputSession {
+        session_id: String,
+        pixel_format: Mutex<Option<NdiPixelFormat>>,
         output: Mutex<ActiveNdiOutput>,
         in_flight: Arc<AtomicBool>,
+        kind: OutputKind,
+        profile: Mutex<OutputProfile>,
+        profiling_enabled: AtomicBool,
     }
 
     impl NdiOutputSession {
-        fn new(output: ActiveNdiOutput) -> Self {
+        fn new(kind: OutputKind, output: ActiveNdiOutput) -> Self {
+            let session_id = output.session_id.clone();
             Self {
+                session_id,
+                pixel_format: Mutex::new(None),
                 output: Mutex::new(output),
                 in_flight: Arc::new(AtomicBool::new(false)),
+                kind,
+                profile: Mutex::new(OutputProfile::default()),
+                profiling_enabled: AtomicBool::new(false),
+            }
+        }
+
+        pub(super) fn profiling_enabled(&self) -> bool {
+            self.profiling_enabled.load(Ordering::Acquire)
+        }
+
+        pub(super) fn lock_frame_format(
+            &self,
+            expected_session_id: &str,
+            pixel_format: NdiPixelFormat,
+        ) -> Result<(), String> {
+            if expected_session_id != self.session_id {
+                return Err("This NDI output has already restarted.".to_owned());
+            }
+            let mut current_format = self.pixel_format.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            match *current_format {
+                Some(current) if current != pixel_format => Err(
+                    "The NDI frame format changed during this feed. Stop and restart the feed."
+                        .to_owned(),
+                ),
+                Some(_) => Ok(()),
+                None => {
+                    *current_format = Some(pixel_format);
+                    Ok(())
+                }
+            }
+        }
+
+        fn set_profiling(&self, expected_session_id: &str, enabled: bool) -> Result<(), String> {
+            if expected_session_id != self.session_id {
+                return Err("This NDI output has already restarted.".to_owned());
+            }
+            let output = self.output.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            if !output.active || output.session_id != expected_session_id {
+                return Err("Start the NDI feed before capturing its performance.".to_owned());
+            }
+            drop(output);
+            let mut profile = self.profile.lock().map_err(|_| {
+                "NDI performance data is unavailable. Restart EC Lyrics.".to_owned()
+            })?;
+            if enabled && !profile.profile_active {
+                *profile = OutputProfile::default();
+                profile.profile_started = true;
+                profile.profile_active = true;
+            } else if !enabled && profile.profile_active {
+                profile.profile_active = false;
+                profile.profile_completed = true;
+            }
+            self.profiling_enabled.store(enabled, Ordering::Release);
+            Ok(())
+        }
+
+        fn complete_profile(&self) {
+            self.profiling_enabled.store(false, Ordering::Release);
+            if let Ok(mut profile) = self.profile.lock() {
+                if profile.profile_active {
+                    profile.profile_active = false;
+                    profile.profile_completed = true;
+                }
             }
         }
 
         pub(super) fn try_reserve_frame(
             &self,
             expected_session_id: &str,
+            sequence: Option<u64>,
+            collect_profile: bool,
         ) -> Result<Option<FramePermit>, String> {
+            {
+                let output = self.output.lock().map_err(|_| {
+                    "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+                })?;
+                if !output.active || output.session_id != expected_session_id {
+                    return Err(
+                        "This NDI output has stopped. Start it again to send frames.".to_owned(),
+                    );
+                }
+            }
+            if collect_profile {
+                let mut profile = self.profile.lock().map_err(|_| {
+                    "NDI performance data is unavailable. Restart EC Lyrics.".to_owned()
+                })?;
+                if profile.profile_active {
+                    profile.attempted_frames += 1;
+                    profile.last_attempted_sequence = sequence.or(profile.last_attempted_sequence);
+                }
+            }
+
             if self
                 .in_flight
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
+                if collect_profile {
+                    if let Ok(mut profile) = self.profile.lock() {
+                        if profile.profile_active {
+                            profile.dropped_busy_frames += 1;
+                        }
+                    }
+                }
                 return Ok(None);
             }
 
@@ -469,11 +844,71 @@ mod windows_backend {
             &self,
             expected_session_id: &str,
             pixels: Vec<u8>,
-        ) -> Result<(), String> {
+            pixel_format: NdiPixelFormat,
+            collect_timing: bool,
+        ) -> Result<Option<f64>, String> {
             let mut output = self.output.lock().map_err(|_| {
                 "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
             })?;
-            output.send_frame(expected_session_id, pixels)
+            output.send_frame(expected_session_id, pixels, pixel_format, collect_timing)
+        }
+
+        pub(super) fn record_accepted(
+            &self,
+            sequence: Option<u64>,
+            raw_copy_ms: f64,
+            worker_wait_ms: f64,
+            ndi_sdk_submit_ms: f64,
+            native_service_ms: f64,
+        ) {
+            let Ok(mut profile) = self.profile.lock() else {
+                return;
+            };
+            if !profile.profile_active {
+                return;
+            }
+            profile.accepted_frames += 1;
+            profile.last_accepted_sequence = sequence.or(profile.last_accepted_sequence);
+            profile.raw_frame_copy.record(raw_copy_ms);
+            profile.worker_wait.record(worker_wait_ms);
+            profile.ndi_sdk_submit.record(ndi_sdk_submit_ms);
+            profile.native_service.record(native_service_ms);
+        }
+
+        fn diagnostics(&self) -> NdiOutputDiagnostics {
+            let profile = self
+                .profile
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let feed_active = self
+                .output
+                .lock()
+                .map(|output| output.active)
+                .unwrap_or(false);
+            let pixel_format = self
+                .pixel_format
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .map(|pixel_format| pixel_format.as_str().to_owned());
+            NdiOutputDiagnostics {
+                kind: self.kind,
+                session_id: self.session_id.clone(),
+                pixel_format,
+                feed_active,
+                profile_active: profile.profile_active,
+                profile_completed: profile.profile_completed,
+                queue_depth: 0,
+                in_flight_frames: usize::from(self.in_flight.load(Ordering::Acquire)),
+                attempted_frames: profile.attempted_frames,
+                accepted_frames: profile.accepted_frames,
+                dropped_busy_frames: profile.dropped_busy_frames,
+                last_attempted_sequence: profile.last_attempted_sequence,
+                last_accepted_sequence: profile.last_accepted_sequence,
+                native_service: profile.native_service.summary(),
+                raw_frame_copy: profile.raw_frame_copy.summary(),
+                worker_wait: profile.worker_wait.summary(),
+                ndi_sdk_submit: profile.ndi_sdk_submit.summary(),
+            }
         }
     }
 
@@ -507,6 +942,7 @@ mod windows_backend {
         // Field drop order keeps each sender's `send_destroy` ahead of the
         // manager's final `NDIlib_destroy`.
         outputs: HashMap<OutputKind, Arc<NdiOutputSession>>,
+        completed_outputs: HashMap<OutputKind, NdiOutputDiagnostics>,
         library: Option<Arc<NdiLibrary>>,
         next_session_id: u64,
     }
@@ -546,11 +982,14 @@ mod windows_backend {
             let session_id = self.next_session_id.to_string();
             self.outputs.insert(
                 kind,
-                Arc::new(NdiOutputSession::new(ActiveNdiOutput {
-                    session_id: session_id.clone(),
-                    active: true,
-                    sender,
-                })),
+                Arc::new(NdiOutputSession::new(
+                    kind,
+                    ActiveNdiOutput {
+                        session_id: session_id.clone(),
+                        active: true,
+                        sender,
+                    },
+                )),
             );
 
             Ok(NdiFrameSize {
@@ -565,6 +1004,29 @@ mod windows_backend {
                 .get(&kind)
                 .cloned()
                 .ok_or_else(|| "Start the NDI feed before sending prompt frames.".to_owned())
+        }
+
+        pub(super) fn diagnostics(&self) -> super::NdiDiagnostics {
+            let outputs = self
+                .outputs
+                .values()
+                .map(|output| output.diagnostics())
+                .chain(self.completed_outputs.values().cloned())
+                .collect();
+            super::NdiDiagnostics { outputs }
+        }
+
+        pub(super) fn set_profiling(
+            &self,
+            kind: OutputKind,
+            session_id: &str,
+            enabled: bool,
+        ) -> Result<(), String> {
+            let output = self
+                .outputs
+                .get(&kind)
+                .ok_or_else(|| "Start the NDI feed before capturing its performance.".to_owned())?;
+            output.set_profiling(session_id, enabled)
         }
 
         pub(super) fn stop(
@@ -584,6 +1046,12 @@ mod windows_backend {
                     return Err("This NDI output has already restarted.".to_owned());
                 }
                 output.active = false;
+            }
+
+            output.complete_profile();
+            let snapshot = output.diagnostics();
+            if snapshot.profile_completed {
+                self.completed_outputs.insert(kind, snapshot);
             }
 
             self.outputs.remove(&kind);
@@ -642,8 +1110,8 @@ mod windows_backend {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_rgba_frame, NdiFramePushResult, NdiFrameSize, OutputKind, FRAME_BYTE_LEN,
-        FRAME_HEIGHT, FRAME_WIDTH,
+        validate_rgba_frame, NdiFramePushResult, NdiFrameSize, NdiPixelFormat, OutputKind,
+        FRAME_BYTE_LEN, FRAME_HEIGHT, FRAME_WIDTH, UYVY_FRAME_BYTE_LEN,
     };
 
     #[test]
@@ -656,13 +1124,57 @@ mod tests {
     }
 
     #[test]
-    fn accepts_exact_720p_rgba_frame_length() {
-        assert_eq!(FRAME_BYTE_LEN, 3_686_400);
+    fn accepts_exact_1080p_rgba_frame_length() {
+        assert_eq!(FRAME_BYTE_LEN, 8_294_400);
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT, FRAME_BYTE_LEN).is_ok());
     }
 
     #[test]
-    fn rejects_non_720p_frame_dimensions() {
+    fn pixel_formats_select_headers_and_report_expected_fourcc_and_stride() {
+        let rgba = NdiPixelFormat::from_header("rgba").unwrap();
+        let uyvy = NdiPixelFormat::from_header("uyvy").unwrap();
+
+        assert_eq!(rgba.as_str(), "rgba");
+        assert_eq!(uyvy.as_str(), "uyvy");
+        assert!(NdiPixelFormat::from_header("yuv").is_err());
+        assert_eq!(rgba.fourcc().to_le_bytes(), *b"RGBA");
+        assert_eq!(uyvy.fourcc().to_le_bytes(), *b"UYVY");
+        assert_eq!(rgba.line_stride(), 7_680);
+        assert_eq!(uyvy.line_stride(), 3_840);
+    }
+
+    #[test]
+    fn accepts_exact_1080p_uyvy_frame_length() {
+        assert_eq!(UYVY_FRAME_BYTE_LEN, 4_147_200);
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH, FRAME_HEIGHT, UYVY_FRAME_BYTE_LEN)
+            .is_ok());
+    }
+
+    #[test]
+    fn rejects_uyvy_frames_with_wrong_dimensions_or_byte_length() {
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH - 1, FRAME_HEIGHT, UYVY_FRAME_BYTE_LEN)
+            .is_err());
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH, FRAME_HEIGHT - 1, UYVY_FRAME_BYTE_LEN)
+            .is_err());
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH + 1, FRAME_HEIGHT, UYVY_FRAME_BYTE_LEN)
+            .is_err());
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH, FRAME_HEIGHT + 1, UYVY_FRAME_BYTE_LEN)
+            .is_err());
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH, FRAME_HEIGHT, UYVY_FRAME_BYTE_LEN - 1)
+            .is_err());
+        assert!(NdiPixelFormat::Uyvy
+            .validate(FRAME_WIDTH, FRAME_HEIGHT, UYVY_FRAME_BYTE_LEN + 1)
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_non_1080p_frame_dimensions() {
         assert!(validate_rgba_frame(FRAME_WIDTH - 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH, FRAME_HEIGHT - 1, FRAME_BYTE_LEN).is_err());
         assert!(validate_rgba_frame(FRAME_WIDTH + 1, FRAME_HEIGHT, FRAME_BYTE_LEN).is_err());

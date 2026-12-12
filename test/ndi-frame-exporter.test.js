@@ -102,15 +102,17 @@ class FakeElement {
 class FakeHTMLElement extends FakeElement {}
 
 class FakeCanvas extends FakeElement {
-    constructor(onReadback) {
+    constructor(onReadback, webglContext = null) {
         super('canvas');
         this.draws = [];
         this.readbackCalls = [];
         this.onReadback = onReadback;
+        this.webglContext = webglContext;
         this.pixels = new Uint8ClampedArray(BYTE_LENGTH);
     }
 
-    getContext() {
+    getContext(type = '2d') {
+        if (type === 'webgl2') return this.webglContext;
         return {
             setTransform() {},
             clearRect() {},
@@ -125,21 +127,118 @@ class FakeCanvas extends FakeElement {
     }
 }
 
-function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fetchImpl, videoFontBlob } = {}) {
+function makeFakeWebGL2(readbackBytes = [0x10, 0x80, 0x80, 0x20], { packError = false } = {}) {
+    const calls = { shaderSources: [], textureStorage: [], pixelStore: [], viewport: null, readPixels: null, drawArrays: null };
+    let packErrorPending = false;
+    const gl = {
+        COMPILE_STATUS: 1,
+        VERTEX_SHADER: 2,
+        FRAGMENT_SHADER: 3,
+        LINK_STATUS: 4,
+        TEXTURE_2D: 5,
+        TEXTURE_MIN_FILTER: 6,
+        TEXTURE_MAG_FILTER: 7,
+        TEXTURE_WRAP_S: 8,
+        TEXTURE_WRAP_T: 9,
+        NEAREST: 10,
+        CLAMP_TO_EDGE: 11,
+        RGBA8: 12,
+        FRAMEBUFFER: 13,
+        COLOR_ATTACHMENT0: 14,
+        FRAMEBUFFER_COMPLETE: 15,
+        BLEND: 16,
+        DITHER: 17,
+        TEXTURE0: 18,
+        UNPACK_FLIP_Y_WEBGL: 19,
+        UNPACK_PREMULTIPLY_ALPHA_WEBGL: 20,
+        UNPACK_COLORSPACE_CONVERSION_WEBGL: 21,
+        NONE: 22,
+        TRIANGLES: 23,
+        NO_ERROR: 0,
+        RGBA: 24,
+        UNSIGNED_BYTE: 25,
+        createShader: type => ({ type }),
+        shaderSource(_shader, source) { calls.shaderSources.push(source); },
+        compileShader() {},
+        getShaderParameter() { return true; },
+        getShaderInfoLog() { return ''; },
+        deleteShader() {},
+        createProgram: () => ({}),
+        attachShader() {},
+        linkProgram() {},
+        getProgramParameter() { return true; },
+        getProgramInfoLog() { return ''; },
+        deleteProgram() {},
+        createTexture: () => ({}),
+        createFramebuffer: () => ({}),
+        createVertexArray: () => ({}),
+        bindTexture() {},
+        texParameteri() {},
+        texStorage2D(...args) { calls.textureStorage.push(args); },
+        bindFramebuffer() {},
+        framebufferTexture2D() {},
+        checkFramebufferStatus() { return this.FRAMEBUFFER_COMPLETE; },
+        useProgram() {},
+        getUniformLocation: () => ({}),
+        uniform1i() {},
+        bindVertexArray() {},
+        disable() {},
+        viewport(...args) { calls.viewport = args; },
+        isContextLost() { return false; },
+        activeTexture() {},
+        pixelStorei(...args) { calls.pixelStore.push(args); },
+        texSubImage2D() {},
+        drawArrays(...args) {
+            calls.drawArrays = args;
+            if (packError) packErrorPending = true;
+        },
+        getError() {
+            if (packErrorPending) {
+                packErrorPending = false;
+                return 1282; // INVALID_OPERATION
+            }
+            return this.NO_ERROR;
+        },
+        readPixels(...args) {
+            calls.readPixels = args.slice(0, 6);
+            args[6].set(readbackBytes);
+        },
+        deleteVertexArray() {},
+        deleteFramebuffer() {},
+        deleteTexture() {},
+    };
+    return { gl, calls };
+}
+
+function makeHarness({
+    kind = 'text', readbackError = null, styleSheets = [], fetchImpl, videoFontBlob,
+    deferSvgLoads = false, onSvgLoadStarted = () => {}, reportNdiDiagnostics = () => {},
+    desktopWindows = false, webgl2 = false, webglReadbackBytes, webglPackError = false,
+} = {}) {
     const rafs = new Map();
     const cancelled = [];
     const svgSources = [];
     const fetchRequests = [];
     const fileReaderCalls = [];
+    const pendingSvgLoads = [];
+    const reportedDiagnostics = [];
+    const warnings = [];
+    const fakeWebGL2 = webgl2 ? makeFakeWebGL2(webglReadbackBytes, { packError: webglPackError }) : null;
     const canvas = new FakeCanvas(() => { if (readbackError) throw readbackError; });
     let frameId = 0;
+    let clockNow = 0;
     let deliverMutations;
     let canvasCreated = false;
 
     class FakeImage {
         set src(value) {
             svgSources.push(value);
-            queueMicrotask(() => this.onload?.());
+            if (deferSvgLoads) {
+                pendingSvgLoads.push(() => this.onload?.());
+                onSvgLoadStarted();
+            } else {
+                queueMicrotask(() => this.onload?.());
+            }
         }
     }
 
@@ -198,7 +297,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         fonts: { ready: Promise.resolve() },
         createElement(tagName) {
             if (tagName !== 'canvas') return new FakeElement(tagName);
-            if (canvasCreated) return new FakeCanvas();
+            if (canvasCreated) return new FakeCanvas(undefined, fakeWebGL2?.gl || null);
             canvasCreated = true;
             return canvas;
         },
@@ -208,6 +307,14 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         eclyricsVideoFonts: videoFontBlob
             ? { descriptor: () => ({ blob: videoFontBlob }) }
             : undefined,
+        eclyricsTauriBridge: {
+            isTauri: desktopWindows,
+            isWindows: desktopWindows,
+            reportNdiDiagnostics(snapshot) {
+                reportedDiagnostics.push(snapshot);
+                reportNdiDiagnostics(snapshot);
+            },
+        },
         addEventListener() {},
         removeEventListener() {},
     };
@@ -224,6 +331,7 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         MutationObserver: FakeMutationObserver,
         CSSRule: { FONT_FACE_RULE: 5 },
         HTMLMediaElement: { HAVE_CURRENT_DATA: 2 },
+        performance: { now: () => clockNow },
         location: { href: 'https://example.test/prompter.html', origin: 'https://example.test' },
         getComputedStyle(node) {
             return {
@@ -244,7 +352,11 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
             cancelled.push(id);
             rafs.delete(id);
         },
-        console,
+        console: {
+            warn(...args) { warnings.push(args); },
+            error: console.error.bind(console),
+            log: console.log.bind(console),
+        },
         URLSearchParams,
         fetch(url, options) {
             fetchRequests.push(String(url));
@@ -265,10 +377,21 @@ function makeHarness({ kind = 'text', readbackError = null, styleSheets = [], fe
         scrim,
         FakeImage,
         canvas,
+        webglCalls: fakeWebGL2?.calls || null,
         svgSources,
         fetchRequests,
         fileReaderCalls,
+        reportedDiagnostics,
+        warnings,
         cancelled,
+        now() { return clockNow; },
+        advanceClock(milliseconds) { clockNow += milliseconds; },
+        get pendingSvgLoadCount() { return pendingSvgLoads.length; },
+        releaseNextSvgLoad() {
+            const release = pendingSvgLoads.shift();
+            assert.ok(release, 'an SVG image load is pending');
+            release();
+        },
         mutate(records) { deliverMutations?.(records); },
         get queuedFrames() { return rafs.size; },
         async runFrame(timestamp = 1_000) {
@@ -298,6 +421,262 @@ test('Text, Image, and Video export from their existing EC Lyrics output stages 
         assert.equal(pixels.byteLength, BYTE_LENGTH);
         assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
     }
+});
+
+test('Windows WebGL2 output packs UYVY bytes and sends UYVY metadata', async () => {
+    const readbackBytes = [0x10, 0x81, 0x82, 0x20];
+    const h = makeHarness({ kind: 'image', desktopWindows: true, webgl2: true, webglReadbackBytes: readbackBytes });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    let delivered;
+    exporter.start((pixels, info) => { delivered = { pixels, info }; });
+    await h.runFrame(1_000);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.ok(delivered, 'a WebGL2 packed frame is sent');
+    assert.equal(delivered.info.width, WIDTH);
+    assert.equal(delivered.info.height, HEIGHT);
+    assert.equal(delivered.info.format, 'uyvy');
+    assert.equal(delivered.pixels.byteLength, WIDTH * HEIGHT * 2);
+    assert.deepEqual(Array.from(delivered.pixels.subarray(0, 4)), readbackBytes);
+    assert.deepEqual(h.webglCalls.viewport, [0, 0, WIDTH / 2, HEIGHT]);
+    assert.deepEqual(h.webglCalls.readPixels.slice(0, 4), [0, 0, WIDTH / 2, HEIGHT]);
+    assert.deepEqual(h.webglCalls.textureStorage.map(call => call.slice(3)), [
+        [WIDTH, HEIGHT], [WIDTH / 2, HEIGHT],
+    ]);
+
+    const fragmentShader = h.webglCalls.shaderSources.find(source => source.includes('packedUyvy'));
+    assert.match(fragmentShader, /int pairX = int\(gl_FragCoord\.x\) \* 2;/);
+    assert.match(fragmentShader, /int row = textureSize\(uSource, 0\)\.y - 1 - int\(gl_FragCoord\.y\);/);
+    assert.match(fragmentShader, /packedUyvy = vec4\(\s*\(first\.y \+ second\.y\) \* 0\.5,\s*first\.x,\s*\(first\.z \+ second\.z\) \* 0\.5,\s*second\.x/s,
+        'each output texel is emitted in U, Y0, V, Y1 byte order');
+    assert.match(fragmentShader, /0\.182586, 0\.614231, 0\.062007/);
+    assert.match(fragmentShader, /-0\.100644, -0\.338572, 0\.439216/);
+    assert.match(fragmentShader, /0\.439216, -0\.398942, -0\.040274/);
+    await exporter.destroy();
+});
+
+test('Windows output falls back to RGBA when WebGL2 is unavailable', async () => {
+    const h = makeHarness({ kind: 'image', desktopWindows: true });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    let delivered;
+    exporter.start((pixels, info) => { delivered = { pixels, info }; });
+    await h.runFrame(1_000);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.ok(delivered);
+    assert.equal(delivered.info.format, 'rgba');
+    assert.equal(delivered.pixels.byteLength, BYTE_LENGTH);
+    assert.equal(h.warnings.length, 1, 'the UYVY packer failure is reported while this feed uses RGBA');
+    assert.match(h.warnings[0][0], /WebGL2 could not start.*using RGBA/i);
+    await exporter.destroy();
+});
+
+test('UYVY pack failure stops that feed while a fresh exporter falls back to RGBA', async () => {
+    const h = makeHarness({ kind: 'image', desktopWindows: true, webgl2: true, webglPackError: true });
+    const errors = [];
+    const uyvyExporter = h.api.create({ kind: 'image', stage: h.stage, onError: error => errors.push(error) });
+    uyvyExporter.setSession('uyvy-pack-error');
+    uyvyExporter.start(() => assert.fail('the failed UYVY frame must not be sent'));
+    await uyvyExporter.setProfiling(true, 'uyvy-pack-error');
+
+    assert.equal(uyvyExporter.getDiagnostics().pixelFormat, 'uyvy', 'the selected feed keeps its UYVY format');
+    await h.runFrame(1_000);
+
+    assert.equal(uyvyExporter.active, false, 'a pack failure stops the selected feed');
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, /could not be packed for NDI/i);
+    assert.equal(uyvyExporter.getDiagnostics().pixelFormat, 'uyvy', 'the failed feed does not change format mid-session');
+    await uyvyExporter.destroy();
+
+    const rgbaExporter = h.api.create({ kind: 'image', stage: h.stage });
+    rgbaExporter.setSession('fresh-rgba-feed');
+    let deliveredFormat = null;
+    rgbaExporter.start((_pixels, info) => { deliveredFormat = info.format; });
+    await rgbaExporter.setProfiling(true, 'fresh-rgba-feed');
+    assert.equal(rgbaExporter.getDiagnostics().pixelFormat, 'rgba', 'the module-scoped fallback applies to a new feed');
+    await h.runFrame(1_034);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(deliveredFormat, 'rgba');
+    await rgbaExporter.destroy();
+});
+
+test('non-Windows output keeps RGBA mode and metadata', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    let delivered;
+    exporter.start((pixels, info) => { delivered = { pixels, info }; });
+    await h.runFrame(1_000);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.ok(delivered);
+    assert.equal(delivered.info.format, 'rgba');
+    assert.equal(delivered.pixels.byteLength, BYTE_LENGTH);
+    assert.deepEqual(h.canvas.readbackCalls[0], [0, 0, WIDTH, HEIGHT]);
+    await exporter.destroy();
+});
+
+test('NDI profiling attaches bounded stage timings and increasing sequence numbers to frames', async () => {
+    const h = makeHarness({ kind: 'text' });
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+    exporter.setSession('profile-session');
+    exporter.start(() => 'sent');
+    await exporter.setProfiling(true, 'profile-session');
+
+    const firstPixels = await exporter.renderOnce();
+    const firstProfile = h.api.takeFrameProfile(firstPixels);
+    const secondPixels = await exporter.renderOnce();
+    const secondProfile = h.api.takeFrameProfile(secondPixels);
+
+    assert.equal(firstProfile.sequence, 1);
+    assert.equal(secondProfile.sequence, 2);
+    for (const name of ['domCloneMs', 'computedStyleMs', 'svgSerializeMs', 'svgImageLoadMs', 'canvasComposeMs', 'pixelReadbackMs', 'renderMs']) {
+        assert.ok(firstProfile[name] >= 0, `${name} is measured`);
+    }
+    assert.equal(h.api.takeFrameProfile(firstPixels), null, 'a frame profile is consumed once');
+    await exporter.destroy();
+});
+
+test('NDI profiling aggregates render stages only while the feed is active', async () => {
+    const h = makeHarness({ kind: 'text' });
+    const exporter = h.api.create({ kind: 'text', stage: h.stage });
+
+    await exporter.renderOnce();
+    assert.equal(h.api.getDiagnostics().renderedFrames, 0, 'manual renderOnce does not enter the live feed counters');
+
+    exporter.start(() => 'sent');
+    exporter.setSession('profile-session');
+    await exporter.setProfiling(true, 'profile-session');
+    await h.runFrame(1_000);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.attemptedFrames, 1);
+    assert.equal(diagnostics.renderedFrames, 1);
+    assert.equal(diagnostics.metrics.domCloneMs.samples, 1);
+    assert.equal(diagnostics.metrics.pixelReadbackMs.samples, 1);
+    assert.equal(diagnostics.metrics.renderMs.samples, 1);
+    assert.ok(diagnostics.metrics.pixelReadbackMs.p95 >= 0);
+    await exporter.destroy();
+});
+
+test('NDI video overlay metrics count only Video builds and cache hits', async () => {
+    for (const kind of ['text', 'image']) {
+        const h = makeHarness({ kind });
+        const exporter = h.api.create({ kind, stage: h.stage });
+        exporter.setSession(`${kind}-overlay-metrics`);
+        exporter.start(() => 'sent');
+        await exporter.setProfiling(true, `${kind}-overlay-metrics`);
+        await exporter.renderOnce();
+        await exporter.renderOnce();
+
+        const diagnostics = h.api.getDiagnostics();
+        assert.equal(diagnostics.videoOverlayBuilds, 0, `${kind} fallback SVG is not a Video overlay build`);
+        assert.equal(diagnostics.videoOverlayCacheHits, 0, `${kind} fallback SVG is not a Video overlay cache hit`);
+        await exporter.destroy();
+    }
+
+    const h = makeHarness({ kind: 'video' });
+    const exporter = h.api.create({ kind: 'video', stage: h.stage });
+    exporter.setSession('video-overlay-metrics');
+    exporter.start(() => 'sent');
+    await exporter.setProfiling(true, 'video-overlay-metrics');
+    await exporter.renderOnce();
+    await exporter.renderOnce();
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.videoOverlayBuilds, 1, 'Video builds its overlay once');
+    assert.equal(diagnostics.videoOverlayCacheHits, 1, 'the next Video frame reuses the cached overlay');
+    await exporter.destroy();
+});
+
+test('NDI profiling is opt-in, session-bound, and freezes a completed snapshot when stopped', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.setSession('profile-session-1');
+    exporter.start(() => 'sent');
+
+    const unprofiledPixels = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(unprofiledPixels), null);
+    const unprofiled = h.api.getDiagnostics();
+    assert.deepEqual({
+        attemptedFrames: unprofiled.attemptedFrames,
+        renderedFrames: unprofiled.renderedFrames,
+        coalescedUpdates: unprofiled.coalescedUpdates,
+        replacedFrames: unprofiled.replacedFrames,
+        acceptedFrames: unprofiled.acceptedFrames,
+        nativeBusyDrops: unprofiled.nativeBusyDrops,
+    }, {
+        attemptedFrames: 0,
+        renderedFrames: 0,
+        coalescedUpdates: 0,
+        replacedFrames: 0,
+        acceptedFrames: 0,
+        nativeBusyDrops: 0,
+    }, 'disabled profiling leaves all frame counters at zero');
+    assert.deepEqual(JSON.parse(JSON.stringify(unprofiled.metrics)), {});
+    assert.equal(await exporter.setProfiling(true, 'stale-session'), false, 'a stale session cannot enable capture');
+    assert.equal(h.api.getDiagnostics().profileActive, false);
+
+    assert.equal(await exporter.setProfiling(true, 'profile-session-1'), true);
+    const profiledPixels = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(profiledPixels).sessionId, 'profile-session-1');
+    const beforeStop = h.api.getDiagnostics();
+    assert.equal(beforeStop.profileActive, true);
+    assert.equal(beforeStop.profileCompleted, false);
+    assert.equal(beforeStop.renderedFrames, 1);
+    assert.equal(beforeStop.metrics.renderMs.samples, 1);
+
+    assert.equal(await exporter.setProfiling(false, 'profile-session-1'), true);
+    const completed = h.api.getDiagnostics();
+    assert.equal(completed.profileActive, false);
+    assert.equal(completed.profileCompleted, true);
+    assert.equal(h.reportedDiagnostics.at(-1).profileCompleted, true, 'stopping reports the completed capture');
+
+    const pixelsAfterStop = await exporter.renderOnce();
+    assert.equal(h.api.takeFrameProfile(pixelsAfterStop), null, 'frames after stop do not receive profiles');
+    const afterStop = h.api.getDiagnostics();
+    assert.equal(afterStop.renderedFrames, completed.renderedFrames);
+    assert.equal(afterStop.metrics.renderMs.samples, completed.metrics.renderMs.samples);
+    await exporter.destroy();
+});
+
+test('NDI frame age includes time blocked in rendering and sending from the first dirty update', async () => {
+    let announceSvgLoad;
+    const svgLoadStarted = new Promise(resolve => { announceSvgLoad = resolve; });
+    let announceSend;
+    const sendStarted = new Promise(resolve => { announceSend = resolve; });
+    let releaseSend;
+    const blockedSend = new Promise(resolve => { releaseSend = resolve; });
+    let capturedProfile;
+    const h = makeHarness({ kind: 'image', deferSvgLoads: true, onSvgLoadStarted: announceSvgLoad });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.setSession('age-session-1');
+    exporter.start(async pixels => {
+        capturedProfile = h.api.takeFrameProfile(pixels);
+        announceSend();
+        await blockedSend;
+        exporter.recordBridgeResult(capturedProfile, 40, 'sent');
+    });
+    await exporter.setProfiling(true, 'age-session-1');
+
+    h.advanceClock(20);
+    const renderTask = h.runFrame(1_000);
+    await svgLoadStarted;
+    h.advanceClock(30);
+    h.releaseNextSvgLoad();
+    await renderTask;
+    await sendStarted;
+
+    assert.ok(capturedProfile, 'the blocked render reaches the sender with its frame profile');
+    assert.equal(capturedProfile.frameAgeMs, 50, 'render age starts at the initial dirty update, not rasterization');
+    h.advanceClock(40);
+    releaseSend();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(capturedProfile.frameAgeMs, 90, 'send blocking is included in final frame age');
+    assert.equal(h.api.getDiagnostics().metrics.frameAgeMs.max, 90);
+    await exporter.destroy();
 });
 
 test('Video export draws the active background first, then the existing lyrics and scrim DOM snapshot', async () => {
@@ -621,6 +1000,8 @@ test('NDI renders during a blocked send and only delivers the latest waiting fra
         delivered.push(pixels[0]);
         if (delivered.length === 1) await blockedPush;
     });
+    exporter.setSession('blocked-send-session');
+    await exporter.setProfiling(true, 'blocked-send-session');
 
     for (const [index, timestamp] of [1_000, 1_034, 1_068].entries()) {
         h.canvas.pixels = new Uint8ClampedArray(BYTE_LENGTH);
@@ -630,6 +1011,12 @@ test('NDI renders during a blocked send and only delivers the latest waiting fra
     }
     assert.equal(h.canvas.readbackCalls.length, 3, 'capture continues while delivery is pending');
     assert.deepEqual(delivered, [1], 'only one native call runs at a time');
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.renderedFrames, 3);
+    assert.equal(diagnostics.replacedFrames, 1, 'the intermediate pending frame is counted as replaced');
+    assert.equal(diagnostics.queueDepth, 1, 'at most one fresh pending frame is retained');
+    assert.equal(diagnostics.inFlight, true, 'the first native callback remains in flight');
 
     releasePush();
     await new Promise(resolve => setImmediate(resolve));

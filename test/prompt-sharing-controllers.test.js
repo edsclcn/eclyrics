@@ -323,6 +323,7 @@ function makeWindowsBroadcastBridge() {
         bridge: {
             isTauri: true,
             isWindows: true,
+            mountNdiDiagnosticsControls() { return { refresh() {} }; },
             async listOutputMonitors() { return []; },
             openImageOutput() { state.imageOpen = true; return imagePopup; },
             isImageOutputOpen() { return state.imageOpen; },

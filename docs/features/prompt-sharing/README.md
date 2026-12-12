@@ -138,7 +138,29 @@ remote video that does not allow canvas access can fail with a CORS error.
 The Browser **Broadcast link** and **External display** paths keep using their
 existing renderers and transports. The exporter script is included on the three
 prompt pages but starts only when the Tauri controller starts an NDI feed. It
-does not change browser sharing or browser cache behavior.
+does not change browser sharing or browser cache behavior. Profiling controls
+appear only in the Windows Tauri controller while the corresponding NDI feed is
+active; there is no browser NDI output or browser profiling UI.
+
+### Capture an NDI performance report
+
+With the NDI feed running in the Windows app, use **Start capture** in its
+**Performance capture** section. Let the prompt run for a few seconds, choose
+**Stop capture**, then choose **Copy report** or **Save JSON**. A report is tied
+to that Text, Image, or Video feed session. Profiling is off by default, so it
+adds no timing collection until explicitly started.
+
+The prompt-side report includes renderer stage timings, frame pacing and age,
+cache counts, queue/replacement counts, and the Tauri invoke round-trip. Native
+metrics include the raw frame copy, worker wait, NDI SDK submit-call, accepted
+and dropped frames, and service timing. The summaries include sample count,
+average, p50, p95, p99, and maximum. Frontend and native timings use separate
+process clocks; do not add their percentiles as if they were a single end-to-end
+measurement. SDK submit-call duration is not the same as the time a receiver
+displays a frame. The local JSON report contains timing, counter, and session
+data, not lyric content, and is not uploaded by the app. Confirm smoothness and
+low latency with a live Windows 10/11 capture in vMix; the report by itself
+cannot measure receiver arrival or presentation time.
 
 The Windows review and release workflows stage the official NDI 6 Runtime and
 bundle its x64 DLL and runtime license notices with the app, along with the EC
@@ -154,21 +176,23 @@ Runtime installed on the development machine or `NDI_RUNTIME_DIR`,
 include or support NDI. The full NDI Tools suite is a separate optional
 download from the [official NDI Tools page](https://ndi.video/tools/).
 
-Earlier Windows review and draft-release installers were built before the
-current unified chooser and 1080p30 target. They do not include this change and
-should not be used to validate it. In the current worktree, 133 focused
-controller, chooser, UI, exporter, and bridge checks passed, as did 7 targeted
-NDI runtime checks. Four temp-directory configuration checks and the full
-`npm test` run could not complete because the host filesystem ran out of space.
-Rust tests could not start for the same reason. These code checks do not compile
-the Windows-only NDI FFI or prove pixel parity, WebView repaint while covered,
-NDI runtime loading, vMix discovery, or actual receiver smoothness. A new
-Windows review build and hands-on vMix check are still required.
+In the current worktree, focused NDI JavaScript tests passed (32/32), focused
+Tauri bridge tests passed (10/10), root `npm test` passed (316/316), and
+`git diff --check` passed. Rust NDI tests were not completed after this
+profiling refactor: compilation was stopped when free disk space approached the
+safety limit, and generated Cargo artifacts were cleaned. This Mac cannot run a
+local Windows cross-target build because the Windows/MSVC SDK headers are
+unavailable. The Windows review workflow did build an unsigned installer
+successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
+but it has not been installed or manually tested. The successful build does not
+prove pixel parity, covered-window repaint, NDI runtime loading, vMix discovery,
+or receiver smoothness; hands-on Windows/vMix checks are still required.
 
-Before calling NDI ready, install the new review build on Windows 10/11,
-ideally on a machine without NDI Runtime or NDI Tools installed. Add each of
-the three sources in vMix. Check that Text scrolling, Image
-scrolling/selection, and Video playback/cues update, including while the
+Before calling NDI ready, install the unsigned review installer from the
+[successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)
+and test it on Windows 10/11, ideally on a machine without NDI Runtime or NDI
+Tools installed. Add each of the three sources in vMix. Check that Text scrolling,
+Image scrolling/selection, and Video playback/cues update, including while the
 prompt window is covered. Compare the NDI image with the same on-screen prompt
 and note frame cadence and resource use. NDI behavior remains unverified until
 these Windows checks pass.
@@ -209,14 +233,15 @@ the app to build but keeps the default prompt-sharing config; desktop links may
 not connect. The Windows review and release workflows inject this value from
 the GitHub Actions variable `EC_LYRICS_SHARE_ENDPOINT`.
 
-Current checks in this worktree: 133 focused tests and 7 targeted NDI runtime
-tests passed. The full `npm test` suite, four configuration tests that create OS
-temporary directories, and Rust tests were blocked by host `ENOSPC` (about
-126 MiB free on a full volume). `git diff --check` passed. These results do not
-replace a clean Windows/vMix check or a Brave two-device link check. NDI
-runtime/vMix behavior remains unverified, and the production Worker origin
-allowlist still needs deployment before desktop Broadcast links are confirmed
-live.
+Current checks in this worktree: focused NDI JavaScript tests 32/32, focused
+Tauri bridge tests 10/10, and root `npm test` 316/316 passed. `git diff --check`
+passed. Rust NDI tests were not completed after this refactor because the build
+was stopped near the host's low-disk safety limit; generated artifacts were
+cleaned. The Windows cross-target check is also unverified because MSVC SDK
+headers are unavailable on this Mac. These automated checks do not replace a
+Windows/vMix test or a Brave two-device browser-link test. NDI receiver behavior
+remains unverified; the production Worker origin allowlist still needs
+deployment before desktop Broadcast links are confirmed live.
 
 ## Implementation references
 
