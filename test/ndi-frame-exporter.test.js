@@ -537,6 +537,28 @@ test('NDI profiling attaches bounded stage timings and increasing sequence numbe
     await exporter.destroy();
 });
 
+test('NDI diagnostics distinguish shared, raw, and raw-fallback frame deliveries', async () => {
+    const h = makeHarness({ kind: 'image' });
+    const exporter = h.api.create({ kind: 'image', stage: h.stage });
+    exporter.setSession('transport-session');
+    exporter.start(() => 'sent');
+    await exporter.setProfiling(true, 'transport-session');
+
+    for (const transport of ['shared', 'raw', 'raw-fallback']) {
+        const pixels = await exporter.renderOnce();
+        const frameProfile = h.api.takeFrameProfile(pixels);
+        assert.equal(frameProfile.sessionId, 'transport-session');
+        exporter.recordBridgeResult(frameProfile, 1, 'sent', transport);
+    }
+
+    const diagnostics = h.api.getDiagnostics();
+    assert.equal(diagnostics.sharedTransportSuccesses, 1);
+    assert.equal(diagnostics.rawTransportSuccesses, 2, 'fallback frames are included in raw successes');
+    assert.equal(diagnostics.sharedTransportFallbacks, 1);
+    assert.equal(diagnostics.acceptedFrames, 3);
+    await exporter.destroy();
+});
+
 test('NDI profiling aggregates render stages only while the feed is active', async () => {
     const h = makeHarness({ kind: 'text' });
     const exporter = h.api.create({ kind: 'text', stage: h.stage });

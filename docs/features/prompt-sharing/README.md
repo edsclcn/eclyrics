@@ -105,22 +105,33 @@ the source. The sender is configured for 1920×1080 at 30 fps.
 
 NDI uses EC Lyrics' existing prompt output as its content and styling source.
 [`public/js/core/ndi-frame-exporter.js`](../../../public/js/core/ndi-frame-exporter.js)
-renders the current Text, Image, or Video output DOM into 1920×1080 RGBA
-pixels. For Video, it draws the active video frame and composites the existing
-lyric and dimming layers. The output page sends those pixels to
-[`desktop/src/ndi_capture.rs`](../../../desktop/src/ndi_capture.rs) as a raw
-binary Tauri IPC body; the frame is not base64-encoded or serialized as JSON.
-The native command validates the output type, session, dimensions, format, and
-frame length before sending it to NDI. A busy sender drops an arriving frame
-instead of queuing stale frames. The first successful native send marks the
-feed as active.
+renders the current Text, Image, or Video output DOM into a 1920×1080 frame.
+For Video, it draws the active video frame and composites the existing lyric
+and dimming layers. The selected prompt window must remain open; the exporter
+still runs in that window.
+
+On Windows, WebView2 shared memory carries UYVY frames when the shared-buffer
+interface is available. The controller creates one 4,147,200-byte slot for the
+active feed. The prompt copies each packed frame into that slot, then invokes
+[`ndi_push_shared_frame`](../../../desktop/src/ndi_capture.rs) with only the
+output kind, session, sequence, slot, size, and format. Rust validates that
+metadata and copies the frame into native-owned memory before sending it to
+NDI. The exporter awaits each send and keeps only the newest frame pending, so
+the shared slot is not reused while Rust is copying it.
+
+This removes the multi-megabyte pixel payload from the per-frame Tauri invoke
+when shared memory is active; it still performs a JavaScript-to-shared-memory
+copy and a shared-memory-to-native-memory copy. If buffer setup or transfer is
+unavailable, the app keeps the existing raw-frame `ndi_push_frame` path as a
+fallback. RGBA remains available if WebGL2 cannot initialize. A busy sender
+drops an arriving frame instead of queuing stale frames. The first successful
+native send marks the feed as active.
 
 The exporter caps capture at 30 fps and the native sender advertises 30 fps.
-Reducing the target cadence is intended to reduce stale work and improve
-smoothness, but actual receiver cadence, latency, CPU/memory use, and visual
-equality with the on-screen prompt have not been measured on Windows. A
-1920×1080 RGBA frame is about 7.9 MiB, so 30 frames per second moves about
-237 MiB/s (249 MB/s) before IPC overhead. Frames come from the prompt WebView, so continued
+The shared buffer is intended to reduce transfer overhead, but this branch has
+no Windows/vMix measurement showing a frame-rate or latency improvement. CPU
+and memory use, receiver cadence, and visual equality with the on-screen
+prompt also remain unmeasured. Frames come from the prompt WebView, so continued
 updates while the window is covered or minimized also need a Windows 10/11
 check. Tauri's
 `backgroundThrottling: 'disabled'` option is passed to the output windows, but
@@ -153,14 +164,17 @@ adds no timing collection until explicitly started.
 The prompt-side report includes renderer stage timings, frame pacing and age,
 cache counts, queue/replacement counts, and the Tauri invoke round-trip. Native
 metrics include the raw frame copy, worker wait, NDI SDK submit-call, accepted
-and dropped frames, and service timing. The summaries include sample count,
-average, p50, p95, p99, and maximum. Frontend and native timings use separate
-process clocks; do not add their percentiles as if they were a single end-to-end
-measurement. SDK submit-call duration is not the same as the time a receiver
-displays a frame. The local JSON report contains timing, counter, and session
-data, not lyric content, and is not uploaded by the app. Confirm smoothness and
-low latency with a live Windows 10/11 capture in vMix; the report by itself
-cannot measure receiver arrival or presentation time.
+and dropped frames, and service timing. Frontend counters show
+`sharedTransportSuccesses`, `rawTransportSuccesses`, and
+`sharedTransportFallbacks`, so the report shows whether shared memory or raw
+transport was used. The summaries include sample count, average, p50, p95, p99,
+and maximum. Frontend and native timings use separate process clocks; do not
+add their percentiles as if they were a single end-to-end measurement. SDK
+submit-call duration is not the same as the time a receiver displays the frame.
+The local JSON report contains timing, counter, and session data, not lyric
+content, and is not uploaded by the app. Confirm smoothness and low latency with
+a live Windows 10/11 capture in vMix; the report by itself cannot measure
+receiver arrival or presentation time.
 
 The Windows review and release workflows stage the official NDI 6 Runtime and
 bundle its x64 DLL and runtime license notices with the app, along with the EC
@@ -176,26 +190,23 @@ Runtime installed on the development machine or `NDI_RUNTIME_DIR`,
 include or support NDI. The full NDI Tools suite is a separate optional
 download from the [official NDI Tools page](https://ndi.video/tools/).
 
-In the current worktree, focused NDI JavaScript tests passed (32/32), focused
-Tauri bridge tests passed (10/10), root `npm test` passed (316/316), and
-`git diff --check` passed. Rust NDI tests were not completed after this
-profiling refactor: compilation was stopped when free disk space approached the
-safety limit, and generated Cargo artifacts were cleaned. This Mac cannot run a
-local Windows cross-target build because the Windows/MSVC SDK headers are
-unavailable. The Windows review workflow did build an unsigned installer
-successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
-but it has not been installed or manually tested. The successful build does not
-prove pixel parity, covered-window repaint, NDI runtime loading, vMix discovery,
-or receiver smoothness; hands-on Windows/vMix checks are still required.
+On branch `codex/ndi-shared-buffer`, focused bridge tests passed (15/15) and
+exporter tests passed (27/27), including transport counters and latest-frame
+coalescing. Changed JavaScript syntax checks and `git diff --check` passed via
+the bundled Node runner. Local host and Windows-target Cargo checks could not
+complete because the machine ran out of disk space. This branch has not yet had
+a Windows CI build, and no fresh Windows/vMix performance report exists. The
+shared-buffer change is not verified for receiver cadence, visual parity,
+covered-window repaint, NDI discovery, CPU use, or memory use.
 
-Before calling NDI ready, install the unsigned review installer from the
-[successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)
-and test it on Windows 10/11, ideally on a machine without NDI Runtime or NDI
-Tools installed. Add each of the three sources in vMix. Check that Text scrolling,
-Image scrolling/selection, and Video playback/cues update, including while the
-prompt window is covered. Compare the NDI image with the same on-screen prompt
-and note frame cadence and resource use. NDI behavior remains unverified until
-these Windows checks pass.
+Before calling NDI ready, run the Windows review workflow for this branch and
+install its artifact on Windows 10/11, ideally on a machine without NDI Runtime
+or NDI Tools installed. Add each of the three sources in vMix. Check that Text
+scrolling, Image scrolling/selection, and Video playback/cues update, including
+while the prompt window is covered. Compare the NDI image with the same on-screen
+prompt and note frame cadence and resource use. Capture a fresh report for each
+mode and confirm the shared transport counters are increasing with no fallbacks.
+NDI behavior remains unverified until these Windows checks pass.
 
 ## Local checks and setup
 

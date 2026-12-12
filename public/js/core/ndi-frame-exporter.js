@@ -61,6 +61,9 @@
             replacedFrames: 0,
             nativeBusyDrops: 0,
             acceptedFrames: 0,
+            sharedTransportSuccesses: 0,
+            rawTransportSuccesses: 0,
+            sharedTransportFallbacks: 0,
             textLayerBuilds: 0,
             textLayerCacheHits: 0,
             videoOverlayBuilds: 0,
@@ -1055,15 +1058,21 @@
                 }
                 return value;
             },
-            recordBridgeResult(frameProfile, duration, result) {
+            recordBridgeResult(frameProfile, duration, result, transport = 'raw') {
                 if (!frameProfile || frameProfile.sessionId !== sessionId) return;
                 frameProfile.jsInvokeRoundTripMs = duration;
                 frameProfile.nativeQueueResult = result;
+                frameProfile.transport = transport;
                 frameProfile.frameAgeMs = monotonicNow() - frameProfile.frameStartAt;
                 profile.add('jsInvokeRoundTripMs', duration);
                 profile.add('frameAgeMs', frameProfile.frameAgeMs);
                 if (result === 'droppedBusy') profile.counters.nativeBusyDrops++;
                 else if (result === 'sent') profile.counters.acceptedFrames++;
+                if (result === 'sent' && transport === 'shared') profile.counters.sharedTransportSuccesses++;
+                if (result === 'sent' && (transport === 'raw' || transport === 'raw-fallback')) {
+                    profile.counters.rawTransportSuccesses++;
+                }
+                if (transport === 'raw-fallback') profile.counters.sharedTransportFallbacks++;
                 const now = monotonicNow();
                 if (reportAt === 0 || now - reportAt >= PROFILE_REPORT_INTERVAL_MS) {
                     reportAt = now;
@@ -1152,8 +1161,8 @@
         width: WIDTH,
         height: HEIGHT,
         takeFrameProfile(pixels) { return activeExporter?.takeFrameProfile(pixels) || null; },
-        recordBridgeResult(frameProfile, duration, result) {
-            activeExporter?.recordBridgeResult(frameProfile, duration, result);
+        recordBridgeResult(frameProfile, duration, result, transport) {
+            activeExporter?.recordBridgeResult(frameProfile, duration, result, transport);
         },
         getDiagnostics() { return activeExporter?.getDiagnostics() || null; },
         setSession(value) { activeExporter?.setSession(value); },

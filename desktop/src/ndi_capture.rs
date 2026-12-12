@@ -5,15 +5,18 @@
 //! do not affect NDI output.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+
+#[cfg(windows)]
+use crate::ndi_shared_buffer::SharedFrameBuffer;
 
 #[cfg(windows)]
 use std::time::Instant;
 
 #[cfg(any(windows, test))]
-const FRAME_WIDTH: u32 = 1920;
+pub(crate) const FRAME_WIDTH: u32 = 1920;
 #[cfg(any(windows, test))]
-const FRAME_HEIGHT: u32 = 1080;
+pub(crate) const FRAME_HEIGHT: u32 = 1080;
 #[cfg(any(windows, test))]
 const FRAME_RATE: i32 = 30;
 #[cfg(any(windows, test))]
@@ -21,7 +24,7 @@ const BYTES_PER_PIXEL: usize = 4;
 #[cfg(any(windows, test))]
 const FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * BYTES_PER_PIXEL;
 #[cfg(any(windows, test))]
-const UYVY_FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 2;
+pub(crate) const UYVY_FRAME_BYTE_LEN: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 2;
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +90,23 @@ pub(crate) enum NdiFramePushResult {
 }
 
 impl OutputKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+
+    #[cfg(windows)]
+    fn window_label(self) -> &'static str {
+        match self {
+            Self::Text => "text-prompter",
+            Self::Image => "image-prompter",
+            Self::Video => "video-prompter",
+        }
+    }
+
     #[cfg(any(windows, test))]
     fn from_header(value: &str) -> Result<Self, String> {
         match value {
@@ -186,6 +206,44 @@ pub(crate) fn ndi_start_output(
     {
         let _ = (app, manager, kind, source_name);
         Err("NDI output is currently available on Windows 10/11 only.".to_owned())
+    }
+}
+
+/// Create and expose one UYVY frame slot to the trusted output WebView.
+#[tauri::command]
+pub(crate) fn ndi_create_shared_buffer(
+    app: AppHandle,
+    manager: State<'_, NdiManager>,
+    kind: OutputKind,
+    session_id: String,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let output = manager
+            .windows
+            .lock()
+            .map_err(|_| "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned())?
+            .output(kind)?;
+        if output.session_id() != session_id {
+            return Err("This NDI output has already restarted.".to_owned());
+        }
+        drop(output);
+
+        let window = app
+            .get_webview_window(kind.window_label())
+            .ok_or_else(|| "Open the prompt before starting its NDI feed.".to_owned())?;
+        let shared_buffer = SharedFrameBuffer::create(&window, kind, &session_id)?;
+        manager
+            .windows
+            .lock()
+            .map_err(|_| "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned())?
+            .attach_shared_buffer(kind, &session_id, std::sync::Arc::new(shared_buffer))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (app, manager, kind, session_id);
+        Err("NDI shared buffers are available in the Windows app.".to_owned())
     }
 }
 
@@ -314,6 +372,87 @@ pub(crate) async fn ndi_push_frame(
     #[cfg(not(windows))]
     {
         let _ = (request, manager);
+        Err("NDI output is currently available on Windows 10/11 only.".to_owned())
+    }
+}
+
+/// Copy one completed UYVY slot from WebView2 shared memory and send it to NDI.
+#[tauri::command]
+pub(crate) async fn ndi_push_shared_frame(
+    window: tauri::WebviewWindow,
+    manager: State<'_, NdiManager>,
+    kind: OutputKind,
+    session_id: String,
+    sequence: Option<u64>,
+    slot: usize,
+    width: u32,
+    height: u32,
+    format: String,
+) -> Result<NdiFramePushResult, String> {
+    #[cfg(windows)]
+    {
+        if window.label() != kind.window_label() {
+            return Err("NDI frames can only be sent by their matching prompt window.".to_owned());
+        }
+        let format = NdiPixelFormat::from_header(&format)?;
+        if format != NdiPixelFormat::Uyvy {
+            return Err("The NDI shared buffer only accepts UYVY frames.".to_owned());
+        }
+        format.validate(width, height, UYVY_FRAME_BYTE_LEN)?;
+
+        let output = {
+            let manager = manager.windows.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            manager.output(kind)?
+        };
+        let profile_enabled = output.profiling_enabled();
+        let request_received_at = profile_enabled.then(Instant::now);
+        let permit = output.try_reserve_frame(&session_id, sequence, profile_enabled)?;
+        let Some(permit) = permit else {
+            return Ok(NdiFramePushResult::DroppedBusy);
+        };
+        output.lock_frame_format(&session_id, format)?;
+
+        let copy_started_at = profile_enabled.then(Instant::now);
+        let pixels = output.copy_shared_frame(&session_id, slot)?;
+        let raw_copy_ms =
+            copy_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
+        let queued_at = profile_enabled.then(Instant::now);
+        let send_output = std::sync::Arc::clone(&output);
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            let worker_wait_ms =
+                queued_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
+            let ndi_sdk_submit_ms =
+                send_output.send_frame(&session_id, pixels, format, profile_enabled)?;
+            Ok::<_, String>(NativeFrameTimings {
+                worker_wait_ms,
+                ndi_sdk_submit_ms,
+            })
+        })
+        .await
+        .map_err(|_| "NDI could not send the prompt frame. Try again.".to_owned())?;
+        let timings = result?;
+        if profile_enabled {
+            output.record_accepted(
+                sequence,
+                raw_copy_ms.unwrap_or_default(),
+                timings.worker_wait_ms.unwrap_or_default(),
+                timings.ndi_sdk_submit_ms.unwrap_or_default(),
+                request_received_at
+                    .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(NdiFramePushResult::Sent)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            window, manager, kind, session_id, sequence, slot, width, height, format,
+        );
         Err("NDI output is currently available on Windows 10/11 only.".to_owned())
     }
 }
@@ -704,6 +843,8 @@ mod windows_backend {
         output: Mutex<ActiveNdiOutput>,
         in_flight: Arc<AtomicBool>,
         kind: OutputKind,
+        #[cfg(windows)]
+        shared_buffer: Mutex<Option<Arc<SharedFrameBuffer>>>,
         profile: Mutex<OutputProfile>,
         profiling_enabled: AtomicBool,
     }
@@ -717,13 +858,90 @@ mod windows_backend {
                 output: Mutex::new(output),
                 in_flight: Arc::new(AtomicBool::new(false)),
                 kind,
+                #[cfg(windows)]
+                shared_buffer: Mutex::new(None),
                 profile: Mutex::new(OutputProfile::default()),
                 profiling_enabled: AtomicBool::new(false),
             }
         }
 
+        #[cfg(windows)]
+        pub(super) fn attach_shared_buffer(
+            &self,
+            expected_session_id: &str,
+            shared_buffer: Arc<SharedFrameBuffer>,
+        ) -> Result<(), String> {
+            if expected_session_id != self.session_id {
+                return Err("This NDI output has already restarted.".to_owned());
+            }
+            if shared_buffer.kind() != self.kind
+                || shared_buffer.session_id() != expected_session_id
+            {
+                return Err(
+                    "This NDI shared buffer belongs to a different output session.".to_owned(),
+                );
+            }
+
+            let output = self.output.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            if !output.active || output.session_id != expected_session_id {
+                return Err(
+                    "This NDI output has stopped. Start it again to send frames.".to_owned(),
+                );
+            }
+            let mut current = self.shared_buffer.lock().map_err(|_| {
+                "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+            })?;
+            if current.is_some() {
+                return Err(
+                    "The NDI shared buffer is already active. Restart the feed to replace it."
+                        .to_owned(),
+                );
+            }
+            *current = Some(shared_buffer);
+            drop(current);
+            drop(output);
+            Ok(())
+        }
+
+        #[cfg(windows)]
+        pub(super) fn copy_shared_frame(
+            &self,
+            expected_session_id: &str,
+            slot: usize,
+        ) -> Result<Vec<u8>, String> {
+            if expected_session_id != self.session_id {
+                return Err("This NDI output has already restarted.".to_owned());
+            }
+            let shared_buffer = self
+                .shared_buffer
+                .lock()
+                .map_err(|_| {
+                    "NDI output is unavailable. Restart EC Lyrics and try again.".to_owned()
+                })?
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "The NDI shared frame buffer is not ready.".to_owned())?;
+            shared_buffer.copy_frame(self.kind, expected_session_id, slot)
+        }
+
+        #[cfg(windows)]
+        fn release_shared_buffer(&self) {
+            let shared_buffer = self
+                .shared_buffer
+                .lock()
+                .ok()
+                .and_then(|mut shared_buffer| shared_buffer.take());
+            drop(shared_buffer);
+        }
+
         pub(super) fn profiling_enabled(&self) -> bool {
             self.profiling_enabled.load(Ordering::Acquire)
+        }
+
+        pub(super) fn session_id(&self) -> &str {
+            &self.session_id
         }
 
         pub(super) fn lock_frame_format(
@@ -1006,6 +1224,17 @@ mod windows_backend {
                 .ok_or_else(|| "Start the NDI feed before sending prompt frames.".to_owned())
         }
 
+        #[cfg(windows)]
+        pub(super) fn attach_shared_buffer(
+            &self,
+            kind: OutputKind,
+            session_id: &str,
+            shared_buffer: Arc<SharedFrameBuffer>,
+        ) -> Result<(), String> {
+            self.output(kind)?
+                .attach_shared_buffer(session_id, shared_buffer)
+        }
+
         pub(super) fn diagnostics(&self) -> super::NdiDiagnostics {
             let outputs = self
                 .outputs
@@ -1049,6 +1278,8 @@ mod windows_backend {
             }
 
             output.complete_profile();
+            #[cfg(windows)]
+            output.release_shared_buffer();
             let snapshot = output.diagnostics();
             if snapshot.profile_completed {
                 self.completed_outputs.insert(kind, snapshot);

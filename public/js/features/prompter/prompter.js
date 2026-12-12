@@ -228,13 +228,15 @@ async function stopTextNdiFrames(sessionId = ndiFrameSessionId) {
     ndiFrameSessionId = null;
     ndiFirstFrameSent = false;
     await exporter?.stopAndWait?.().catch(() => {});
-    exporter?.destroy();
+    await exporter?.destroy?.();
+    tauriTextBridge.releaseNdiFrameBuffer?.(sessionId);
 }
 
 async function startTextNdiFrames(sessionId) {
     if (!tauriTextBridge || typeof sessionId !== 'string' || !sessionId) return;
     await stopTextNdiFrames();
     try {
+        tauriTextBridge.prepareNdiFrameSession?.(sessionId);
         const exporter = window.eclyricsNdiFrameExporter.create({
             kind: 'text',
             stage: prompterContainer,
@@ -268,6 +270,7 @@ async function startTextNdiFrames(sessionId) {
             message: error?.message || 'EC Lyrics could not start the Text NDI output.',
         });
         await stopTextNdiFrames(sessionId);
+        tauriTextBridge.releaseNdiFrameBuffer?.(sessionId);
     }
 }
 

@@ -20,6 +20,8 @@ tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
+webview2-com = "0.39.1"
+windows = "0.62"
 
 [profile.release]
 lto = true

@@ -280,8 +280,12 @@ Tauri app, it also shows **NDI feed**; NDI is enabled only on Windows.
   WebGL2 cannot initialize, that feed uses RGBA. The exporter can render during
   a send and keeps only the newest frame waiting to go out. The Windows sender
   uses the NDI SDK’s asynchronous send when available. Keep the selected prompt
-  open while broadcasting. Receiver cadence, latency, and resource use still
-  need Windows testing.
+  open while broadcasting. On Windows WebView2, NDI uses one shared UYVY frame
+  slot when supported: the prompt copies a frame into shared memory and sends
+  only metadata through Tauri, then Rust copies it into native-owned memory.
+  Raw-frame Tauri transfer remains the fallback. This removes the large pixel
+  payload from the supported path, but has no measured speed or latency result
+  yet. Receiver cadence and resource use still need Windows testing.
 
 Text and Video render self-contained SVG overlays. The exporter embeds
 same-origin background images and active fonts as data URLs so canvas readback
@@ -300,6 +304,17 @@ frame-rate or latency improvement. If WebGL2 cannot initialize, that feed uses
 RGBA. If packing or readback fails after startup, EC Lyrics stops the current
 feed rather than switching formats mid-session. A fresh feed started in the
 same prompt document then uses RGBA.
+
+For the shared-memory path, the controller creates one 4,147,200-byte WebView2
+buffer per feed and sends it to the prompt WebView. The prompt writes the UYVY
+frame into that slot and invokes `ndi_push_shared_frame` with its session and
+frame metadata. The native command validates the sender, session, dimensions,
+format, and slot, then copies the bytes into native-owned storage before the
+next write. The existing exporter allows only one bridge callback in flight and
+keeps the newest pending rendered frame. If WebView2 setup or a shared transfer
+fails, the bridge falls back to `ndi_push_frame`, which sends raw frame bytes.
+There is still a JavaScript-to-shared-buffer copy and a native copy; this is not
+a zero-copy path.
 
 Image Lyrics draws the uploaded image directly into the frame at its displayed
 position and scroll offset. The exporter paces frames at up to 30 fps, and the
@@ -320,9 +335,12 @@ SVG creation and rasterization, canvas composition and pixel readback), UYVY
 GPU packing (`uyvyPackMs`) and GPU buffer readback (`uyvyReadbackMs`), frame
 pacing and age, cache use, queued/replaced frames, and native busy drops. It
 also includes the Tauri invoke round-trip and native frame-copy, worker-wait,
-NDI SDK submit-call, and service timings. The invoke round-trip measures the
-desktop bridge call, and the SDK submit timing measures the duration of the SDK
-send call; neither measures when a receiver such as vMix displays the frame.
+NDI SDK submit-call, and service timings. Frontend counters show
+`sharedTransportSuccesses`, `rawTransportSuccesses`, and
+`sharedTransportFallbacks`, so a report can confirm whether shared memory was
+used or the raw path took over. The invoke round-trip measures the desktop
+bridge call, and the SDK submit timing measures the duration of the SDK send
+call; neither measures when a receiver such as vMix displays the frame.
 Frontend and native timing summaries come from separate process clocks and are
 not end-to-end timestamps. The local JSON report contains timing, counter, and
 session data, not lyric content, and is not uploaded by the app. Use a Windows
@@ -433,27 +451,25 @@ video bytes at the same URL.
 
 ## Validation status
 
-On branch `codex/ndi-pipeline-profiling`, focused NDI JavaScript tests passed
-(32/32), the focused Tauri bridge tests passed (10/10), the root `npm test`
-suite passed (316/316), and `git diff --check` passed. Rust NDI tests were not
-completed after the profiling changes: their build was stopped when free disk
-space approached the safety limit, then generated Cargo artifacts were cleaned.
-This Mac cannot run a local Windows cross-target build because the Windows/MSVC
-SDK headers are unavailable. The Windows review workflow did build an unsigned
-installer successfully for commit `b84392d` ([workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946)),
-but the installer has not been installed or manually tested. No live NDI/vMix
-result is verified.
+On branch `codex/ndi-shared-buffer`, focused bridge tests passed (15/15) and
+exporter tests passed (27/27), including transport counters and latest-frame
+coalescing. Changed JavaScript syntax checks and `git diff --check` passed via
+the bundled Node runner. Local host and Windows-target Cargo checks could not
+complete because the machine ran out of disk space. This branch has not yet had
+a Windows CI build, and no fresh Windows/vMix performance report exists. The
+shared-buffer change is not verified for receiver cadence, visual parity,
+covered-window repaint, NDI discovery, CPU use, or memory use.
 
 The exporter tests use a fake WebGL2 context to check the packing path and frame
 metadata. They do not prove actual GPU output, driver behavior, or smoother
 vMix cadence. A live Windows 10/11 test is still required.
 
-Earlier review and v0.1.4 draft installers were built before the direct-frame
-NDI implementation and are stale for this change. The current unsigned review
-installer is available in the [successful Windows workflow run](https://github.com/edsclcn/eclyrics/actions/runs/48858022946),
-but still needs to be installed and manually tested. The browser links also need
-a Brave two-device check against the configured Worker before they are
-considered manually verified for this branch.
+Earlier review installers, including the workflow artifact from commit
+`b84392d`, predate this shared-buffer implementation and are not evidence for
+this branch. Dispatch the Windows review workflow against
+`codex/ndi-shared-buffer` before testing the new transport. The browser links
+still need a Brave two-device check against the configured Worker before they
+are considered manually verified for this branch.
 
 Before calling NDI ready, test the Windows 10/11 app, ideally on a machine
 without NDI Runtime or NDI Tools installed. Open Text, Image, and Video prompts,

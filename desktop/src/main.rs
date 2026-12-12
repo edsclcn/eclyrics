@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ndi_capture;
+#[cfg(windows)]
+mod ndi_shared_buffer;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -395,6 +397,8 @@ fn main() {
             desktop_updater_enabled,
             open_ndi_runtime_page,
             ndi_capture::ndi_start_output,
+            ndi_capture::ndi_create_shared_buffer,
+            ndi_capture::ndi_push_shared_frame,
             ndi_capture::ndi_get_diagnostics,
             ndi_capture::ndi_set_profiling,
             ndi_capture::ndi_push_frame,

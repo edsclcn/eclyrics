@@ -23,6 +23,83 @@
     const isTextOutput = currentWindow.label === OUTPUT_LABEL;
     const isImageOutput = currentWindow.label === IMAGE_OUTPUT_LABEL;
     const isVideoOutput = currentWindow.label === VIDEO_OUTPUT_LABEL;
+    const isWindows = /windows/i.test(window.navigator.userAgent);
+    const ndiSharedFrameBuffers = new Map();
+    let activeNdiFrameSessionId = null;
+
+    function releaseNdiSharedBuffer(sessionId) {
+        const shared = ndiSharedFrameBuffers.get(sessionId);
+        if (!shared) return;
+        ndiSharedFrameBuffers.delete(sessionId);
+        if (shared.pendingReleaseTimer !== null) clearTimeout(shared.pendingReleaseTimer);
+        try {
+            shared.webview.releaseBuffer(shared.arrayBuffer);
+        } catch (error) {
+            console.warn('eclyrics: could not release the NDI shared frame buffer', error);
+        }
+    }
+
+    function setNdiFrameSession(sessionId) {
+        activeNdiFrameSessionId = sessionId;
+        for (const existingSessionId of ndiSharedFrameBuffers.keys()) {
+            if (existingSessionId !== sessionId) releaseNdiSharedBuffer(existingSessionId);
+        }
+        const shared = ndiSharedFrameBuffers.get(sessionId);
+        if (shared && shared.pendingReleaseTimer !== null) {
+            clearTimeout(shared.pendingReleaseTimer);
+            shared.pendingReleaseTimer = null;
+        }
+    }
+
+    const outputKind = isTextOutput ? 'text' : isImageOutput ? 'image' : isVideoOutput ? 'video' : null;
+    const webview = outputKind && isWindows ? window.chrome?.webview : null;
+    if (webview && typeof webview.addEventListener === 'function') {
+        webview.addEventListener('sharedbufferreceived', event => {
+            let arrayBuffer;
+            try {
+                arrayBuffer = event.getBuffer();
+            } catch (error) {
+                console.warn('eclyrics: could not access the NDI shared frame buffer', error);
+                return;
+            }
+
+            const metadata = event.additionalData;
+            const byteLength = 1920 * 1080 * 2;
+            const valid = metadata?.type === 'eclyrics-ndi-frame-buffer'
+                && metadata.kind === outputKind
+                && typeof metadata.sessionId === 'string'
+                && metadata.width === 1920
+                && metadata.height === 1080
+                && metadata.format === 'uyvy'
+                && metadata.slotBytes === byteLength
+                && metadata.slotCount === 1
+                && arrayBuffer instanceof ArrayBuffer
+                && arrayBuffer.byteLength === byteLength;
+            if (!valid) {
+                try { webview.releaseBuffer(arrayBuffer); } catch {}
+                return;
+            }
+
+            if (activeNdiFrameSessionId && metadata.sessionId !== activeNdiFrameSessionId) {
+                try { webview.releaseBuffer(arrayBuffer); } catch {}
+                return;
+            }
+            releaseNdiSharedBuffer(metadata.sessionId);
+            const shared = {
+                arrayBuffer,
+                bytes: new Uint8Array(arrayBuffer),
+                webview,
+                failed: false,
+                pendingReleaseTimer: null,
+            };
+            if (!activeNdiFrameSessionId) {
+                shared.pendingReleaseTimer = setTimeout(() => {
+                    if (activeNdiFrameSessionId !== metadata.sessionId) releaseNdiSharedBuffer(metadata.sessionId);
+                }, 5000);
+            }
+            ndiSharedFrameBuffers.set(metadata.sessionId, shared);
+        });
+    }
 
     if (isTextOutput || isImageOutput || isVideoOutput) {
         const warnWebLockUnavailable = () => {
@@ -346,6 +423,15 @@
         }
         ndiSessions.set(kind, session);
 
+        if (isWindows) {
+            try {
+                await tauri.core.invoke('ndi_create_shared_buffer', { kind, sessionId: session.sessionId });
+            } catch (error) {
+                // Keep the raw-frame path available when this WebView2 runtime cannot share buffers.
+                console.warn('eclyrics: NDI shared frame buffer is unavailable; using the compatible frame path', error);
+            }
+        }
+
         const waiter = waitForNdiOutputMessage(kind, session.sessionId, 'ndi-ready');
         try {
             const sent = await sendOutputCommand(kind, { type: 'ndi-start', sessionId: session.sessionId });
@@ -384,15 +470,42 @@
             headers['x-eclyrics-ndi-sequence'] = String(frameProfile.sequence);
         }
         const startedAt = frameProfile ? monotonicNow() : null;
-        return tauri.core.invoke('ndi_push_frame', pixels, {
-                headers,
-            }).then(result => {
-            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, result);
+        const recordResult = (result, transport) => {
+            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, result, transport);
             return result;
-        }, error => {
-            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, 'error');
+        };
+        const recordError = (error, transport) => {
+            if (frameProfile) exporter?.recordBridgeResult?.(frameProfile, monotonicNow() - startedAt, 'error', transport);
             throw error;
-        });
+        };
+        const sendRawFrame = transport => tauri.core.invoke('ndi_push_frame', pixels, { headers })
+            .then(result => recordResult(result, transport), error => recordError(error, transport));
+        const shared = ndiSharedFrameBuffers.get(sessionId);
+        if (isWindows && format === 'uyvy' && width === 1920 && height === 1080
+            && shared && !shared.failed && shared.bytes.byteLength === pixels.byteLength) {
+            try {
+                // The exporter serializes bridge calls, so Rust finishes its slot copy
+                // before the next frame can overwrite this single shared slot.
+                shared.bytes.set(pixels);
+            } catch {
+                shared.failed = true;
+                return sendRawFrame('raw-fallback');
+            }
+            return tauri.core.invoke('ndi_push_shared_frame', {
+                kind,
+                sessionId,
+                sequence: frameProfile?.sequence ?? null,
+                slot: 0,
+                width,
+                height,
+                format,
+            }).then(result => recordResult(result, 'shared'), error => {
+                shared.failed = true;
+                console.warn('eclyrics: NDI shared frame transfer failed; using the compatible frame path', error);
+                return sendRawFrame('raw-fallback');
+            });
+        }
+        return sendRawFrame('raw');
     }
 
     function reportNdiDiagnostics(snapshot) {
@@ -726,7 +839,7 @@
 
     const api = {
         isTauri: true,
-        isWindows: /windows/i.test(window.navigator.userAgent),
+        isWindows,
         isTextOutput,
         isImageOutput,
         isVideoOutput,
@@ -947,6 +1060,15 @@
         },
         stopNdiOutput(kind) {
             return stopNdiSession(kind);
+        },
+        prepareNdiFrameSession(sessionId) {
+            if (!outputKind || typeof sessionId !== 'string' || !sessionId) return;
+            setNdiFrameSession(sessionId);
+        },
+        releaseNdiFrameBuffer(sessionId) {
+            if (!outputKind || typeof sessionId !== 'string' || !sessionId) return;
+            releaseNdiSharedBuffer(sessionId);
+            if (activeNdiFrameSessionId === sessionId) activeNdiFrameSessionId = null;
         },
         pushNdiFrame(kind, sessionId, pixels, dimensions) {
             return pushNdiFrame(kind, sessionId, pixels, dimensions);

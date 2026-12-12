@@ -26,13 +26,25 @@ function createEventBus() {
     };
 }
 
-function loadBridge(label, { eventBus = createEventBus(), exporter = null, invokeResults = {} } = {}) {
+function loadBridge(label, {
+    eventBus = createEventBus(), exporter = null, invokeResults = {}, invokeErrors = {},
+} = {}) {
     const invocations = [];
     const windowListeners = new Map();
+    const webviewListeners = new Map();
+    const releasedBuffers = [];
+    const webview = {
+        addEventListener(name, callback) {
+            if (!webviewListeners.has(name)) webviewListeners.set(name, new Set());
+            webviewListeners.get(name).add(callback);
+        },
+        releaseBuffer(buffer) { releasedBuffers.push(buffer); },
+    };
     const tauri = {
         core: {
             invoke(...args) {
                 invocations.push(args);
+                if (Object.hasOwn(invokeErrors, args[0])) return Promise.reject(invokeErrors[args[0]]);
                 return Promise.resolve(Object.hasOwn(invokeResults, args[0]) ? invokeResults[args[0]] : 'sent');
             },
         },
@@ -56,6 +68,7 @@ function loadBridge(label, { eventBus = createEventBus(), exporter = null, invok
         __TAURI__: tauri,
         __TAURI_INTERNALS__: {},
         navigator,
+        chrome: { webview },
         eclyricsNdiFrameExporter: exporter,
         addEventListener(name, callback) {
             if (!windowListeners.has(name)) windowListeners.set(name, new Set());
@@ -72,6 +85,8 @@ function loadBridge(label, { eventBus = createEventBus(), exporter = null, invok
         navigator,
         document: { baseURI: 'https://example.test/' },
         URL,
+        ArrayBuffer,
+        Uint8Array,
         CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
         setTimeout,
         clearTimeout,
@@ -79,7 +94,19 @@ function loadBridge(label, { eventBus = createEventBus(), exporter = null, invok
         BroadcastChannel: undefined,
     }, { filename: 'tauri-bridge.js' });
 
-    return { bridge: window.eclyricsTauriBridge, invocations };
+    return {
+        bridge: window.eclyricsTauriBridge,
+        invocations,
+        eventBus,
+        releasedBuffers,
+        emitSharedBuffer(additionalData, byteLength = additionalData.slotBytes) {
+            const arrayBuffer = new ArrayBuffer(byteLength);
+            for (const callback of webviewListeners.get('sharedbufferreceived') || []) {
+                callback({ additionalData, getBuffer: () => arrayBuffer });
+            }
+            return arrayBuffer;
+        },
+    };
 }
 
 function loadBrowserBridge() {
@@ -141,6 +168,104 @@ test('NDI frame bridge preserves UYVY raw bytes and sends UYVY format metadata',
         /frame format is invalid/i,
     );
     assert.equal(invocations.length, 1, 'unsupported formats do not reach native IPC');
+});
+
+test('Windows NDI bridge writes UYVY into one shared slot and releases it at stop', async () => {
+    const { bridge, invocations, releasedBuffers, emitSharedBuffer } = loadBridge('text-prompter');
+    const sessionId = 'shared-text-session';
+    const byteLength = 1920 * 1080 * 2;
+    bridge.prepareNdiFrameSession(sessionId);
+    const sharedBuffer = emitSharedBuffer({
+        type: 'eclyrics-ndi-frame-buffer', kind: 'text', sessionId,
+        width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 1,
+    });
+    const pixels = new Uint8Array(byteLength);
+    pixels[0] = 0x31;
+    pixels[byteLength - 1] = 0x7a;
+
+    assert.equal(await bridge.pushNdiFrame('text', sessionId, pixels, { format: 'uyvy' }), 'sent');
+
+    assert.equal(invocations.length, 1, 'the large raw-frame invocation is avoided');
+    assert.equal(invocations[0][0], 'ndi_push_shared_frame');
+    assert.deepEqual(JSON.parse(JSON.stringify(invocations[0][1])), {
+        kind: 'text', sessionId, sequence: null, slot: 0, width: 1920, height: 1080, format: 'uyvy',
+    });
+    const sharedBytes = new Uint8Array(sharedBuffer);
+    assert.equal(sharedBytes[0], 0x31);
+    assert.equal(sharedBytes[byteLength - 1], 0x7a);
+
+    bridge.releaseNdiFrameBuffer(sessionId);
+    assert.deepEqual(releasedBuffers, [sharedBuffer], 'the WebView2 mapping is released on NDI stop');
+});
+
+test('invalid WebView2 buffer metadata is released and falls back to raw UYVY', async () => {
+    const { bridge, invocations, releasedBuffers, emitSharedBuffer } = loadBridge('image-prompter');
+    const sessionId = 'invalid-shared-session';
+    const byteLength = 1920 * 1080 * 2;
+    bridge.prepareNdiFrameSession(sessionId);
+    const invalidBuffer = emitSharedBuffer({
+        type: 'eclyrics-ndi-frame-buffer', kind: 'image', sessionId,
+        width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 2,
+    });
+    const pixels = new Uint8Array(byteLength);
+    pixels[5] = 0x9c;
+
+    assert.equal(await bridge.pushNdiFrame('image', sessionId, pixels, { format: 'uyvy' }), 'sent');
+
+    assert.deepEqual(releasedBuffers, [invalidBuffer], 'invalid shared buffers do not remain mapped');
+    assert.equal(invocations.length, 1);
+    assert.equal(invocations[0][0], 'ndi_push_frame');
+    assert.equal(invocations[0][1], pixels, 'the existing raw payload remains the fallback');
+});
+
+test('failed shared-frame invoke falls back to raw UYVY for that frame', async () => {
+    const { bridge, invocations, emitSharedBuffer } = loadBridge('video-prompter', {
+        invokeErrors: { ndi_push_shared_frame: new Error('shared frame rejected') },
+    });
+    const sessionId = 'shared-fallback-session';
+    const byteLength = 1920 * 1080 * 2;
+    bridge.prepareNdiFrameSession(sessionId);
+    emitSharedBuffer({
+        type: 'eclyrics-ndi-frame-buffer', kind: 'video', sessionId,
+        width: 1920, height: 1080, format: 'uyvy', slotBytes: byteLength, slotCount: 1,
+    });
+    const pixels = new Uint8Array(byteLength);
+    pixels[123] = 0xa5;
+
+    assert.equal(await bridge.pushNdiFrame('video', sessionId, pixels, { format: 'uyvy' }), 'sent');
+
+    assert.deepEqual(invocations.map(([command]) => command), ['ndi_push_shared_frame', 'ndi_push_frame']);
+    assert.equal(invocations[1][1], pixels);
+    assert.equal(invocations[1][2].headers['x-eclyrics-ndi-format'], 'uyvy');
+});
+
+test('Windows controller treats shared-buffer setup as best-effort before starting NDI', async () => {
+    const eventBus = createEventBus();
+    const sessionId = 'controller-shared-session';
+    const controller = loadBridge('main', {
+        eventBus,
+        invokeResults: { ndi_start_output: { sessionId, width: 1920, height: 1080 } },
+        invokeErrors: { ndi_create_shared_buffer: new Error('shared buffers unavailable') },
+    });
+    const prompt = loadBridge('text-prompter', { eventBus });
+    controller.bridge.openTextOutput('/prompter.html');
+    prompt.bridge.listenForTextCommands(message => {
+        if (message.type === 'ndi-start') {
+            prompt.bridge.sendTextMessage({ type: 'ndi-ready', sessionId: message.sessionId });
+        }
+    });
+
+    const output = await controller.bridge.startNdiOutput('text', 'EC Lyrics Test');
+
+    assert.equal(output.sessionId, sessionId);
+    const commands = controller.invocations.map(([command]) => command);
+    assert.deepEqual(commands.slice(0, 2), ['ndi_start_output', 'ndi_create_shared_buffer']);
+    assert.ok(
+        eventBus.emissions.findIndex(event => event.payload?.type === 'ndi-start') >= 0,
+        'the prompt renderer still starts after shared-buffer setup fails',
+    );
+    assert.equal(await prompt.bridge.pushNdiFrame('text', sessionId, new Uint8Array(4), { format: 'uyvy' }), 'sent');
+    assert.equal(prompt.invocations.at(-1)[0], 'ndi_push_frame', 'unsupported shared buffers use raw UYVY');
 });
 
 test('NDI profiling off preserves the raw invoke headers and records no bridge sample', async () => {
@@ -290,11 +415,14 @@ test('failed profiling acknowledgement rolls back prompt and native capture for 
     ]);
 });
 
-test('browser bridge keeps the non-Tauri API and does not expose desktop NDI diagnostics', () => {
+test('browser bridge keeps the non-Tauri API and does not expose desktop NDI transport', () => {
     const bridge = loadBrowserBridge();
 
     assert.equal(bridge.isTauri, false);
-    for (const method of ['pushNdiFrame', 'getNdiDiagnostics', 'startNdiProfiling', 'stopNdiProfiling', 'reportNdiDiagnostics']) {
+    for (const method of [
+        'pushNdiFrame', 'getNdiDiagnostics', 'startNdiProfiling', 'stopNdiProfiling',
+        'reportNdiDiagnostics', 'prepareNdiFrameSession', 'releaseNdiFrameBuffer',
+    ]) {
         assert.equal(bridge[method], undefined, `${method} stays unavailable to browser callers`);
     }
 });
