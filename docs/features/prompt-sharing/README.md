@@ -128,12 +128,13 @@ drops an arriving frame instead of queuing stale frames. The first successful
 native send marks the feed as active.
 
 The exporter caps capture at 30 fps and the native sender advertises 30 fps.
-The shared buffer is intended to reduce transfer overhead, but this branch has
-no Windows/vMix measurement showing a frame-rate or latency improvement. CPU
-and memory use, receiver cadence, and visual equality with the on-screen
-prompt also remain unmeasured. Frames come from the prompt WebView, so continued
-updates while the window is covered or minimized also need a Windows 10/11
-check. Tauri's
+The Windows review build and installer packaging passed in [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
+for commit `2e1687792037722a2e663d8f38b3f27717040725`. Its
+`ec-lyrics-windows-review-33` artifact expires on December 26, 2026. This
+confirms compilation and packaging only; no Windows/vMix measurement shows a
+frame-rate or latency improvement. CPU and memory use, receiver cadence, visual
+equality with the on-screen prompt, and covered/minimized behavior remain
+unverified. Frames come from the prompt WebView. Tauri's
 `backgroundThrottling: 'disabled'` option is passed to the output windows, but
 Tauri documents this policy as unsupported on Windows; a pending Web Lock is a
 workaround attempt, not a guarantee. See the [background paint notes in the
@@ -194,14 +195,17 @@ On branch `codex/ndi-shared-buffer`, focused bridge tests passed (15/15) and
 exporter tests passed (27/27), including transport counters and latest-frame
 coalescing. Changed JavaScript syntax checks and `git diff --check` passed via
 the bundled Node runner. Local host and Windows-target Cargo checks could not
-complete because the machine ran out of disk space. This branch has not yet had
-a Windows CI build, and no fresh Windows/vMix performance report exists. The
+complete because the machine ran out of disk space. The Windows review build
+and installer packaging passed in [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
+for commit `2e1687792037722a2e663d8f38b3f27717040725`; the
+`ec-lyrics-windows-review-33` artifact expires December 26, 2026. No fresh
+Windows/vMix performance report exists. The
 shared-buffer change is not verified for receiver cadence, visual parity,
 covered-window repaint, NDI discovery, CPU use, or memory use.
 
-Before calling NDI ready, run the Windows review workflow for this branch and
-install its artifact on Windows 10/11, ideally on a machine without NDI Runtime
-or NDI Tools installed. Add each of the three sources in vMix. Check that Text
+Before calling NDI ready, install the [Windows review artifact](https://github.com/edsclcn/eclyrics/actions/runs/48972472586/artifacts/16615743631)
+on Windows 10/11, ideally on a machine without NDI Runtime or NDI Tools
+installed. Add each of the three sources in vMix. Check that Text
 scrolling, Image scrolling/selection, and Video playback/cues update, including
 while the prompt window is covered. Compare the NDI image with the same on-screen
 prompt and note frame cadence and resource use. Capture a fresh report for each

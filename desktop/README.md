@@ -455,10 +455,13 @@ On branch `codex/ndi-shared-buffer`, focused bridge tests passed (15/15) and
 exporter tests passed (27/27), including transport counters and latest-frame
 coalescing. Changed JavaScript syntax checks and `git diff --check` passed via
 the bundled Node runner. Local host and Windows-target Cargo checks could not
-complete because the machine ran out of disk space. This branch has not yet had
-a Windows CI build, and no fresh Windows/vMix performance report exists. The
-shared-buffer change is not verified for receiver cadence, visual parity,
-covered-window repaint, NDI discovery, CPU use, or memory use.
+complete because the machine ran out of disk space. Windows review build and
+installer packaging passed in [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
+for commit `2e1687792037722a2e663d8f38b3f27717040725`; its
+`ec-lyrics-windows-review-33` artifact expires December 26, 2026. No fresh
+Windows/vMix performance report exists. The shared-buffer change is not verified
+for receiver cadence, visual parity, covered-window repaint, NDI discovery, CPU
+use, or memory use.
 
 The exporter tests use a fake WebGL2 context to check the packing path and frame
 metadata. They do not prove actual GPU output, driver behavior, or smoother
@@ -466,10 +469,10 @@ vMix cadence. A live Windows 10/11 test is still required.
 
 Earlier review installers, including the workflow artifact from commit
 `b84392d`, predate this shared-buffer implementation and are not evidence for
-this branch. Dispatch the Windows review workflow against
-`codex/ndi-shared-buffer` before testing the new transport. The browser links
-still need a Brave two-device check against the configured Worker before they
-are considered manually verified for this branch.
+this branch. Install the [current Windows review artifact](https://github.com/edsclcn/eclyrics/actions/runs/48972472586/artifacts/16615743631)
+before testing the new transport. The browser links still need a Brave
+two-device check against the configured Worker before they are considered
+manually verified for this branch.
 
 Before calling NDI ready, test the Windows 10/11 app, ideally on a machine
 without NDI Runtime or NDI Tools installed. Open Text, Image, and Video prompts,

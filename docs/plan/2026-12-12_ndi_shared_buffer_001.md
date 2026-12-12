@@ -52,23 +52,25 @@ Relevant implementation:
 - Changed JavaScript syntax checks and `git diff --check` passed through the
   bundled Node runner.
 - Local host and Windows-target Cargo checks did not complete because the
-  machine ran out of disk space. The Windows-specific COM code is not yet
-  compile-verified.
+  machine ran out of disk space. The Windows-specific COM code is compile-
+  verified by the successful Windows review build.
+- Windows review build and installer packaging passed in [workflow run 48972472586](https://github.com/edsclcn/eclyrics/actions/runs/48972472586)
+  for commit `2e1687792037722a2e663d8f38b3f27717040725`. The
+  `ec-lyrics-windows-review-33` artifact expires on December 26, 2026.
 - No Windows/vMix runtime test or fresh performance report has been completed.
   Smoothness and latency improvement are not yet measured.
 
 ## Next validation gates
 
-1. Dispatch `.github/workflows/desktop-review.yml` against this branch and
-   confirm the Windows build passes.
-2. Install that branch's review artifact on Windows 10/11. Test Text, Image,
+1. Install the [Windows review artifact](https://github.com/edsclcn/eclyrics/actions/runs/48972472586/artifacts/16615743631)
+   on Windows 10/11. Test Text, Image,
    and Video NDI feeds in vMix, including text/image scrolling and video motion.
-3. Capture a fresh report for each mode. Confirm shared transport successes
+2. Capture a fresh report for each mode. Confirm shared transport successes
    increase and fallback counts stay at zero, then compare invoke round trip,
    accepted/replaced frames, receiver cadence, latency, CPU, and memory against
    the same-machine baseline.
-4. Keep the change off `main` and out of a release until Windows compilation
-   and live vMix checks pass.
+3. Keep the change off `main` and out of a release until the live vMix checks
+   pass.
 
 The selected prompt window remains required in this implementation. The
 controller checks that it is open, and the exporter reads its DOM. Running NDI
