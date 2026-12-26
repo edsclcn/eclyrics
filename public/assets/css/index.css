@@ -6285,8 +6285,8 @@ body.auth-gate-open {
 }
 
 .broadcast-split > button:first-child {
-    flex: 1 1 auto;
-    width: auto;
+    flex: 1 1 7rem;
+    width: 7rem;
     min-width: 0;
     min-block-size: 2.75rem;
     border: 0;

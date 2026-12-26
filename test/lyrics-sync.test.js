@@ -36,7 +36,7 @@ test('Text Lyrics is the only Sync control and stays the primary workspace', () 
 test('the Text to Video sync and preview refinement cache tokens match their entry points', () => {
     const textFormattingToken = '20261017-lyric-sync';
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
-    const textPreviewCssToken = '20261226-broadcast-controls';
+    const textPreviewCssToken = '20261226-broadcast-width';
     const textPromptShareToken = '20261226-broadcast-controls';
     const viewerToken = '20261211-live-latency';
     const lanPromptShareToken = '20261208-lna-connection-watchdog';
