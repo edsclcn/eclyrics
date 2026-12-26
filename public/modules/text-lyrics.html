@@ -81,12 +81,12 @@
                                         <span class="preview-shortcuts-strip-hint"> Open the Text lyrics shortcut reference.</span>
                                     </button>
                                     <div class="preview-prompter-toolbar">
-                                        <button type="button" class="btn-toolbar btn-toolbar-primary btn-toolbar-cta preview-send-btn"
+                                        <div class="broadcast-split" role="group" aria-label="Text Lyrics broadcast"><button type="button" class="btn-toolbar btn-toolbar-primary btn-toolbar-cta preview-send-btn"
                                             id="send-prompter-btn"
                                             title="Choose where to broadcast Text Lyrics">
                                             <i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i>
                                             <span class="preview-send-btn-label">Broadcast</span>
-                                        </button>
+                                        </button><button type="button" class="broadcast-settings-btn" id="text-broadcast-settings" aria-label="Text broadcast settings" title="Broadcast settings" aria-haspopup="dialog" aria-controls="share-text-prompt-dialog" aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i></button></div>
                                         <span class="lyrics-sync-feedback" id="lyrics-sync-feedback" role="status" aria-live="polite" hidden></span>
                                         <div class="preview-toolbar-group" role="group" aria-label="Playback">
                                             <button type="button" class="preview-icon-btn" id="preview-btn-play"
@@ -225,7 +225,7 @@
                                 <p class="lineup-dialog__lede">Add one or more outputs. Active outputs stay on until you close or stop them.</p>
                                 <div class="broadcast-output-grid">
                                     <section class="broadcast-output-card" aria-labelledby="text-broadcast-display-title">
-                                        <div class="broadcast-output-card__heading"><i class="fa-solid fa-display" aria-hidden="true"></i><h4 id="text-broadcast-display-title">External display</h4><label class="broadcast-output-select"><input type="checkbox" id="text-broadcast-select-display"><span>Add</span></label></div>
+                                        <div class="broadcast-output-card__heading"><i class="fa-solid fa-display" aria-hidden="true"></i><h4 id="text-broadcast-display-title">External display</h4><label class="broadcast-output-select"><input type="checkbox" id="text-broadcast-select-display" checked><span>Add</span></label></div>
                                         <p>Open the live prompt in its own window.</p>
                                         <label class="broadcast-monitor-control" id="text-broadcast-monitor-wrap" hidden>Display
                                             <select id="text-broadcast-monitor" class="broadcast-monitor-select" aria-label="Choose an external display"></select>
@@ -243,7 +243,7 @@
                                     </section>
                                     <section class="broadcast-output-card" aria-labelledby="text-broadcast-link-title">
                                         <div class="broadcast-output-card__heading"><i class="fa-solid fa-link" aria-hidden="true"></i><h4 id="text-broadcast-link-title">Broadcast link</h4><label class="broadcast-output-select"><input type="checkbox" id="text-broadcast-select-link"><span>Add</span></label></div>
-                                        <p>Let up to two people follow this prompt in a browser.</p>
+                                        <p>Let up to two people follow this prompt in a browser.</p><input type="text" id="share-text-prompt-link" class="block-source-search broadcast-link-field" readonly hidden aria-label="Text Broadcast link">
                                         <div class="lineup-dialog__actions">
                                             <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-copy" hidden><i class="fa-solid fa-copy" aria-hidden="true"></i><span>Copy link</span></button>
                                             <button type="button" class="btn-toolbar lineup-dialog__action" id="share-text-prompt-revoke" hidden><i class="fa-solid fa-link-slash" aria-hidden="true"></i><span>Revoke link</span></button>
@@ -255,7 +255,6 @@
                                     <button type="button" class="btn-toolbar lineup-dialog__action" id="text-broadcast-ndi-stop" hidden>Stop NDI feed</button>
                                 </div>
                                 <p class="lineup-dialog__lede">Links stay active while EC Lyrics is open. Revoke a link here to end access.</p>
-                                <input type="text" id="share-text-prompt-link" class="block-source-search" readonly hidden aria-label="Text Broadcast link">
                                 <p class="lineup-dialog__count" id="share-text-prompt-status" role="status" aria-live="polite"></p>
                             </div>
                         </div>

@@ -51,7 +51,8 @@ test('image blocks accept image files and validate picker and dropped files', ()
     assert.match(assign, /if\(!file\.type\?\.startsWith\('image\/'\)\)\{status\('Choose an image file to fill this block\.',true\);return\}/);
     assert.doesNotMatch(assign, /status\([^)]*added to block/);
     assert.match(assign, /b\.file=file;b\.url=URL\.createObjectURL\(file\);selected=i/);
-    assert.match(assign, /render\(\);sync\(\)/);
+    assert.match(assign, /render\(\)/);
+    assert.doesNotMatch(assign, /sync\(\)/, 'selecting a file does not update live output');
     assert.match(editor, /function clearBlock\(i\)\{const b=tab\(\)\?\.blocks\[i\];if\(!b\?\.file\)return;revoke\(b\);b\.file=null;b\.url='';/);
     assert.match(editor, /function removeBlock\(i\)\{const t=tab\(\);if\(t\.blocks\.length<=1\)return;revoke\(t\.blocks\[i\]\);t\.blocks\.splice\(i,1\);if\(i<selected\)selected--;else if\(selected>=t\.blocks\.length\)selected=t\.blocks\.length-1;/);
     assert.match(editor, /x\.onclick=e=>\{e\.stopPropagation\(\);if\(b\.file\)clearBlock\(i\);else removeBlock\(i\)\}/);
@@ -179,7 +180,7 @@ test('image shortcut reference documents the current Image Lyrics keyboard handl
     for (const action of ['playPause', 'pause', 'previous', 'next', 'scrollBy', 'top', 'speed', 'speedNudge']) {
         assert.match(prompter, new RegExp(`case '${action}'\\s*:`), `Image prompter should handle ${action}`);
     }
-    assert.match(handler, /if \(action === 'send'\) openImage(?:Broadcast|Share)Dialog\(\);\s*else control\(action, values\)/);
+    assert.match(handler, /if \(action === 'send'\) void broadcastImageSelection\(\);\s*else control\(action, values\)/);
     assert.doesNotMatch(dialog, /Smaller text|Larger text|Narrower lines|Wider lines|theme/i);
 });
 
@@ -279,8 +280,8 @@ test('image preview stays synchronized with popup scrolling without rebuilding o
     assert.match(tick, /requestAnimationFrame\(tick\)/);
     assert.match(tick, /notifyState\(\)/);
     assert.ok(handlePrompterMessage, 'expected named popup state handler');
-    assert.match(handlePrompterMessage, /const item=lineup\(\)\[message\.currentIndex\],nextSelected=item\?item\.blockIndex:selected/);
-    assert.match(handlePrompterMessage, /if\(selectionChanged\)renderBlocks\(\);\s*updatePreview\(\)/);
+    assert.match(handlePrompterMessage, /const item=liveLineup\[message\.currentIndex\]/);
+    assert.match(handlePrompterMessage, /if\([^\n]*selectionChanged[^\n]*\)renderBlocks\(\);\s*updatePreview\(\)/);
     assert.ok(updatePreview, 'expected preview update function');
     assert.match(updatePreview, /if\(preview\.dataset\.previewUrl!==sourceUrl\)\{[\s\S]*?preview\.src=sourceUrl\}/);
     assert.match(updatePreview, /preview\.dataset\.previewUrl=sourceUrl/);
@@ -288,7 +289,7 @@ test('image preview stays synchronized with popup scrolling without rebuilding o
     assert.match(updatePreviewPosition, /renderedHeight=preview\.naturalHeight\*stage\.clientWidth\/preview\.naturalWidth/);
     assert.match(updatePreviewPosition, /scrollScale=stage\.clientWidth\/1920/);
     assert.match(updatePreviewPosition, /renderedHeight<=stage\.clientHeight\?\(stage\.clientHeight-renderedHeight\)\/2/);
-    assert.match(updatePreviewPosition, /Math\.min\(maxPreviewScroll,Math\.max\(0,scrollTop\*scrollScale\)\)/);
+    assert.match(updatePreviewPosition, /Math\.min\(maxPreviewScroll,Math\.max\(0,\(isSelectedImageLive\(\)\?scrollTop:0\)\*scrollScale\)\)/);
     assert.match(updatePreviewPosition, /preview\.style\.top=/);
     assert.ok(previewStage, 'expected preview stage styles');
     assert.match(previewStage, /overflow:\s*hidden/);

@@ -6121,17 +6121,6 @@ body.auth-gate-open {
     gap: 0.45rem;
 }
 
-.workspace.is-video-sync-workspace > .workspace-preview .preview-send-btn {
-    flex: 0 0 100%;
-    width: 100%;
-    min-width: 0;
-    height: 2.55rem;
-    border-radius: 0.7rem;
-}
-
-.workspace.is-video-sync-workspace > .workspace-preview .preview-send-btn-label {
-    display: inline;
-}
 
 .workspace.is-video-sync-workspace > .workspace-preview .preview-toolbar-group {
     min-height: 2.55rem;
@@ -6282,5 +6271,90 @@ body.auth-gate-open {
 
     .workspace.is-video-sync-workspace > .lyrics-sync-video-preview {
         display: block;
+    }
+}
+
+/* Broadcast actions share one outline, with a separate destination control. */
+.broadcast-split {
+    display: inline-flex;
+    align-items: stretch;
+    min-inline-size: 0;
+    border: 1px solid var(--border);
+    border-radius: 0.7rem;
+    isolation: isolate;
+}
+
+.broadcast-split > button:first-child {
+    flex: 1 1 7rem;
+    width: 7rem;
+    min-width: 0;
+    min-block-size: 2.75rem;
+    border: 0;
+    border-radius: 0.65rem 0 0 0.65rem;
+    padding-inline: 0.6rem;
+}
+
+.broadcast-split .preview-send-btn-label {
+    display: inline;
+}
+
+.broadcast-split > button.is-current-live,
+.broadcast-split > button.is-current-live:disabled {
+    opacity: 1;
+    color: var(--foreground-muted, var(--foreground));
+    background: var(--background-subtle, var(--card));
+    cursor: default;
+}
+
+.broadcast-settings-btn {
+    display: grid;
+    place-items: center;
+    flex: 0 0 2.75rem;
+    padding: 0;
+    border: 0;
+    border-inline-start: 1px solid var(--border);
+    border-radius: 0 0.65rem 0.65rem 0;
+    color: var(--foreground);
+    background: var(--card);
+    cursor: pointer;
+}
+
+.broadcast-settings-btn:hover {
+    background: var(--background-subtle);
+}
+
+.broadcast-split > button:focus-visible {
+    z-index: 1;
+    outline: 2px solid var(--blue-mid);
+    outline-offset: 2px;
+}
+
+.broadcast-split > button:disabled:not(.is-current-live) {
+    cursor: not-allowed;
+}
+
+.image-lyrics-live-label {
+    margin-inline-start: auto;
+    color: var(--foreground);
+    font-size: 0.7rem;
+    white-space: nowrap;
+}
+
+.broadcast-link-field {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.video-lyrics-preview-actions > .broadcast-split {
+    grid-column: 1 / -1;
+}
+
+.workspace.is-video-sync-workspace > .workspace-preview .broadcast-split {
+    flex: 0 0 100%;
+}
+
+@container preview-dock (max-width: 300px) {
+    .preview-prompter-toolbar > .broadcast-split {
+        grid-column: 1 / -1;
     }
 }

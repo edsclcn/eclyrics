@@ -31,6 +31,7 @@ let tabCount = 0;
 let prompterBroadcast = null;
 let lastPrompterSync = null;
 let lastPrompterPosition = null;
+let controllerSyncCue = false;
 let lastPrompterSyncAt = 0;
 let lastShareSyncAt = 0;
 const SHARE_SCROLL_HEARTBEAT_MS = 1_000;
@@ -409,7 +410,7 @@ function postPrompterKey(code, key) {
 function isPrompterWindowOpen() {
     if (prompterPopupWindow && prompterPopupWindow.closed) {
         prompterPopupWindow = null;
-        prompterBoundTabId = null;
+        if (!hasTextBroadcastLink()) prompterBoundTabId = null;
     }
     return !!(prompterPopupWindow && !prompterPopupWindow.closed);
 }
@@ -507,7 +508,7 @@ function updatePreviewPrompterDock() {
         const el = document.getElementById(id);
         if (el) el.disabled = !open;
     });
-    updatePreviewAdjacentBlockButtons();
+    updateActiveBlockToolbar();
 }
 
 function updatePreviewDockFromSync(data) {
@@ -824,15 +825,17 @@ window.eclyricsEditorPrompter = {
         return tabId == null ? null : buildTextLineupProjection(tabId);
     },
     getBoundLineupKey() {
-        if (prompterBoundTabId == null || !isPrompterWindowOpen()) return null;
+        const hasLocalPrompt = isPrompterWindowOpen();
+        if (prompterBoundTabId == null || (!hasLocalPrompt && !hasTextBroadcastLink() && !controllerSyncCue)) return null;
         return getLineupKeyForTab(prompterBoundTabId);
     },
     getBoundLineup() {
         if (prompterBoundTabId == null || !isPrompterWindowOpen()) return null;
         return buildTextLineupProjection(prompterBoundTabId);
     },
-    navigateToSourceLine({ lineupKey, blockIndex, sourceLineIndex } = {}) {
-        if (!isPrompterWindowOpen()) return false;
+    navigateToSourceLine({ lineupKey, blockIndex, sourceLineIndex, allowControllerCue = false } = {}) {
+        const hasLocalPrompt = isPrompterWindowOpen();
+        if (!hasLocalPrompt && !hasTextBroadcastLink() && !allowControllerCue) return false;
         if (
             typeof lineupKey !== 'string' ||
             !Number.isInteger(blockIndex) || blockIndex < 0 ||
@@ -865,10 +868,12 @@ window.eclyricsEditorPrompter = {
             typeof currentPosition.contentFingerprint === 'string' &&
             typeof targetContentFingerprint === 'string' &&
             currentPosition.contentFingerprint === targetContentFingerprint;
+        if (!hasLocalPrompt && allowControllerCue) controllerSyncCue = true;
         if (!alreadyOnTarget) {
-            sendPrompt(tabId, blockIndex + 1, { openIfClosed: false, focusWindow: false });
+            sendPrompt(tabId, blockIndex + 1, { openIfClosed: false, focusWindow: false, publishControllerCue: hasLocalPrompt });
         }
 
+        if (!hasLocalPrompt) return window.eclyricsPrepareTextBroadcast(sourceLineIndex);
         return postPrompterControl({ action: 'goToSourceLine', lineupKey, blockIndex, sourceLineIndex });
     },
 };
@@ -1123,33 +1128,22 @@ function updateActiveBlockToolbar() {
     const titleEl = document.getElementById('selected-block-title');
     const titleBtn = document.getElementById('selected-block-title-btn');
     const sendBtn = document.getElementById('send-prompter-btn');
-    const canSend = hasSendableContentInTab(getActiveTabId());
-    const sendTitle = canSend
-        ? 'Choose where to broadcast the active lineup'
-        : 'Add content to the active lineup before broadcasting';
     const ta = getSelectedTextareaForActiveTab();
-
-    if (!ta || !document.body.contains(ta)) {
-        if (titleEl) titleEl.textContent = '—';
-        if (titleBtn) titleBtn.disabled = true;
-        if (sendBtn) {
-            sendBtn.disabled = !canSend;
-            sendBtn.title = sendTitle;
-        }
-        updatePreviewAdjacentBlockButtons();
-        return;
-    }
+    const hasCue = Boolean(ta && document.body.contains(ta) && !isBlockEmpty(ta));
+    const current = hasCue && ta === getLivePrompterTextarea() && Boolean(window.eclyricsHasTextBroadcastOutput?.());
 
     if (titleEl) {
-        const full = getBlockTitleFull(ta);
+        const full = ta ? getBlockTitleFull(ta) : '—';
         titleEl.textContent = full;
         titleEl.title = full;
     }
-    if (titleBtn) titleBtn.disabled = false;
-
+    if (titleBtn) titleBtn.disabled = !ta;
     if (sendBtn) {
-        sendBtn.disabled = !canSend;
-        sendBtn.title = sendTitle;
+        sendBtn.disabled = !hasCue;
+        sendBtn.classList.toggle('is-current-live', current);
+        sendBtn.setAttribute('aria-disabled', String(current || !hasCue));
+        sendBtn.title = current ? 'This lyric is live' : hasCue ? 'Broadcast the selected lyric' : 'Select a lyric block to broadcast';
+        sendBtn.querySelector('.preview-send-btn-label').textContent = current ? 'On air' : 'Broadcast';
     }
     updatePreviewAdjacentBlockButtons();
 }
@@ -1476,13 +1470,22 @@ function initSidebarCollapse() {
 function sendActiveBlockToPrompter() {
     const sendBtn = document.getElementById('send-prompter-btn');
     if (sendBtn?.disabled) return;
-    window.eclyricsOpenTextBroadcast?.();
+    window.eclyricsBroadcastTextSelection?.();
 }
 
-function sendTextareaToPrompter(textarea) {
+window.eclyricsRefreshTextBroadcast = updateActiveBlockToolbar;
+window.eclyricsTakeTextSelectionLive = () => {
+    const textarea = getSelectedTextareaForActiveTab();
+    if (!textarea || isBlockEmpty(textarea)) return false;
+    if (textarea === getLivePrompterTextarea() && window.eclyricsHasTextBroadcastOutput?.()) return true;
+    sendTextareaToPrompter(textarea, { openIfClosed: false, focusWindow: false });
+    return true;
+};
+
+function sendTextareaToPrompter(textarea, options) {
     const match = textarea?.id.match(/^textarea-(\d+)-(\d+)$/);
     if (!match) return;
-    sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10));
+    sendPrompt(parseInt(match[1], 10), parseInt(match[2], 10), options);
 }
 
 let textExternalOutputActive = false;
@@ -1496,13 +1499,17 @@ window.eclyricsIsTextOutputExternal = () => {
 window.eclyricsSetTextOutputExternal = value => { textExternalOutputActive = value === true; };
 window.eclyricsEnsureTextOutput = () => {
     if (isPrompterWindowOpen()) return prompterPopupWindow;
-    const textarea = getSelectedTextareaForActiveTab();
-    if (!textarea) throw new Error('Choose a lyric block before broadcasting.');
+    const textarea = getLivePrompterTextarea() || getSelectedTextareaForActiveTab();
+    if (!textarea || isBlockEmpty(textarea)) throw new Error('Choose a lyric block before broadcasting.');
     sendTextareaToPrompter(textarea);
     if (!isPrompterWindowOpen()) throw new Error('Could not open the Text prompt. Allow pop-ups and try again.');
     return prompterPopupWindow;
 };
-window.eclyricsPrepareTextBroadcast = () => {
+function hasTextBroadcastLink() {
+    return Boolean(window.eclyricsPromptSharing?.getShareState('text')?.ready);
+}
+
+window.eclyricsPrepareTextBroadcast = (sourceLineIndex = null) => {
     const liveOutputHtml = getPrompterStageBlockHtml();
     const currentOutputIsOpen = isPrompterWindowOpen() && lastPrompterSync && typeof liveOutputHtml === 'string';
     let sync;
@@ -1511,7 +1518,7 @@ window.eclyricsPrepareTextBroadcast = () => {
         sync = { ...lastPrompterSync };
         html = liveOutputHtml;
     } else {
-        const textarea = getSelectedTextareaForActiveTab();
+        const textarea = getLivePrompterTextarea() || getSelectedTextareaForActiveTab();
         const match = textarea?.id.match(/^textarea-(\d+)-(\d+)$/);
         if (!textarea || !match) return false;
         const tabId = parseInt(match[1], 10);
@@ -1521,12 +1528,35 @@ window.eclyricsPrepareTextBroadcast = () => {
             ...defaultPrompterSync(),
             lineupKey: getLineupKeyForTab(tabId),
             currentIndex: textId - 1,
-            contentFingerprint: guard?.hashString?.(textarea.value) || null,
+            contentFingerprint: null,
             sampledAt: Date.now(),
             playing: false,
             top: 0,
         };
         html = `\n${formatText(textarea.value)}`;
+        sync.contentFingerprint = guard?.hashString?.(html) || null;
+        if (hasTextBroadcastLink() || controllerSyncCue) {
+            const block = buildTextLineupProjection(tabId).blocks[sync.currentIndex];
+            const line = block?.lines.find(item => item.sourceLineIndex === sourceLineIndex) || block?.lines[0];
+            if (line) {
+                const previousVersion = lastPrompterSync?.seekVersion || 0;
+                const target = document.querySelector(`#lyrics-preview-viewfinder [data-prompter-source-line="${line.sourceLineIndex}"]`);
+                if (target && Number.isInteger(sourceLineIndex)) sync.top = -target.offsetTop;
+                sync.seekVersion = previousVersion + 1;
+                lastPrompterSync = sync;
+                const position = {
+                    type: 'eclyrics-prompter-position',
+                    lineupKey: sync.lineupKey,
+                    blockIndex: sync.currentIndex,
+                    sourceLineIndex: line.sourceLineIndex,
+                    lineText: line.text,
+                };
+                lastPrompterPosition = position;
+                document.dispatchEvent(new CustomEvent('eclyrics-text-controller-position', { detail: position }));
+                applyViewfinderFromPrompterSync();
+                updatePreviewFutureLineOpacity();
+            }
+        }
     }
     if (typeof html !== 'string') return false;
     window.eclyricsPromptSharing?.publishPrompterSync(sync, html);
@@ -1687,6 +1717,7 @@ function initShell() {
         });
     });
 
+    document.getElementById('send-prompter-btn')?.addEventListener('click', sendActiveBlockToPrompter);
     document.getElementById('selected-block-title-btn')?.addEventListener('click', () => {
         const ta = getSelectedTextareaForActiveTab();
         if (ta) openBlockTab(ta);
@@ -2111,7 +2142,6 @@ function addSingleBlock(container, tabId) {
     head.classList.add('textarea-cell-head');
     const label = document.createElement('span');
     label.classList.add('textarea-cell-label');
-    label.title = 'Click to open full lyrics (title is the first line)';
 
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
@@ -2131,16 +2161,20 @@ function addSingleBlock(container, tabId) {
     const textarea = document.createElement('textarea');
     textarea.id = `textarea-${tabId}-${textId}`;
     textarea.placeholder = `Lyrics for block ${textId}`;
-    let labelClickTimer = null;
-    label.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (labelClickTimer) clearTimeout(labelClickTimer);
-        labelClickTimer = setTimeout(() => {
-            if (isBlockEmpty(textarea)) openBlockSourceDialog(textarea);
-            else openBlockTab(textarea);
-            labelClickTimer = null;
-        }, 220);
+    label.title = 'Select lyric block';
+    label.setAttribute('role', 'button');
+    label.tabIndex = 0;
+    label.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        selectTextarea(textarea);
+    });
+    cell.addEventListener('click', (event) => {
+        if (!event.target.closest('button')) selectTextarea(textarea);
+    });
+    label.addEventListener('dblclick', () => {
+        if (isBlockEmpty(textarea)) openBlockSourceDialog(textarea);
+        else openBlockTab(textarea);
     });
     textarea.addEventListener('input', () => {
         onBlockContentChanged(textarea);
@@ -2215,7 +2249,8 @@ function showTabContent(tabId) {
         refreshAllBlockLabelsInTab(tabId);
         syncBlockRemoveButtons(tabId);
         maintainEmptySlotForTab(tabId);
-        const first = activeContent.querySelector('textarea');
+        const selected = textNum[tabId.toString()]?.[2];
+        const first = activeContent.contains(selected) ? selected : activeContent.querySelector('textarea');
         if (first) selectTextarea(first);
         else {
             updateActiveBlockToolbar();
@@ -2415,6 +2450,7 @@ function sendPrompt(tabId, textId, options = {}) {
     }
 
     if (!openIfClosed) {
+        if (options.publishControllerCue !== false) window.eclyricsPrepareTextBroadcast?.();
         updatePreviewPrompterDock();
         return;
     }
@@ -2430,6 +2466,7 @@ function sendPrompt(tabId, textId, options = {}) {
     ].join(',');
 
     const url = `prompter.html?title=${encodeURIComponent(lineupKey)}&current=${textId - 1}`;
+    controllerSyncCue = false;
     prompterPopupWindow = tauriBridge?.isTauri
         ? tauriBridge.openTextOutput(url, {
             title: 'EC Lyrics Prompter',

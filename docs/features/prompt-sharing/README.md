@@ -7,11 +7,10 @@ description: Send Text, Image, and Video Lyrics to a display, an NDI receiver, o
 
 ## Scope and sources
 
-The **Broadcast** button is in the preview toolbar for Text, Image, and Video
-Lyrics. It opens one output dialog with the same layout in every mode. Browser
-users see **External display** and **Broadcast link**. Tauri users also see
-**NDI feed**; it is enabled only in the Windows app. The active mode selects
-which prompt the output carries.
+The preview toolbar in Text, Image, and Video Lyrics has a split control.
+**Broadcast** takes the selected cue live. The adjacent gear opens **Broadcast
+settings**. Browsers offer **External display** and **Broadcast link**. The
+Windows app also supports **NDI feed**.
 
 The dialog and mode-specific handlers live in
 [`public/modules/text-lyrics.html`](../../../public/modules/text-lyrics.html),
@@ -23,22 +22,34 @@ and [`public/js/features/video-lyrics/output.js`](../../../public/js/features/vi
 Tauri window operations are in
 [`public/js/core/tauri-bridge.js`](../../../public/js/core/tauri-bridge.js).
 
+## Take a cue live
+
+1. Select the lyric block, image, or video cue you want to show. You can jump
+   directly to a cue or switch tabs while the current cue stays live.
+2. Select **Broadcast** to take that cue live. When no output is running for
+   the mode, this opens **External display** with the default window placement.
+   With outputs already running, the new cue uses those same outputs and
+   keeps the existing viewer link.
+3. The primary control reads **On air** while the selected cue is live.
+   Select another cue to make **Broadcast** available again.
+
+With Text + Video Sync enabled, the projected Text lineup is available in
+Video Lyrics. Select a block or line there and use **Broadcast** to take that
+cue live. When Video follows Text, the cue goes through Text so both views
+stay aligned. Video can also control the projected cue when it owns playback.
+
 ## Choose broadcast outputs
 
-1. Open Text, Image, or Video Lyrics and prepare the content you want to show.
-2. Select **Broadcast** in the preview toolbar. The same chooser is used in all
-   three modes.
-3. Select **Add** on each output you want, then choose **Start selected
-   outputs**. In a browser, the choices are **External display** and
-   **Broadcast link**. In the Windows desktop app, **NDI feed** is also
-   available. Active outputs show **On** in the chooser.
-4. You can add another output later from the same chooser. The preview remains
-   available even when no external display is selected. If NDI is active, keep
-   its prompt window open; it may be behind the control window.
-5. Stop NDI with **Stop NDI feed**, close an external prompt window to end that
-   output, or revoke a Broadcast link to end viewer access. Text, Image, and
-   Video keep their own prompts and links; Text + Video Sync continues to use
-   one synchronized Text and Video pair.
+1. Open the gear next to **Broadcast** in the mode you want to configure.
+2. Select **Add** on each output you want, then choose **Start selected
+   outputs**. Active outputs show **On**. On desktop, the **Display** list
+   offers default window placement and individual monitors. It uses the
+   names reported by the operating system when available.
+3. Open the same settings to add another output later. The preview remains
+   available with **External display** off. If NDI is active, keep its prompt
+   window open. It may be behind the controller.
+4. Stop NDI with **Stop NDI feed**, close an external prompt window to end that
+   output, or revoke a Broadcast link to end viewer access.
 
 The chooser starts selected outputs in sequence. If a later output fails,
 earlier outputs that started successfully remain on; the chooser reports the
@@ -50,10 +61,12 @@ its lyrics and video in the same prompt output.
 
 ## Create a browser link
 
-1. Sign in to EC Lyrics in the controller. Select **Broadcast** in Text, Image,
-   or Video Lyrics.
+1. Sign in to EC Lyrics and open the gear next to **Broadcast** in Text,
+   Image, or Video Lyrics.
 2. Select **Add** under **Broadcast link**, then choose **Start selected
-   outputs**. Select **Copy link** to copy the active link.
+   outputs**. Clear **External display** before starting if you only want
+   the link. Settings stay open after the link is created. The URL and
+   **Copy link** are in the **Broadcast link** card.
 3. Send the link to viewers. They open it in a browser without signing in or
    installing anything. Each mode has its own link; up to two viewers can
    connect to each link at the same time.
@@ -97,7 +110,7 @@ desktop links. Browser links continue to use the browser's current site origin.
 
 ## Windows NDI feed
 
-NDI is available in the Windows 10/11 Tauri app. Select **Broadcast**, add the
+NDI is available in the Windows 10/11 Tauri app. Open the Broadcast gear, add the
 **NDI feed** output, enter a source name, and choose **Start selected outputs**.
 The selected prompt window must remain open. Its named source can then be added
 as an NDI input in vMix or another NDI receiver. Choose **Stop NDI feed** to end
@@ -138,29 +151,7 @@ remote video that does not allow canvas access can fail with a CORS error.
 The Browser **Broadcast link** and **External display** paths keep using their
 existing renderers and transports. The exporter script is included on the three
 prompt pages but starts only when the Tauri controller starts an NDI feed. It
-does not change browser sharing or browser cache behavior. Profiling controls
-appear only in the Windows Tauri controller while the corresponding NDI feed is
-active; there is no browser NDI output or browser profiling UI.
-
-### Capture an NDI performance report
-
-With the NDI feed running in the Windows app, use **Start capture** in its
-**Performance capture** section. Let the prompt run for a few seconds, choose
-**Stop capture**, then choose **Copy report** or **Save JSON**. A report is tied
-to that Text, Image, or Video feed session. Profiling is off by default, so it
-adds no timing collection until explicitly started.
-
-The prompt-side report includes renderer stage timings, frame pacing and age,
-cache counts, queue/replacement counts, and the Tauri invoke round-trip. Native
-metrics include the raw frame copy, worker wait, NDI SDK submit-call, accepted
-and dropped frames, and service timing. The summaries include sample count,
-average, p50, p95, p99, and maximum. Frontend and native timings use separate
-process clocks; do not add their percentiles as if they were a single end-to-end
-measurement. SDK submit-call duration is not the same as the time a receiver
-displays a frame. The local JSON report contains timing, counter, and session
-data, not lyric content, and is not uploaded by the app. Confirm smoothness and
-low latency with a live Windows 10/11 capture in vMix; the report by itself
-cannot measure receiver arrival or presentation time.
+does not change browser sharing or browser cache behavior.
 
 The Windows review and release workflows stage the official NDI 6 Runtime and
 bundle its x64 DLL and runtime license notices with the app, along with the EC

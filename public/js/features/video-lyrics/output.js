@@ -10,7 +10,8 @@
     let popup = null, ready = false, revision = 0, syncRevision = 0, sentBackground = undefined, lastAcknowledged = -1, sentFont = undefined;
     const tauriBridge = window.eclyricsTauriBridge;
     const useNativeOutput = Boolean(tauriBridge?.isTauri);
-    const shareButton = document.getElementById('video-lyrics-open');
+    const broadcastButton = document.getElementById('video-lyrics-open');
+    const shareButton = document.getElementById('video-broadcast-settings');
     const shareDialog = document.getElementById('video-prompt-share-dialog');
     const shareElements = {
         close: document.getElementById('video-prompt-share-close'),
@@ -55,9 +56,8 @@
     let shareLastError = '';
     let sharePlaybackTick = 0;
     let ndiActive = false, ndiSessionId = null, externalActive = false, chooserStateTimer = 0;
-    const ndiDiagnosticsControls = useNativeOutput && tauriBridge.isWindows
-        ? tauriBridge.mountNdiDiagnosticsControls('video', shareElements.ndiCard, () => ({ active: ndiActive, sessionId: ndiSessionId }))
-        : null;
+    let startingOutputs = false;
+    let monitorChanged = false;
 
     function promptSharing() { return window.eclyricsPromptSharing; }
     function shareStatus(message, error = false) {
@@ -103,25 +103,27 @@
         if (!shareButton || !shareDialog) return;
         const { sharing, remote } = currentShareState();
         const activeVideo = remote.ready && remote.activeKind === 'video';
-        shareButton.disabled = !shareSignedIn;
+        refreshBroadcastButton();
         shareElements.copy.hidden = !activeVideo;
         shareElements.revoke.hidden = !activeVideo;
         shareElements.link.hidden = !activeVideo;
         const link = activeVideo ? sharing.createShareUrl('share-video-prompter.html') : '';
         if (shareElements.link.value !== link) shareElements.link.value = link;
+        shareElements.apply.disabled = startingOutputs || (shareElements.linkSelected.checked && !activeVideo && !shareSignedIn);
         updateBroadcastControls();
         refreshVideoOutputChoices();
     }
     function openShareDialog() {
         if (!shareDialog) return;
         shareDialog.hidden = false;
+        shareButton.setAttribute('aria-expanded', 'true');
+        shareElements.close?.focus();
         if (!chooserStateTimer) chooserStateTimer = window.setInterval(refreshVideoOutputChoices, 500);
         void loadOutputMonitors();
         updateBroadcastControls();
         const { remote } = currentShareState();
         updateShareControls();
         refreshVideoOutputChoices();
-        shareElements.apply.disabled = !shareSignedIn;
         if (remote.activeKind && remote.activeKind !== 'video') shareStatus('Revoke the active Broadcast link before creating another one.');
         else if (remote.ready) shareStatus('Keep EC Lyrics open while people are viewing.');
         else if (remote.creating) shareStatus('Creating Broadcast link…');
@@ -130,6 +132,7 @@
     function closeShareDialog() {
         shareDialog.hidden = true;
         if (chooserStateTimer) { window.clearInterval(chooserStateTimer); chooserStateTimer = 0; }
+        shareButton?.setAttribute('aria-expanded', 'false');
         shareButton?.focus();
     }
     function setVideoOutputChoice(input, active) {
@@ -149,8 +152,7 @@
         if (!shareDialog || shareDialog.hidden) return;
         const promptOpen = isVideoPromptOpen();
         if (externalActive && !promptOpen) externalActive = false;
-        const textSyncExternal = Boolean(document.querySelector('[data-lyrics-sync-toggle]')?.checked && window.eclyricsIsTextOutputExternal?.());
-        setVideoOutputChoice(shareElements.externalSelected, Boolean(promptOpen && (externalActive || textSyncExternal)));
+        setVideoOutputChoice(shareElements.externalSelected, hasVideoExternalOutput());
         setVideoOutputChoice(shareElements.ndiSelected, ndiActive);
         const remote = currentShareState().remote;
         setVideoOutputChoice(shareElements.linkSelected, Boolean(remote.ready && remote.activeKind === 'video'));
@@ -166,7 +168,6 @@
         if (!ndiActive && !shareElements.ndiStatus.textContent) {
             shareElements.ndiStatus.textContent = 'Ready to send this prompt to an NDI receiver.';
         }
-        ndiDiagnosticsControls?.refresh();
         refreshVideoOutputChoices();
     }
 
@@ -175,20 +176,16 @@
         const currentValue = shareElements.monitor.value;
         try {
             const monitors = await tauriBridge.listOutputMonitors();
-            shareElements.monitor.replaceChildren(...monitors.map((monitor, index) => {
+            const defaultPlacement = document.createElement('option');
+            defaultPlacement.value = '';
+            defaultPlacement.textContent = monitors.length ? 'Default window placement' : 'No displays found';
+            shareElements.monitor.replaceChildren(defaultPlacement, ...monitors.map((monitor, index) => {
                 const option = document.createElement('option');
                 option.value = String(index);
                 option.textContent = `${monitor.name || `Display ${index + 1}`} (${monitor.size.width} × ${monitor.size.height})`;
                 return option;
             }));
-            if (!monitors.length) {
-                const option = document.createElement('option');
-                option.value = '';
-                option.textContent = 'No displays found';
-                shareElements.monitor.append(option);
-            } else if (monitors.some((_, index) => String(index) === currentValue)) {
-                shareElements.monitor.value = currentValue;
-            }
+            shareElements.monitor.value = monitors.some((_, index) => String(index) === currentValue) ? currentValue : '';
         } catch {
             shareElements.monitor.replaceChildren();
             const option = document.createElement('option');
@@ -209,6 +206,7 @@
             await tauriBridge.focusControlWindow();
         }
         externalActive = true;
+        monitorChanged = false;
     }
 
     async function startVideoNdiOutput() {
@@ -241,29 +239,72 @@
         ndiActive = false;
         ndiSessionId = null;
         shareElements.ndiStatus.textContent = 'NDI feed stopped.';
-        shareElements.ndiStatus.classList.remove('is-error');
-        updateBroadcastControls();
+        updateShareControls();
+    }
+
+    function hasVideoExternalOutput() {
+        const textSyncExternal = api.getState().sync?.enabled && window.eclyricsIsTextOutputExternal?.();
+        return Boolean(isVideoPromptOpen() && (externalActive || textSyncExternal));
+    }
+
+    function hasVideoOutput() {
+        return hasVideoExternalOutput() || ndiActive || Boolean(currentShareState().remote.ready);
+    }
+
+    function refreshBroadcastButton() {
+        const available = api.getBroadcastSelection ? Boolean(api.getBroadcastSelection()) : Boolean(api.getState().live);
+        const current = hasVideoOutput() && api.isBroadcastSelectionLive?.();
+        broadcastButton.disabled = !available;
+        broadcastButton.classList.toggle('is-current-live', Boolean(current));
+        broadcastButton.setAttribute('aria-disabled', String(Boolean(current) || !available));
+        broadcastButton.title = current ? 'This lyric is live' : available ? 'Broadcast the selected cue' : 'Select a lyric to broadcast';
+        broadcastButton.querySelector('.preview-send-btn-label').textContent = current ? 'On air' : 'Broadcast';
+    }
+    api.refreshBroadcastButton = refreshBroadcastButton;
+
+    async function broadcastVideoSelection() {
+        if (startingOutputs || (hasVideoOutput() && api.isBroadcastSelectionLive?.())) return;
+        if (api.takeBroadcastSelectionLive?.() === false || hasVideoOutput()) return;
+        startingOutputs = true;
+        try {
+            await openExternalDisplay();
+        } catch (error) {
+            api.status(error?.message || 'Could not start the external display.', true);
+        } finally {
+            startingOutputs = false;
+            updateShareControls();
+        }
     }
 
     async function applyVideoBroadcastOutputs() {
-        if (!shareElements.externalSelected.checked && !shareElements.ndiSelected.checked && !shareElements.linkSelected.checked) {
+        if (startingOutputs) return;
+        const { externalSelected, ndiSelected, linkSelected } = shareElements;
+        if (!externalSelected.checked && !ndiSelected.checked && !linkSelected.checked) {
             shareStatus('Choose at least one output.');
             return;
         }
-        shareElements.apply.disabled = true;
+        if (!hasVideoOutput() && api.takeBroadcastSelectionLive?.() === false) {
+            shareStatus('Choose a lyric first.', true);
+            return;
+        }
+        const createLink = linkSelected.checked && !promptSharing()?.getShareState?.('video')?.ready;
+        startingOutputs = true;
+        updateShareControls();
         shareStatus('Starting selected outputs…');
         try {
-            if (shareElements.externalSelected.checked && !externalActive) await openExternalDisplay();
-            if (shareElements.ndiSelected.checked && !ndiActive) await startVideoNdiOutput();
-            if (shareElements.linkSelected.checked && !promptSharing()?.getShareState?.('video')?.ready) {
+            if (externalSelected.checked && (!hasVideoExternalOutput() || monitorChanged)) await openExternalDisplay();
+            if (ndiSelected.checked && !ndiActive) await startVideoNdiOutput();
+            if (createLink) {
                 await createVideoShare();
                 if (!promptSharing()?.getShareState?.('video')?.ready) throw new Error('Could not create the Video Broadcast link. Try again.');
+                shareElements.copy?.focus();
+            } else {
+                closeShareDialog();
             }
-            closeShareDialog();
         } catch (error) {
             shareStatus(typeof error === 'string' ? error : error?.message || 'Could not start the selected outputs. Try again.', true);
         } finally {
-            shareElements.apply.disabled = !shareSignedIn;
+            startingOutputs = false;
             updateShareControls();
         }
     }
@@ -275,7 +316,7 @@
         ndiSessionId = null;
         shareElements.ndiStatus.textContent = detail.message || 'NDI feed stopped because the Video prompt closed.';
         shareElements.ndiStatus.classList.toggle('is-error', Boolean(detail.message));
-        updateBroadcastControls();
+        updateShareControls();
     });
 
     function backgroundMime(background) {
@@ -453,15 +494,17 @@
     }
     function initVideoShare() {
         if (!shareButton || !shareDialog) return;
+        broadcastButton.addEventListener('click', () => void broadcastVideoSelection());
         shareButton.addEventListener('click', openShareDialog);
         shareElements.close?.addEventListener('click', closeShareDialog);
         shareElements.backdrop?.addEventListener('click', closeShareDialog);
         shareElements.copy?.addEventListener('click', () => void copyVideoShareLink());
         shareElements.revoke?.addEventListener('click', revokeVideoShare);
         shareElements.apply?.addEventListener('click', () => void applyVideoBroadcastOutputs());
+        shareElements.monitor?.addEventListener('change', () => { monitorChanged = true; });
         shareElements.ndiStop?.addEventListener('click', () => void stopVideoNdiOutput());
         [shareElements.externalSelected, shareElements.ndiSelected, shareElements.linkSelected].forEach(element => {
-            element?.addEventListener('change', () => { shareElements.apply.disabled = !shareSignedIn; });
+            element?.addEventListener('change', updateShareControls);
         });
         shareElements.ndiRuntimeLink?.addEventListener('click', event => {
             if (!useNativeOutput) return;
@@ -485,8 +528,8 @@
             const user = window.__eclyricsAuth.user;
             shareSignedIn = Boolean(user?.uid && !user.isAnonymous);
         }
-        shareButton.disabled = !shareSignedIn;
-        if (shareElements.apply) shareElements.apply.disabled = !shareSignedIn;
+        refreshBroadcastButton();
+        updateShareControls();
         function sharePlayback(seek = false) {
             if (!shareEnabled) return;
             const preview = payload(true);
@@ -510,6 +553,7 @@
         return value;
     }
     async function sync() {
+        refreshBroadcastButton();
         const currentSync = ++syncRevision;
         const preview = payload(true);
         if (!await stage.update(preview) || currentSync !== syncRevision) return;

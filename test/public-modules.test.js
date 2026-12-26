@@ -111,7 +111,7 @@ test('Text, Image, and Video use the same Broadcast choices with NDI hidden outs
         'reopening the chooser reflects an already-active external display');
     assert.match(imageController, /setImageOutputChoice\(shareElements\.externalSelected,\s*imageExternalActive\)/,
         'adding a destination to Image Lyrics reflects the active prompt');
-    assert.match(videoController, /setVideoOutputChoice\(shareElements\.externalSelected, Boolean\(promptOpen && \(externalActive \|\| textSyncExternal\)\)\)/,
+    assert.match(videoController, /setVideoOutputChoice\(shareElements\.externalSelected, hasVideoExternalOutput\(\)\)/,
         'adding a destination to Video Lyrics reflects the active prompt and Text sync state');
     assert.match(videoController, /textSyncExternal[\s\S]*?eclyricsIsTextOutputExternal/,
         'Video sync can use the existing Text prompt as its paired destination');
@@ -179,6 +179,7 @@ test('closing the Text external prompt clears its active display state', () => {
         window,
         prompterPopupWindow: { closed: true },
         prompterBoundTabId: 7,
+        hasTextBroadcastLink: () => false,
         textExternalOutputActive: true,
     };
     vm.runInNewContext(`${openCheck}\n${activeGetter}`, context);
@@ -889,6 +890,7 @@ test('Video song selection uses the shared dialog once and leaves Text Lyrics in
             this.children = [];
             this.listeners = {};
             this.attributes = {};
+            this.nextElementSibling = { textContent: '' };
             this.dataset = {};
             this.style = {};
             this.hidden = false;
@@ -1072,7 +1074,9 @@ test('Video song selection uses the shared dialog once and leaves Text Lyrics in
     assert.equal(window.eclyricsVideoLyrics.getState().sync.latestPosition.sourceLineIndex, textPositionBeforeVideoControl.sourceLineIndex,
         'Video stepping does not move the Text marker');
     videoLineup.children[0].children[0].children[1].click();
-    assert.equal(window.eclyricsVideoLyrics.getState().live.text, 'First line', 'choosing another Video lineup row cues its first lyric');
+    assert.equal(window.eclyricsVideoLyrics.getState().live.text, 'Last line', 'selecting a projected block leaves video output on its current cue');
+    assert.equal(window.eclyricsVideoLyrics.takeBroadcastSelectionLive(), true);
+    assert.equal(window.eclyricsVideoLyrics.getState().live.text, 'First line', 'Broadcast takes the selected projected block live');
     assert.equal(window.eclyricsVideoLyrics.getState().sync.latestPosition.sourceLineIndex, textPositionBeforeVideoControl.sourceLineIndex);
     document.getElementById('video-lyrics-next').click();
     assert.equal(window.eclyricsVideoLyrics.getState().live.text, '', 'Video-local next can project a blank cue-only line');
@@ -1161,6 +1165,7 @@ test('Video song selection uses the shared dialog once and leaves Text Lyrics in
     const standaloneCues = document.getElementById('video-lyrics-cues');
     assert.equal(standaloneCues.children[1].tagName, 'BUTTON', 'standalone Video cues remain interactive');
     standaloneCues.children[1].click();
+    assert.equal(window.eclyricsVideoLyrics.takeBroadcastSelectionLive(), true);
     assert.equal(window.eclyricsVideoLyrics.getState().live.text, 'First line');
     document.getElementById('video-lyrics-next').click();
     assert.equal(window.eclyricsVideoLyrics.getState().live.text, '', 'standalone cue-only lines have blank live output');

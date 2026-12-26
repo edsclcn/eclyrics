@@ -9,7 +9,7 @@ const empty=$('image-lyrics-preview-empty'), stage=$('image-lyrics-preview-stage
 const tauriBridge=window.eclyricsTauriBridge, nativeOutput=Boolean(tauriBridge?.isTauri);
 const ids={play:'image-lyrics-play',prev:'image-lyrics-prev',next:'image-lyrics-next',up:'image-lyrics-scroll-up',down:'image-lyrics-scroll-down',top:'image-lyrics-scroll-top',speed:'image-lyrics-speed'};
 const controls=Object.fromEntries(Object.entries(ids).map(([key,id])=>[key,$(id)]));
-const shareButton=sendBtn, shareDialog=$('image-prompt-share-dialog');
+const shareButton=$('image-broadcast-settings'), shareDialog=$('image-prompt-share-dialog');
 const shareElements={
     close:$('image-prompt-share-close'),backdrop:$('image-prompt-share-backdrop'),
     copy:$('image-prompt-share-copy'),revoke:$('image-prompt-share-revoke'),link:$('image-prompt-share-link'),status:$('image-prompt-share-status'),
@@ -20,11 +20,11 @@ const shareElements={
 const MAX_SHARED_IMAGE_BYTES=64*1024*1024;
 const RASTER_MIME_TYPES=new Set(['image/avif','image/bmp','image/gif','image/jpeg','image/png','image/webp']);
 let tabs=[], tabId=0, active=0, selected=0, popup=null, ready=false, paused=true, speed=.5, scrollTop=0;
+let liveTabId=null, liveLineup=[], liveIndex=0, startingOutputs=false, monitorChanged=false;
 let imageShareSignedIn=false, imageShareQueue=Promise.resolve(), imageShareGeneration=0, imageShareRevision=Date.now();
 let imageShareToken='', imageShareBlob=null, imageShareAssetId='', imageShareLastState=null, imageShareLastSentAt=0;
 let imageShareTick=0, imageShareSampledAt=0, imageShareSeekVersion=0;
 let imageNdiActive=false,imageNdiSessionId=null,imageExternalActive=false,imageChooserStateTimer=0;
-const ndiDiagnosticsControls=nativeOutput&&tauriBridge.isWindows?tauriBridge.mountNdiDiagnosticsControls('image',shareElements.ndiCard,()=>({active:imageNdiActive,sessionId:imageNdiSessionId})):null;
 let pendingImageArrow='', pendingImageArrowAt=0;
 function matchImageArrow(code,repeat=false){if(repeat)return false;if(code!=='ArrowLeft'&&code!=='ArrowRight'){pendingImageArrow='';pendingImageArrowAt=0;return false}const now=Date.now(),matched=pendingImageArrow===code&&now-pendingImageArrowAt<=400;pendingImageArrow=matched?'':code;pendingImageArrowAt=matched?0:now;return matched}
 function resetImageArrow(){pendingImageArrow='';pendingImageArrowAt=0}
@@ -40,7 +40,6 @@ function updateBroadcastControls(){
     const supported=Boolean(desktop&&tauriBridge.isWindows);
     if(shareElements.ndiCard)shareElements.ndiCard.hidden=!supported;
     if(shareElements.monitorWrap)shareElements.monitorWrap.hidden=!desktop;
-    ndiDiagnosticsControls?.refresh();
     if(!supported){refreshImageOutputChoices();return}
     if(shareElements.ndiStop)shareElements.ndiStop.hidden=!imageNdiActive;
     if(!imageNdiActive&&!shareElements.ndiStatus.textContent){shareElements.ndiStatus.textContent='Ready to send this prompt to an NDI receiver.';shareElements.ndiStatus.classList.remove('is-error')}
@@ -51,13 +50,16 @@ async function loadOutputMonitors(){
     const currentValue=shareElements.monitor.value;
     try{
         const monitors=await tauriBridge.listOutputMonitors();
-        shareElements.monitor.replaceChildren(...monitors.map((monitor,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=`${monitor.name||`Display ${index+1}`} (${monitor.size.width} × ${monitor.size.height})`;return option}));
-        if(!monitors.length){const option=document.createElement('option');option.value='';option.textContent='No displays found';shareElements.monitor.append(option)}
-        else if(monitors.some((_,index)=>String(index)===currentValue))shareElements.monitor.value=currentValue;
+        const defaultPlacement=document.createElement('option');
+        defaultPlacement.value='';
+        defaultPlacement.textContent=monitors.length?'Default window placement':'No displays found';
+        shareElements.monitor.replaceChildren(defaultPlacement,...monitors.map((monitor,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=`${monitor.name||`Display ${index+1}`} (${monitor.size.width} × ${monitor.size.height})`;return option}));
+        shareElements.monitor.value=monitors.some((_,index)=>String(index)===currentValue)?currentValue:'';
     }catch{shareElements.monitor.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='Could not list displays';shareElements.monitor.append(option)}
 }
 async function openImageExternalDisplay(){
-    open();
+    if(!isImagePromptOpen())open();
+    if(!isImagePromptOpen())throw new Error('Could not open the Image prompt. Allow pop-ups and try again.');
     if(nativeOutput&&shareElements.monitor?.value){
         const monitorIndex=Number(shareElements.monitor.value);
         if(!Number.isInteger(monitorIndex))throw new Error('Choose an available display.');
@@ -66,12 +68,13 @@ async function openImageExternalDisplay(){
         await tauriBridge.focusControlWindow();
     }
     imageExternalActive=true;
+    monitorChanged=false;
 }
 async function startImageNdiOutput(){
     if(imageNdiActive)return;
     if(!nativeOutput||!tauriBridge.isWindows)throw new Error('NDI is available in the Windows app.');
     try{
-        if(!lineup().length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
+        if(!liveLineup.length)throw new Error('Add an image to the active lineup before starting an NDI feed.');
         open();
         await new Promise(resolve=>setTimeout(resolve,180));
         if(!tauriBridge.isImageOutputOpen())throw new Error('Open the Image prompt before starting an NDI feed.');
@@ -83,32 +86,66 @@ async function startImageNdiOutput(){
 async function stopImageNdiOutput(){
     if(!imageNdiActive)return;
     await tauriBridge.stopNdiOutput('image');imageNdiActive=false;imageNdiSessionId=null;
-    shareElements.ndiStatus.textContent='NDI feed stopped.';shareElements.ndiStatus.classList.remove('is-error');updateBroadcastControls();
+    shareElements.ndiStatus.textContent='NDI feed stopped.';renderBlocks();updateImageShareControls();
+}
+function hasImageOutput(){
+    return Boolean((imageExternalActive&&isImagePromptOpen())||imageNdiActive||shareImageState()?.remote.ready);
+}
+function isSelectedImageLive(){
+    return active===liveTabId&&Boolean(block()?.file&&block().file===currentImageItem()?.blob);
+}
+function takeImageSelectionLive(){
+    const nextLineup=lineup(),nextIndex=nextLineup.findIndex(item=>item.blockIndex===selected);
+    if(nextIndex<0)return false;
+    liveLineup=nextLineup;
+    liveTabId=active;
+    liveIndex=nextIndex;
+    scrollTop=0;
+    imageShareSampledAt=Date.now();
+    imageShareSeekVersion++;
+    sync();
+    renderBlocks();
+    updatePreview();
+    return true;
+}
+async function broadcastImageSelection(){
+    if(startingOutputs||(hasImageOutput()&&isSelectedImageLive())||!takeImageSelectionLive())return;
+    if(hasImageOutput())return;
+    startingOutputs=true;
+    try{
+        await openImageExternalDisplay();
+    }catch(error){status(error?.message||'Could not start the external display.',true)}
+    finally{startingOutputs=false;renderBlocks();updateImageShareControls()}
 }
 async function applyImageBroadcastOutputs(){
-    if(!shareElements.externalSelected.checked&&!shareElements.ndiSelected.checked&&!shareElements.linkSelected.checked){shareStatus('Choose at least one output.');return}
-    shareElements.apply.disabled=true;shareStatus('Starting selected outputs…');
+    if(startingOutputs)return;
+    const {externalSelected,ndiSelected,linkSelected}=shareElements;
+    if(!externalSelected.checked&&!ndiSelected.checked&&!linkSelected.checked){shareStatus('Choose at least one output.');return}
+    if(!hasImageOutput()&&!takeImageSelectionLive()){shareStatus('Choose an image first.',true);return}
+    const createLink=linkSelected.checked&&!shareImageState()?.remote.ready;
+    startingOutputs=true;
+    updateImageShareControls();
+    shareStatus('Starting selected outputs…');
     try{
-        if(shareElements.externalSelected.checked&&!imageExternalActive)await openImageExternalDisplay();
-        if(shareElements.ndiSelected.checked&&!imageNdiActive)await startImageNdiOutput();
-        if(shareElements.linkSelected.checked&&!promptSharing()?.getShareState?.('image')?.ready){
-            if(!imageShareSnapshot().blob)throw new Error('Choose an image before creating a Broadcast link.');
+        if(externalSelected.checked&&(!imageExternalActive||!isImagePromptOpen()||monitorChanged))await openImageExternalDisplay();
+        if(ndiSelected.checked&&!imageNdiActive)await startImageNdiOutput();
+        if(createLink){
             await createImageShare();
-            if(!promptSharing()?.getShareState?.('image')?.ready)throw new Error('Could not create the Image Broadcast link. Try again.');
-        }
-        closeImageShareDialog();
+            if(!shareImageState()?.remote.ready)throw new Error('Could not create the Image Broadcast link. Try again.');
+            shareElements.copy?.focus();
+        }else closeImageShareDialog();
     }catch(error){shareStatus(typeof error==='string'?error:error?.message||'Could not start the selected outputs. Try again.',true)}
-    finally{shareElements.apply.disabled=false;updateImageShareControls()}
+    finally{startingOutputs=false;renderBlocks();updateImageShareControls()}
 }
 window.addEventListener('eclyrics-ndi-output-closed',event=>{
     const detail=event.detail;
     if(detail?.kind!=='image'||!imageNdiSessionId||detail.sessionId!==imageNdiSessionId)return;
     imageNdiActive=false;imageNdiSessionId=null;
-    shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped because the Image prompt closed.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateBroadcastControls();
+    shareElements.ndiStatus.textContent=detail.message||'NDI feed stopped because the Image prompt closed.';shareElements.ndiStatus.classList.toggle('is-error',Boolean(detail.message));updateImageShareControls();
 });
-function currentImageItem(){return lineup().find(item=>item.blockIndex===selected)||null}
+function currentImageItem(){return liveLineup[liveIndex]||null}
 function imageShareSnapshot(){
-    const item=currentImageItem(),index=Math.max(0,lineup().findIndex(entry=>entry.blockIndex===selected));
+    const item=currentImageItem(),index=liveIndex;
     return {blob:item?.blob||null,mimeType:item?sharedRasterMime(item.type,item.name):'',currentIndex:index,sampledAt:imageShareSampledAt||Date.now(),seekVersion:imageShareSeekVersion,scrollTop:Number.isFinite(scrollTop)?Math.max(0,scrollTop):0,speed:Number.isFinite(speed)?Math.min(6.5,Math.max(.1,speed)):.5,playing:!paused};
 }
 function sharedRasterMime(type,name=''){
@@ -123,7 +160,7 @@ function shareImageState(){
 }
 function updateImageShareControls(){
     if(!shareButton)return;
-    shareButton.disabled=!imageShareSignedIn;
+    updateImagePrimary();
     if(!shareDialog)return;
     const sharing=shareImageState(),remote=sharing?.remote||{};
     const activeImage=remote.ready&&remote.activeKind==='image';
@@ -133,12 +170,14 @@ function updateImageShareControls(){
     shareElements.link.hidden=!activeImage;
     const link=activeImage?sharing.api.createShareUrl('share-image-prompter.html'):'';
     if(shareElements.link.value!==link)shareElements.link.value=link;
-    if(shareElements.apply)shareElements.apply.disabled=!imageShareSignedIn;
+    if(shareElements.apply)shareElements.apply.disabled=startingOutputs||(shareElements.linkSelected.checked&&!activeImage&&!imageShareSignedIn);
     updateBroadcastControls();
 }
 function openImageShareDialog(){
     if(!shareDialog)return;
     shareDialog.hidden=false;
+    shareButton.setAttribute('aria-expanded','true');
+    shareElements.close?.focus();
     if(!imageChooserStateTimer)imageChooserStateTimer=window.setInterval(refreshImageOutputChoices,500);
     void loadOutputMonitors();
     updateBroadcastControls();
@@ -146,14 +185,13 @@ function openImageShareDialog(){
     updateImageShareControls();
     imageExternalActive=Boolean(popup&&!popup.closed&&imageExternalActive);
     refreshImageOutputChoices();
-    shareElements.apply.disabled=!imageShareSignedIn;
     if(remote?.activeKind&&remote.activeKind!=='image')shareStatus('Revoke the active Broadcast link before creating another one.');
     else if(remote?.ready)shareStatus('Keep EC Lyrics open while people are viewing.');
     else if(remote?.creating)shareStatus('Creating Broadcast link…');
-    else if(!currentImageItem()?.blob)shareStatus('Choose an image before creating a Broadcast link.');
+    else if(!block()?.file)shareStatus('Choose an image before creating a Broadcast link.');
     else shareStatus('');
 }
-function closeImageShareDialog(){shareDialog.hidden=true;if(imageChooserStateTimer){window.clearInterval(imageChooserStateTimer);imageChooserStateTimer=0}shareButton?.focus()}
+function closeImageShareDialog(){shareDialog.hidden=true;if(imageChooserStateTimer){window.clearInterval(imageChooserStateTimer);imageChooserStateTimer=0}shareButton?.setAttribute('aria-expanded','false');shareButton?.focus()}
 function isImagePromptOpen(){return nativeOutput?tauriBridge.isImageOutputOpen():Boolean(popup&&!popup.closed)}
 function refreshImageOutputChoices(){
     if(!shareDialog||shareDialog.hidden)return;
@@ -260,22 +298,29 @@ function renderTabs(){
         li.className='image-lyrics-tab'+(t.id===active?' is-active':'');li.title=t.name;
         select.type='button';select.className='image-lyrics-tab-select';select.setAttribute('aria-label',t.name);select.setAttribute('aria-selected',String(t.id===active));
         label.className='image-lyrics-tab-label';label.textContent=t.name;select.append(label);li.append(select);
-        select.onclick=()=>{active=t.id;selected=0;scrollTop=0;render();sync()};
+        select.onclick=()=>{active=t.id;selected=Math.min(t.selected??0,t.blocks.length-1);render()};
         select.ondblclick=()=>startTabRename(t,li,label);
         const edit=document.createElement('button');edit.type='button';edit.className='image-lyrics-tab-edit';edit.title='Rename tab';edit.setAttribute('aria-label','Rename '+t.name);edit.innerHTML='<i class="fa-solid fa-pen" aria-hidden="true"></i>';
         edit.onclick=e=>{e.stopPropagation();startTabRename(t,li,label)};li.append(edit);
         const close=document.createElement('button');close.type='button';close.className='image-lyrics-tab-close';close.title='Close tab';close.setAttribute('aria-label','Close '+t.name);close.disabled=tabs.length<=1;close.textContent='×';
-        close.onclick=e=>{e.stopPropagation();const i=tabs.indexOf(t);t.blocks.forEach(revoke);tabs=tabs.filter(v=>v!==t);if(active===t.id){active=tabs[Math.max(0,i-1)].id;selected=0}render();sync()};li.append(close);
+        close.onclick=e=>{e.stopPropagation();const i=tabs.indexOf(t);t.blocks.forEach(revoke);tabs=tabs.filter(v=>v!==t);if(active===t.id){const next=tabs[Math.max(0,i-1)];active=next.id;selected=next.selected??0}render();sync()};li.append(close);
         tabsEl.append(li);
     });
     add.disabled=tabs.length>=10;
 }
-function choose(i){selected=i;scrollTop=0;renderBlocks();updatePreview();sync()}
-function assign(i,file){if(!file)return;const b=tab()?.blocks[i];if(!b||b.file)return;if(!file.type?.startsWith('image/')){status('Choose an image file to fill this block.',true);return}b.file=file;b.url=URL.createObjectURL(file);selected=i;if(i===tab().blocks.length-1)tab().blocks.push({file:null,url:''});status('');render();sync()}
-function clearBlock(i){const b=tab()?.blocks[i];if(!b?.file)return;revoke(b);b.file=null;b.url='';selected=i;scrollTop=0;status('Image cleared from block '+(i+1)+'.');render();sync()}
-function removeBlock(i){const t=tab();if(t.blocks.length<=1)return;revoke(t.blocks[i]);t.blocks.splice(i,1);if(i<selected)selected--;else if(selected>=t.blocks.length)selected=t.blocks.length-1;render();sync()}
-function makeBlock(b,i,count){const a=document.createElement('article');a.className='image-lyrics-block'+(selected===i?' is-selected':'');a.tabIndex=0;a.setAttribute('aria-label','Image block '+(i+1));
+function choose(i,restoreFocus=false){
+    selected=i;
+    tab().selected=i;
+    renderBlocks();
+    if(restoreFocus)blocksEl.children[i]?.focus();
+    updatePreview();
+}
+function assign(i,file){if(!file)return;const b=tab()?.blocks[i];if(!b||b.file)return;if(!file.type?.startsWith('image/')){status('Choose an image file to fill this block.',true);return}b.file=file;b.url=URL.createObjectURL(file);selected=i;tab().selected=i;if(i===tab().blocks.length-1)tab().blocks.push({file:null,url:''});status('');render()}
+function clearBlock(i){const b=tab()?.blocks[i];if(!b?.file)return;revoke(b);b.file=null;b.url='';selected=i;tab().selected=i;status('Image cleared from block '+(i+1)+'.');render();sync()}
+function removeBlock(i){const t=tab();if(t.blocks.length<=1)return;revoke(t.blocks[i]);t.blocks.splice(i,1);if(i<selected)selected--;else if(selected>=t.blocks.length)selected=t.blocks.length-1;t.selected=selected;render();sync()}
+function makeBlock(b,i,count){const a=document.createElement('article');a.className='image-lyrics-block'+(selected===i?' is-selected':'')+(active===liveTabId&&b.file&&b.file===currentImageItem()?.blob&&hasImageOutput()?' is-live':'');a.tabIndex=0;a.setAttribute('aria-label','Image block '+(i+1));
 const h=document.createElement('header');h.className='image-lyrics-block__header';const title=document.createElement('h3');title.textContent=b.file?.name||('Block '+(i+1));title.title=title.textContent;h.append(title);
+if(a.classList.contains('is-live')){const live=document.createElement('span');live.className='image-lyrics-live-label';live.textContent='On air';h.append(live)}
 if(count>1||b.file){const x=document.createElement('button');x.type='button';x.className='image-lyrics-block__remove';x.title=b.file?'Clear image':'Remove empty block';x.setAttribute('aria-label',b.file?'Clear image from block '+(i+1):'Remove empty block '+(i+1));x.innerHTML='<i class="fa-solid fa-xmark" aria-hidden="true"></i>';x.onclick=e=>{e.stopPropagation();if(b.file)clearBlock(i);else removeBlock(i)};h.append(x)}a.append(h);
 const label=document.createElement('label');label.className='image-lyrics-dropzone';label.dataset.imageDropzone=i;
 const input=document.createElement('input');input.type='file';input.accept='image/*';input.className='image-lyrics-file-input';input.disabled=!!b.file;input.setAttribute('aria-label','Choose an image for block '+(i+1));input.onchange=e=>assign(i,e.target.files?.[0]);
@@ -284,14 +329,22 @@ const img=document.createElement('img');img.className='image-lyrics-block__image
 label.addEventListener('click',e=>{if(b.file){e.preventDefault();choose(i)}});
 ['dragenter','dragover'].forEach(k=>label.addEventListener(k,e=>{e.preventDefault();label.classList.add('is-dragging')}));
 ['dragleave','drop'].forEach(k=>label.addEventListener(k,e=>{e.preventDefault();label.classList.remove('is-dragging')}));
-label.addEventListener('drop',e=>assign(i,e.dataTransfer?.files?.[0]));a.onclick=e=>{if(e.target.closest('button,label,input'))return;choose(i)};a.onkeydown=e=>{if(e.target===a&&['Enter',' '].includes(e.key)){e.preventDefault();choose(i)}};a.append(label);return a}
+label.addEventListener('drop',e=>assign(i,e.dataTransfer?.files?.[0]));a.onclick=e=>{if(e.target.closest('button,label,input'))return;choose(i)};a.onkeydown=e=>{if(e.target===a&&['Enter',' '].includes(e.key)){e.preventDefault();choose(i,true)}};a.append(label);return a}
 function renderBlocks(){blocksEl.replaceChildren();tab().blocks.forEach((b,i)=>blocksEl.append(makeBlock(b,i,tab().blocks.length)));$('image-lyrics-selected-title').textContent=block()?.file?.name||('Block '+(selected+1))}
-function updatePreviewPosition(){if(preview.hidden||!preview.naturalWidth||!stage.clientWidth)return;const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,scrollScale=stage.clientWidth/1920,maxPreviewScroll=Math.max(0,renderedHeight-stage.clientHeight);preview.style.position='absolute';preview.style.left='0';preview.style.top=renderedHeight<=stage.clientHeight?(stage.clientHeight-renderedHeight)/2+'px':-Math.min(maxPreviewScroll,Math.max(0,scrollTop*scrollScale))+'px';preview.style.margin='0';preview.style.transform=''}
+function updatePreviewPosition(){if(preview.hidden||!preview.naturalWidth||!stage.clientWidth)return;const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,scrollScale=stage.clientWidth/1920,maxPreviewScroll=Math.max(0,renderedHeight-stage.clientHeight);preview.style.position='absolute';preview.style.left='0';preview.style.top=renderedHeight<=stage.clientHeight?(stage.clientHeight-renderedHeight)/2+'px':-Math.min(maxPreviewScroll,Math.max(0,(isSelectedImageLive()?scrollTop:0)*scrollScale))+'px';preview.style.margin='0';preview.style.transform=''}
 function updatePreview(){const b=block(),sourceUrl=b?.url||'',visible=!!sourceUrl&&preview.dataset.previewFailedUrl!==sourceUrl;preview.hidden=!visible;empty.hidden=visible;if(visible){if(preview.dataset.previewUrl!==sourceUrl){preview.dataset.previewUrl=sourceUrl;preview.dataset.previewFailedUrl='';preview.onload=updatePreviewPosition;preview.onerror=()=>{if(preview.dataset.previewUrl!==sourceUrl||block()?.url!==sourceUrl)return;preview.dataset.previewFailedUrl=sourceUrl;preview.hidden=true;empty.hidden=false;preview.removeAttribute('src');status('Unable to preview this image. Choose another file.',true)};preview.src=sourceUrl}updatePreviewPosition()}else{preview.dataset.previewUrl='';preview.onload=null;preview.onerror=null;if(preview.hasAttribute('src'))preview.removeAttribute('src');preview.style.transform=''}
-const has=lineup().length>0;sendBtn.disabled=!has;sendBtn.title=has?'Choose where to broadcast Image Lyrics':'Add content to the active lineup before broadcasting';const enabled=has&&popup&&!popup.closed;Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
-function render(){renderTabs();renderBlocks();updatePreview();queueImageSharePublish()}
+updateImagePrimary();const enabled=hasImageOutput()&&Boolean(currentImageItem());Object.values(controls).forEach(e=>e.disabled=!enabled);controls.play.setAttribute('aria-pressed',String(!paused));const icon=controls.play.querySelector('i');if(icon)icon.className=paused?'fa-solid fa-play':'fa-solid fa-pause'}
+function updateImagePrimary(){
+    const available=Boolean(block()?.file),current=hasImageOutput()&&isSelectedImageLive();
+    sendBtn.disabled=!available;
+    sendBtn.classList.toggle('is-current-live',current);
+    sendBtn.setAttribute('aria-disabled',String(current||!available));
+    sendBtn.title=current?'This image is live':available?'Broadcast the selected image':'Select an image to broadcast';
+    sendBtn.querySelector('.preview-send-btn-label').textContent=current?'On air':'Broadcast';
+}
+function render(){renderTabs();renderBlocks();updatePreview()}
 function send(m){if(popup&&!popup.closed){if(nativeOutput)tauriBridge.sendToImageOutput(m);else popup.postMessage(m,location.origin==='null'?'*':location.origin)}}
-function sendInit(){const l=lineup();send({type:prefix+'init',lineup:l,currentIndex:Math.max(0,l.findIndex(x=>x.blockIndex===selected)),speed,paused,scrollTop});queueImageSharePublish()}
+function sendInit(){send({type:prefix+'init',lineup:liveLineup,currentIndex:liveIndex,speed,paused,scrollTop});queueImageSharePublish()}
 function sync(){if(ready&&popup&&!popup.closed)sendInit();else queueImageSharePublish()}
 function fileToBase64(file){
     return file.arrayBuffer().then(buffer=>{
@@ -342,8 +395,27 @@ async function loadLineup(file){
         status('That file is not a valid Image Lyrics lineup JSON.',true);
     }
 }
-function control(action,extra={}){send({type:prefix+'control',action,...extra})}
-function open(){if(!lineup().length){status('Add at least one image before broadcasting.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
+function control(action,extra={}){
+    if(isImagePromptOpen()){send({type:prefix+'control',action,...extra});return}
+    if(!hasImageOutput())return;
+    if(action==='previous'||action==='next'){
+        const index=liveIndex+(action==='next'?1:-1);
+        if(!liveLineup[index])return;
+        const wasLive=isSelectedImageLive();
+        liveIndex=index;
+        scrollTop=0;
+        if(wasLive){const selectedIndex=tab().blocks.findIndex(entry=>entry.file===liveLineup[index].blob);if(selectedIndex>=0)choose(selectedIndex)}
+        renderBlocks();
+    }else if(action==='playPause')paused=!paused;
+    else if(action==='top')scrollTop=0;
+    else if(action==='scrollBy')scrollTop=Math.max(0,scrollTop-extra.delta);
+    else if(action==='speedNudge')speed=Math.max(.1,Math.min(6.5,speed+extra.delta));
+    imageShareSampledAt=Date.now();
+    imageShareSeekVersion++;
+    updatePreview();
+    queueImageSharePublish();
+}
+function open(){if(!liveLineup.length){status('Add at least one image before broadcasting.',true);return}if(nativeOutput){const alreadyOpen=tauriBridge.isImageOutputOpen();popup=tauriBridge.openImageOutput(new URL('image-prompter.html',document.baseURI).href,{width:1920,height:1080});if(!popup){status('Unable to open the Image Lyrics prompter window.',true);return}if(!alreadyOpen)ready=false;popup.focus();if(ready)sendInit();else setTimeout(()=>{if(!ready)sendInit()},300)}else{popup=window.open(new URL('image-prompter.html',document.baseURI).href,'eclyricsImagePrompter','width=1920,height=1080,resizable=yes');if(!popup){status('Allow pop-ups to open the image prompter.',true);return}ready=false;popup.focus();setTimeout(sendInit,300)}updatePreview()}
 exportButton.addEventListener('click',saveLineup);
 importButton.addEventListener('click',()=>importInput.click());
 importInput.addEventListener('change',event=>{
@@ -352,7 +424,7 @@ importInput.addEventListener('change',event=>{
     event.target.value='';
 });
 add.onclick=()=>{if(tabs.length>=10)return;const id=++tabId;tabs.push({id,name:'Tab '+id,blocks:Array.from({length:2},()=>({file:null,url:''}))});active=id;selected=0;render()};
-sendBtn.onclick=openImageShareDialog;controls.play.onclick=()=>control('playPause');controls.prev.onclick=()=>control('previous');controls.next.onclick=()=>control('next');controls.up.onclick=()=>control('scrollBy',{delta:100});controls.down.onclick=()=>control('scrollBy',{delta:-100});controls.top.onclick=()=>control('top');
+sendBtn.onclick=broadcastImageSelection;shareButton.onclick=openImageShareDialog;controls.play.onclick=()=>control('playPause');controls.prev.onclick=()=>control('previous');controls.next.onclick=()=>control('next');controls.up.onclick=()=>control('scrollBy',{delta:100});controls.down.onclick=()=>control('scrollBy',{delta:-100});controls.top.onclick=()=>control('top');
 controls.speed.oninput=()=>{speed=Number(controls.speed.value);$('image-lyrics-speed-value').value=speed.toFixed(1);control('speed',{speed})};
 function closeShortcuts(){shortcutsDialog.hidden=true;shortcutsButton.setAttribute('aria-expanded','false');shortcutsButton.focus()}
 shortcutsButton.onclick=()=>{shortcutsDialog.hidden=false;shortcutsButton.setAttribute('aria-expanded','true');shortcutsClose.focus()};
@@ -362,8 +434,9 @@ shareElements.backdrop?.addEventListener('click',closeImageShareDialog);
 shareElements.copy?.addEventListener('click',()=>void copyImageShareLink());
 shareElements.revoke?.addEventListener('click',revokeImageShare);
 shareElements.apply?.addEventListener('click',()=>void applyImageBroadcastOutputs());
+shareElements.monitor?.addEventListener('change',()=>{monitorChanged=true});
 shareElements.ndiStop?.addEventListener('click',()=>void stopImageNdiOutput());
-[shareElements.externalSelected,shareElements.ndiSelected,shareElements.linkSelected].forEach(element=>element?.addEventListener('change',()=>{shareElements.apply.disabled=!imageShareSignedIn}));
+[shareElements.externalSelected,shareElements.ndiSelected,shareElements.linkSelected].forEach(element=>element?.addEventListener('change',updateImageShareControls));
 shareElements.ndiRuntimeLink?.addEventListener('click',event=>{
     if(!nativeOutput)return;
     event.preventDefault();
@@ -395,8 +468,9 @@ function handlePrompterMessage(message){
     if(typeof message?.type!=='string'||!message.type.startsWith(prefix))return;
     if(message.type===prefix+'ready'){ready=true;sendInit();return}
     if(message.type!==prefix+'state')return;
-    const item=lineup()[message.currentIndex],nextSelected=item?item.blockIndex:selected,selectionChanged=nextSelected!==selected;
-    if(item)selected=nextSelected;
+    const item=liveLineup[message.currentIndex],wasLive=isSelectedImageLive(),selectionChanged=Boolean(item&&message.currentIndex!==liveIndex);
+    if(item)liveIndex=message.currentIndex;
+    if(selectionChanged&&wasLive){const selectedIndex=tab().blocks.findIndex(entry=>entry.file===item.blob);if(selectedIndex>=0){selected=selectedIndex;tab().selected=selected}}
     if(Number.isFinite(message.scrollTop)){
         scrollTop=message.scrollTop;
         imageShareSampledAt=Number.isFinite(message.sampledAt)?message.sampledAt:Date.now();
@@ -409,7 +483,7 @@ function handlePrompterMessage(message){
     queueImageSharePublish();
 }
 if(nativeOutput)tauriBridge.onImageOutputMessage(handlePrompterMessage);else window.addEventListener('message',e=>{if(e.source!==popup)return;handlePrompterMessage(e.data)});
-window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup?.closed){popup=null;ready=false;paused=true;updatePreview()}},1000);
+window.addEventListener('resize', updatePreview);if(typeof ResizeObserver==='function')new ResizeObserver(updatePreviewPosition).observe(stage);stage.addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey||!isSelectedImageLive())return;event.preventDefault();if(!preview.naturalWidth)return;const logicalDelta=event.deltaY*1920/stage.clientWidth;if(popup&&!popup.closed){control('scrollBy',{delta:-logicalDelta});return}const renderedHeight=preview.naturalHeight*stage.clientWidth/preview.naturalWidth,maxLogicalScroll=Math.max(0,(renderedHeight-stage.clientHeight)*1920/stage.clientWidth);scrollTop=Math.max(0,Math.min(maxLogicalScroll,scrollTop+logicalDelta));imageShareSampledAt=Date.now();imageShareSeekVersion++;updatePreviewPosition();queueImageSharePublish()},{passive:false});setInterval(()=>{if(popup&&!isImagePromptOpen()){popup=null;ready=false;imageExternalActive=false;paused=true;renderBlocks();updatePreview();updateImageShareControls()}},1000);
 document.addEventListener('keydown', (event) => {
     if (!shortcutsDialog.hidden) {
         resetImageArrow();
@@ -459,7 +533,7 @@ document.addEventListener('keydown', (event) => {
     }
     if (!action) return;
     event.preventDefault();
-    if (action === 'send') openImageShareDialog();
+    if (action === 'send') void broadcastImageSelection();
     else control(action, values);
 }, true);
 const id=++tabId;tabs.push({id,name:'Tab '+id,blocks:Array.from({length:2},()=>({file:null,url:''}))});active=id;render();
