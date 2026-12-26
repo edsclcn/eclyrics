@@ -446,6 +446,12 @@ test('a faster cue waits for an in-flight custom font and keeps its earlier back
     assert.equal(updates.at(-1).text, 'Latest cue');
     assert.equal(updates.at(-1).background.id, 'ambient');
 });
+function getBroadcastButton(id) {
+    if (id === 'video-lyrics-open') {
+        return { classList: { toggle() {} }, setAttribute() {}, querySelector: () => ({}) };
+    }
+}
+
 test('output reconnect sends full background and preview fitted size to reopened popup', async () => {
     const listeners = {}, panelListeners = {}, sent = [], popups = [], changes = [], preview = [];
     const descriptor = { family: 'ECVideoFont_1234567890abcdef1234567890abcdef', name: 'Imported', category: 'Serif', blob: new Blob(['font']) };
@@ -453,7 +459,7 @@ test('output reconnect sends full background and preview fitted size to reopened
     const api = { getState: () => value, status() {}, subscribe: fn => changes.push(fn), advance: delta => sent.push({ delta }), panel: { addEventListener: (type, fn) => { panelListeners[type] = fn; } } };
     const window = { eclyricsVideoLyrics: api, eclyricsVideoFonts: { descriptor: family => family === descriptor.family ? descriptor : null }, eclyricsVideoStage: { CHANNEL: 'video', create: () => ({ update: async payload => { preview.push(payload); return true; }, destroy() {} }) }, addEventListener: (type, fn) => { listeners[type] = fn; }, open: () => { const popup = { closed: false, postMessage: message => sent.push(message), focus() {} }; popups.push(popup); return popup; } };
     const location = { origin: 'https://example.org' };
-    vm.runInNewContext(read('video-lyrics/output.js'), { window, location, document: { getElementById() {}, querySelector: () => ({ style: { fontSize: '113.2px' } }) }, setInterval: () => 1, clearInterval() {} });
+    vm.runInNewContext(read('video-lyrics/output.js'), { window, location, document: { getElementById: getBroadcastButton, querySelector: () => ({ style: { fontSize: '113.2px' } }) }, setInterval: () => 1, clearInterval() {} });
     api.openOutputWindow();
     const ready = (source, origin = location.origin) => listeners.message({ source, origin, data: { channel: 'video', type: 'ready' } });
     ready({}, location.origin); ready(popups[0], 'https://evil.org'); assert.equal(sent.length, 0);
@@ -501,7 +507,7 @@ test('video prompter playback errors show in background status, font errors stay
     const location = { origin: 'https://example.org' };
     vm.runInNewContext(read('video-lyrics/output.js'), {
         window, location,
-        document: { getElementById() {}, querySelector: () => null },
+        document: { getElementById: getBroadcastButton, querySelector: () => null },
         setInterval: () => 1,
         clearInterval() {},
     });

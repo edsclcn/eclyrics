@@ -72,6 +72,7 @@ class TestElement {
     }
     click() { if (!this.disabled) this.emit('click'); }
     setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
     hasAttribute(name) { return Object.hasOwn(this.attributes, name); }
     removeAttribute(name) { delete this.attributes[name]; }
     focus() { this.focused = true; }
@@ -98,7 +99,11 @@ function makeEnvironment({ fixedTime = null, fetchImpl } = {}) {
     let clock = fixedTime ?? 10_000;
 
     const getElement = (id) => {
-        if (!elements.has(id)) elements.set(id, new TestElement('div', id));
+        if (!elements.has(id)) {
+            const element = new TestElement('div', id);
+            element.checked = /-broadcast-select-display$/.test(id);
+            elements.set(id, element);
+        }
         return elements.get(id);
     };
     const document = {
@@ -323,7 +328,6 @@ function makeWindowsBroadcastBridge() {
         bridge: {
             isTauri: true,
             isWindows: true,
-            mountNdiDiagnosticsControls() { return { refresh() {} }; },
             async listOutputMonitors() { return []; },
             openImageOutput() { state.imageOpen = true; return imagePopup; },
             isImageOutputOpen() { return state.imageOpen; },
@@ -501,6 +505,45 @@ test('Text, Image, and Video share links have independent sessions and can be re
     assert.deepEqual(hosts.map(host => host.closed), [true, true, true]);
 });
 
+test('Broadcasting a different Text lyric updates the existing link-only room', async () => {
+    const env = makeEnvironment();
+    const { api, hosts } = installConcurrentPromptSharingSession(env);
+    let selection = { index: 0, html: '<p>First lyric</p>' };
+    env.window.eclyricsPrepareTextBroadcast = () => {
+        api.publishPrompterSync({ theme: 'lyrics', currentIndex: selection.index }, selection.html);
+    };
+    env.window.eclyricsTakeTextSelectionLive = () => {
+        env.window.eclyricsPrepareTextBroadcast();
+        return true;
+    };
+
+    env.getElement('text-broadcast-settings').click();
+    const external = env.getElement('text-broadcast-select-display');
+    assert.equal(external.checked, true, 'External display is selected initially');
+    external.checked = false;
+    env.getElement('text-broadcast-select-link').checked = true;
+    env.getElement('text-broadcast-apply').click();
+    await flushAsync();
+
+    const dialog = env.getElement('share-text-prompt-dialog');
+    const link = env.getElement('share-text-prompt-link');
+    const originalLink = link.value;
+    assert.equal(dialog.hidden, false, 'creating a link keeps settings open');
+    assert.match(originalLink, /share-prompter\.html/);
+    assert.equal(hosts.length, 1);
+    assert.equal(hosts[0].published.at(-1).html, '<p>First lyric</p>');
+
+    selection = { index: 11, html: '<p>Twelfth lyric</p>' };
+    assert.equal(hosts[0].published.at(-1).currentIndex, 0, 'browsing does not switch the live lyric');
+    await env.window.eclyricsBroadcastTextSelection();
+
+    assert.equal(hosts.length, 1);
+    assert.equal(link.value, originalLink);
+    assert.equal(hosts[0].published.at(-1).currentIndex, 11);
+    assert.equal(hosts[0].published.at(-1).html, '<p>Twelfth lyric</p>');
+    assert.equal(env.window.popup, undefined);
+});
+
 test('closing the controller clears all simultaneous prompt share sessions', async () => {
     const env = makeEnvironment();
     const { api, hosts } = installConcurrentPromptSharingSession(env);
@@ -557,7 +600,8 @@ async function loadControllerWithSession(kind) {
         const input = findElements(env.getElement('image-lyrics-blocks'), element => element.tagName === 'INPUT' && element.type === 'file')[0];
         input.onchange({ target: { files: [namedBlob('image', 'image/png', 'image.png')], value: '' } });
     }
-    env.getElement(kind === 'image' ? 'image-lyrics-send' : 'video-lyrics-open').click();
+    env.getElement(kind === 'image' ? 'image-broadcast-settings' : 'video-broadcast-settings').click();
+    env.getElement(`${kind}-broadcast-select-display`).checked = false;
     env.getElement(`${kind}-broadcast-select-link`).checked = true;
     await flushAsync();
     return { env, sockets, diagnosisCalls };
@@ -566,7 +610,7 @@ async function loadControllerWithSession(kind) {
 test('Image controller creates, updates, reuses and revokes a media share', async () => {
     const sharing = makeSharingApi();
     const env = loadImageController(sharing);
-    const shareButton = env.getElement('image-lyrics-send');
+    const shareButton = env.getElement('image-broadcast-settings');
     const shareDialog = env.getElement('image-prompt-share-dialog');
     const apply = env.getElement('image-broadcast-apply');
     const link = env.getElement('image-prompt-share-link');
@@ -586,6 +630,7 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
     assert.deepEqual(sharing.connections, [], 'opening Broadcast does not create a room');
     assert.equal(apply.disabled, false);
 
+    env.getElement('image-broadcast-select-display').checked = false;
     env.getElement('image-broadcast-select-link').checked = true;
     apply.click();
     await flushAsync();
@@ -599,6 +644,8 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
     assert.equal(sharing.published[0].mediaAssetId, 'a'.repeat(64));
     assert.equal(sharing.published[0].currentIndex, 1);
     assert.match(link.value, /share-image-prompter\.html/);
+    assert.equal(shareDialog.hidden, false, 'creating a link keeps the dialog open');
+    assert.equal(env.window.popup, undefined, 'starting only a link leaves External display off');
 
     shareButton.click();
     const displayChoice = env.getElement('image-broadcast-select-display');
@@ -659,15 +706,50 @@ test('Image controller creates, updates, reuses and revokes a media share', asyn
     assert.equal(sharing.uploads[2].blob, imageA);
 });
 
+test('selecting an Image cue keeps the current room and output until Broadcast takes it live', async () => {
+    const sharing = makeSharingApi();
+    const env = loadImageController(sharing);
+    const blocks = env.getElement('image-lyrics-blocks');
+    const input = () => findElements(blocks, element => element.tagName === 'INPUT' && element.type === 'file');
+    input()[0].onchange({ target: { files: [namedBlob('one', 'image/png', 'one.png')] } });
+    input()[1].onchange({ target: { files: [namedBlob('two', 'image/png', 'two.png')] } });
+
+    env.getElement('image-broadcast-settings').click();
+    env.getElement('image-broadcast-select-display').checked = false;
+    env.getElement('image-broadcast-select-link').checked = true;
+    env.getElement('image-broadcast-apply').click();
+    await flushAsync();
+
+    const primary = env.getElement('image-lyrics-send');
+    const link = env.getElement('image-prompt-share-link');
+    const originalLink = link.value;
+    assert.equal(primary.getAttribute('aria-disabled'), 'true');
+    assert.equal(sharing.published.at(-1).currentIndex, 1);
+    blocks.children[0].click();
+    await flushAsync();
+    assert.equal(primary.getAttribute('aria-disabled'), 'false');
+    assert.equal(sharing.published.at(-1).currentIndex, 1, 'browsing leaves the other image live');
+
+    primary.click();
+    await flushAsync();
+    assert.equal(sharing.published.at(-1).currentIndex, 0);
+    assert.equal(link.value, originalLink);
+    assert.ok(originalLink);
+    assert.equal(sharing.state.shareToken, 'a'.repeat(64));
+    assert.equal(env.window.popup, undefined, 'Broadcast preserves the link-only output configuration');
+    assert.equal(primary.getAttribute('aria-disabled'), 'true');
+});
+
 test('Image Broadcast explains that an image is needed before creating its link', async () => {
     const sharing = makeSharingApi();
     const env = loadImageController(sharing);
-    const shareButton = env.getElement('image-lyrics-send');
+    const shareButton = env.getElement('image-broadcast-settings');
     const apply = env.getElement('image-broadcast-apply');
 
     assert.equal(shareButton.disabled, false, 'signed-in browser users can open Broadcast');
     shareButton.click();
     assert.match(env.getElement('image-prompt-share-status').textContent, /choose an image/i);
+    env.getElement('image-broadcast-select-display').checked = false;
     env.getElement('image-broadcast-select-link').checked = true;
     apply.click();
     await flushAsync();
@@ -682,7 +764,8 @@ test('Image Broadcast keeps specific upload failure guidance visible', async () 
     const env = loadImageController(sharing);
     const input = findElements(env.getElement('image-lyrics-blocks'), element => element.tagName === 'INPUT' && element.type === 'file')[0];
     input.onchange({ target: { files: [namedBlob('image', 'image/png', 'image.png')], value: '' } });
-    env.getElement('image-lyrics-send').click();
+    env.getElement('image-broadcast-settings').click();
+    env.getElement('image-broadcast-select-display').checked = false;
     env.getElement('image-broadcast-select-link').checked = true;
     env.getElement('image-broadcast-apply').click();
     await flushAsync();
@@ -695,7 +778,7 @@ test('Image Broadcast refreshes Add/On choices after NDI stop, prompt close, and
     const sharing = makeSharingApi();
     const native = makeWindowsBroadcastBridge();
     const env = loadImageController(sharing, { tauriBridge: native.bridge });
-    const send = env.getElement('image-lyrics-send');
+    const send = env.getElement('image-broadcast-settings');
     const apply = env.getElement('image-broadcast-apply');
     const external = env.getElement('image-broadcast-select-display');
     const ndi = env.getElement('image-broadcast-select-ndi');
@@ -704,6 +787,8 @@ test('Image Broadcast refreshes Add/On choices after NDI stop, prompt close, and
     input.onchange({ target: { files: [namedBlob('image', 'image/png', 'image.png')], value: '' } });
 
     send.click();
+    assert.equal(external.checked, true, 'External display is the initial selection');
+    external.checked = false;
     ndi.checked = true;
     apply.click();
     env.timers.runTimeouts(180);
@@ -767,7 +852,7 @@ test('Video controller uploads media and font, publishes playback updates, and c
     };
     const playback = { currentTime: 2.5, playing: false };
     const env = loadVideoController(sharing, model, playback, { fonts: font });
-    const shareButton = env.getElement('video-lyrics-open');
+    const shareButton = env.getElement('video-broadcast-settings');
     const apply = env.getElement('video-broadcast-apply');
     const revoke = env.getElement('video-prompt-share-revoke');
     const link = env.getElement('video-prompt-share-link');
@@ -777,6 +862,7 @@ test('Video controller uploads media and font, publishes playback updates, and c
     assert.equal(sharing.state.connected, false);
     assert.equal(apply.disabled, false);
 
+    env.getElement('video-broadcast-select-display').checked = false;
     env.getElement('video-broadcast-select-link').checked = true;
     apply.click();
     await flushAsync();
@@ -798,6 +884,8 @@ test('Video controller uploads media and font, publishes playback updates, and c
     assert.equal(sharing.uploads[1].role, 'font');
     assert.equal(sharing.uploads[1].mimeType, 'font/woff2');
     assert.match(link.value, /share-video-prompter\.html/);
+    assert.equal(env.getElement('video-prompt-share-dialog').hidden, false);
+    assert.equal(env.window.popup, undefined, 'starting only a link leaves External display off');
 
     shareButton.click();
     const linkChoice = env.getElement('video-broadcast-select-link');
@@ -855,13 +943,15 @@ test('Video Broadcast refreshes Add/On choices after NDI stop, prompt close, and
         background: null,
     };
     const env = loadVideoController(sharing, model, { currentTime: 0, playing: false }, { tauriBridge: native.bridge });
-    const send = env.getElement('video-lyrics-open');
+    const send = env.getElement('video-broadcast-settings');
     const apply = env.getElement('video-broadcast-apply');
     const external = env.getElement('video-broadcast-select-display');
     const ndi = env.getElement('video-broadcast-select-ndi');
     const link = env.getElement('video-broadcast-select-link');
 
     send.click();
+    assert.equal(external.checked, true, 'External display is the initial selection');
+    external.checked = false;
     ndi.checked = true;
     apply.click();
     await flushAsync();
@@ -917,7 +1007,8 @@ test('Video Broadcast keeps specific link-creation guidance visible', async () =
         background: null,
     };
     const env = loadVideoController(sharing, model, { currentTime: 0, playing: false });
-    env.getElement('video-lyrics-open').click();
+    env.getElement('video-broadcast-settings').click();
+    env.getElement('video-broadcast-select-display').checked = false;
     env.getElement('video-broadcast-select-link').checked = true;
     env.getElement('video-broadcast-apply').click();
     await flushAsync();
@@ -944,8 +1035,9 @@ test('Video controller discards a stale upload and publishes only the latest med
     };
     const playback = { currentTime: 1, playing: false };
     const env = loadVideoController(sharing, model, playback);
-    env.getElement('video-lyrics-open').click();
+    env.getElement('video-broadcast-settings').click();
     await flushAsync();
+    env.getElement('video-broadcast-select-display').checked = false;
     env.getElement('video-broadcast-select-link').checked = true;
     env.getElement('video-broadcast-apply').click();
     await flushAsync();

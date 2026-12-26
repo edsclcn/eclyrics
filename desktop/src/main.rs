@@ -395,8 +395,6 @@ fn main() {
             desktop_updater_enabled,
             open_ndi_runtime_page,
             ndi_capture::ndi_start_output,
-            ndi_capture::ndi_get_diagnostics,
-            ndi_capture::ndi_set_profiling,
             ndi_capture::ndi_push_frame,
             ndi_capture::ndi_stop_output
         ]);

@@ -15,6 +15,20 @@ function sourceFunction(source, declaration, nextDeclaration) {
     return source.slice(start, end);
 }
 
+function createBroadcastButton() {
+    const label = {};
+    const classes = new Set();
+    const attributes = {};
+    return {
+        label, classes, attributes,
+        classList: {
+            toggle(name, value) { if (value) classes.add(name); else classes.delete(name); },
+        },
+        querySelector: () => label,
+        setAttribute(name, value) { attributes[name] = value; },
+    };
+}
+
 function createTextSendButtonHarness() {
     const activeTabElement = { dataset: { tabId: '2' } };
     const textarea = (id, value) => ({ id, value, dataset: {}, closest: () => null });
@@ -23,7 +37,7 @@ function createTextSendButtonHarness() {
         2: [textarea('textarea-2-1', '')],
     };
     const textNum = { 1: [2, 0, tabs[1][0]], 2: [1, 0, tabs[2][0]] };
-    const sendButton = { disabled: false, title: '' };
+    const sendButton = createBroadcastButton();
     const title = { textContent: '', title: '' };
     const titleButton = { disabled: false };
     const document = {
@@ -44,16 +58,17 @@ function createTextSendButtonHarness() {
     const helpers = [
         sourceFunction(editorSource, 'function getActiveTabId()', '\nconst BLOCK_TITLE_MAX_LEN'),
         sourceFunction(editorSource, 'function isBlockEmpty(textarea)', '\nfunction getTabIdFromTextarea'),
-        sourceFunction(editorSource, 'function hasSendableContentInTab(tabId)', '\nfunction updateActiveBlockToolbar'),
         sourceFunction(editorSource, 'function getSelectedTextareaForActiveTab()', '\nfunction updateLiveViewfinder'),
         sourceFunction(editorSource, 'function updateActiveBlockToolbar()', '\nfunction closeBlockTabsForTextarea'),
     ].join('\n');
-    const window = {};
+    let live = null;
+    const window = { eclyricsHasTextBroadcastOutput: () => Boolean(live) };
     const context = {
         document,
         window,
         textNum,
         selectTextarea: () => {},
+        getLivePrompterTextarea: () => live,
         getBlockTitleFull: (ta) => ta.value || ta.id,
         updatePreviewAdjacentBlockButtons: () => {},
     };
@@ -62,84 +77,64 @@ function createTextSendButtonHarness() {
     return {
         update: () => window.updateActiveBlockToolbar(),
         activateTab: (id) => { activeTabElement.dataset.tabId = String(id); },
-        setValue: (tabId, index, value) => { tabs[tabId][index].value = value; },
+        takeLive: (tabId, index) => { live = tabs[tabId][index]; },
         selected: (tabId, index) => { textNum[tabId][2] = tabs[tabId][index]; },
         button: sendButton,
     };
 }
 
-test('Text Send CTA follows active-tab content, including non-selected populated blocks', () => {
+test('Text Broadcast is actionable for a different populated cue and muted for the live cue', () => {
     const harness = createTextSendButtonHarness();
 
     harness.update();
-    assert.equal(harness.button.disabled, true, 'empty active tab should disable Send');
-
+    assert.equal(harness.button.disabled, true, 'an empty selection disables Broadcast');
     harness.activateTab(1);
-    harness.selected(1, 0);
     harness.update();
-    assert.equal(harness.button.disabled, false, 'another populated block enables Send when the selected block is empty');
+    assert.equal(harness.button.disabled, true, 'other blocks do not enable Broadcast for an empty selection');
 
-    harness.setValue(1, 1, '');
+    harness.selected(1, 1);
     harness.update();
-    assert.equal(harness.button.disabled, true, 'clearing the active tab content should disable Send');
+    assert.equal(harness.button.disabled, false);
+    assert.equal(harness.button.attributes['aria-disabled'], 'false');
+    assert.equal(harness.button.label.textContent, 'Broadcast');
 
-    harness.setValue(1, 0, 'new lyrics');
+    harness.takeLive(1, 1);
     harness.update();
-    assert.equal(harness.button.disabled, false, 'adding active tab content should enable Send');
+    assert.equal(harness.button.classes.has('is-current-live'), true);
+    assert.equal(harness.button.attributes['aria-disabled'], 'true');
+    assert.equal(harness.button.label.textContent, 'On air');
 
     harness.activateTab(2);
     harness.update();
-    assert.equal(harness.button.disabled, true, 'switching to an empty tab should disable Send');
-    assert.match(editorSource, /if \(tabId === getActiveTabId\(\)\) updateActiveBlockToolbar\(\)/,
-        'active content changes should refresh the CTA state');
-    assert.match(editorSource, /textNum\[tabId\]\[2\] = textarea;\s*updateActiveBlockToolbar\(\)/,
-        'selecting a block after a tab switch should refresh the CTA state');
+    assert.equal(harness.button.disabled, true, 'switching tabs evaluates the selected cue on that tab');
+    assert.equal(harness.button.classes.has('is-current-live'), false);
 });
 
-test('Image Send CTA remains disabled without images and enabled for a populated active lineup', () => {
-    const start = imageSource.indexOf('function updatePreview(){');
-    const end = imageSource.indexOf('\nfunction render()', start);
-    assert.ok(start >= 0 && end > start, 'expected Image Lyrics updatePreview');
-
-    const sendButton = { disabled: false, title: '' };
-    const blocks = [{ file: null, url: '' }];
-    const preview = {
-        dataset: {}, style: {}, hidden: false,
-        hasAttribute: () => false,
-        removeAttribute: () => {},
-    };
-    const empty = { hidden: false };
-    const icon = { className: '' };
-    const controls = Object.fromEntries(['play', 'prev', 'next', 'up', 'down', 'top', 'speed'].map((key) => [key, {
-        disabled: false,
-        setAttribute: () => {},
-        querySelector: () => icon,
-    }]));
+test('Image Broadcast is actionable for a pending image and muted for the live image', () => {
+    const button = createBroadcastButton();
+    const block = { file: null };
+    let live = false;
+    const update = sourceFunction(imageSource, 'function updateImagePrimary()', '\nfunction render()');
     const window = {};
-    const context = {
+    vm.runInNewContext(`${update}\nwindow.update = updateImagePrimary;`, {
         window,
-        preview,
-        empty,
-        sendBtn: sendButton,
-        controls,
-        paused: true,
-        popup: null,
-        tab: () => ({ blocks }),
-        block: () => blocks[0],
-        lineup: () => blocks.flatMap((block, index) => block.file ? [{ ...block, blockIndex: index }] : []),
-        updatePreviewPosition: () => {},
-        status: () => {},
-    };
-    vm.runInNewContext(`${imageSource.slice(start, end)}\nwindow.updatePreview = updatePreview;`, context);
+        sendBtn: button,
+        block: () => block,
+        hasImageOutput: () => live,
+        isSelectedImageLive: () => live,
+    });
 
-    window.updatePreview();
-    assert.equal(sendButton.disabled, true);
-    assert.equal(sendButton.title, 'Add content to the active lineup before broadcasting');
-
-    blocks[0].file = { name: 'photo.png', type: 'image/png' };
-    window.updatePreview();
-    assert.equal(sendButton.disabled, false);
-    assert.equal(sendButton.title, 'Choose where to broadcast Image Lyrics');
+    window.update();
+    assert.equal(button.disabled, true);
+    block.file = { name: 'photo.png', type: 'image/png' };
+    window.update();
+    assert.equal(button.disabled, false);
+    assert.equal(button.label.textContent, 'Broadcast');
+    live = true;
+    window.update();
+    assert.equal(button.classes.has('is-current-live'), true);
+    assert.equal(button.attributes['aria-disabled'], 'true');
+    assert.equal(button.label.textContent, 'On air');
 });
 
 test('Text and Image Broadcast CTAs share label, dimensions, and disabled styling', () => {

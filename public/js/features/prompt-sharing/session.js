@@ -7,7 +7,8 @@
         video: 'share-video-prompter.html',
     };
     const elements = {
-        open: document.getElementById('send-prompter-btn'),
+        open: document.getElementById('text-broadcast-settings'),
+        primary: document.getElementById('send-prompter-btn'),
         dialog: document.getElementById('share-text-prompt-dialog'),
         close: document.getElementById('share-text-prompt-close'),
         backdrop: document.getElementById('share-text-prompt-backdrop'),
@@ -35,9 +36,8 @@
     let ndiSessionId = null;
     let externalActive = false;
     let chooserStateTimer = 0;
-    const ndiDiagnosticsControls = tauriBridge?.isTauri && tauriBridge.isWindows
-        ? tauriBridge.mountNdiDiagnosticsControls('text', elements.ndiCard, () => ({ active: ndiActive, sessionId: ndiSessionId }))
-        : null;
+    let startingOutputs = false;
+    let monitorChanged = false;
 
     function boundedNumber(value, fallback, min, max) {
         const number = Number(value);
@@ -110,7 +110,6 @@
         if (windowsSupported) {
             if (!ndiActive && !elements.ndiStatus.textContent) setNdiStatus('Ready to send this prompt to an NDI receiver.');
         }
-        ndiDiagnosticsControls?.refresh();
         refreshOutputSelections();
     }
 
@@ -119,21 +118,17 @@
         const currentValue = elements.monitor.value;
         try {
             const monitors = await tauriBridge.listOutputMonitors();
-            elements.monitor.replaceChildren(...monitors.map((monitor, index) => {
+            const defaultPlacement = document.createElement('option');
+            defaultPlacement.value = '';
+            defaultPlacement.textContent = monitors.length ? 'Default window placement' : 'No displays found';
+            elements.monitor.replaceChildren(defaultPlacement, ...monitors.map((monitor, index) => {
                 const option = document.createElement('option');
                 option.value = String(index);
                 const name = monitor.name || `Display ${index + 1}`;
                 option.textContent = `${name} (${monitor.size.width} × ${monitor.size.height})`;
                 return option;
             }));
-            if (monitors.length === 0) {
-                const option = document.createElement('option');
-                option.value = '';
-                option.textContent = 'No displays found';
-                elements.monitor.append(option);
-            } else if (monitors.some((_, index) => String(index) === currentValue)) {
-                elements.monitor.value = currentValue;
-            }
+            elements.monitor.value = monitors.some((_, index) => String(index) === currentValue) ? currentValue : '';
         } catch {
             elements.monitor.replaceChildren();
             const option = document.createElement('option');
@@ -154,6 +149,7 @@
             await tauriBridge.focusControlWindow();
         }
         externalActive = true;
+        monitorChanged = false;
         window.eclyricsSetTextOutputExternal?.(true);
     }
 
@@ -178,28 +174,62 @@
         ndiActive = false;
         ndiSessionId = null;
         setNdiStatus('NDI feed stopped.');
-        updateNdiControls();
+        updateControls();
     }
 
+    function hasTextOutput() {
+        return Boolean(window.eclyricsIsTextOutputExternal?.() || ndiActive || rooms.get('text')?.ready);
+    }
+
+    window.eclyricsHasTextBroadcastOutput = hasTextOutput;
+    window.eclyricsBroadcastTextSelection = async () => {
+        if (startingOutputs || elements.primary?.classList.contains('is-current-live')) return;
+        if (window.eclyricsTakeTextSelectionLive?.() === false) return;
+        if (hasTextOutput()) return;
+        startingOutputs = true;
+        try {
+            await openExternalDisplay();
+        } catch (error) {
+            openDialog();
+            setStatus(error?.message || 'Could not start the external display.', true);
+        } finally {
+            startingOutputs = false;
+            updateControls();
+        }
+    };
+
     async function applySelectedOutputs() {
-        const hasSelection = elements.externalSelected.checked || elements.ndiSelected.checked || elements.linkSelected.checked;
-        if (!hasSelection) { setStatus('Choose at least one output.'); return; }
-        elements.apply.disabled = true;
+        const { externalSelected, ndiSelected, linkSelected } = elements;
+        if (startingOutputs) return;
+        const createLink = linkSelected.checked && !rooms.get('text')?.ready;
+        if (!externalSelected.checked && !ndiSelected.checked && !linkSelected.checked) {
+            setStatus('Choose at least one output.');
+            return;
+        }
+        if (!hasTextOutput() && window.eclyricsTakeTextSelectionLive?.() === false) {
+            setStatus('Choose a lyric block first.', true);
+            return;
+        }
+        startingOutputs = true;
+        updateControls();
         setStatus('Starting selected outputs…');
         try {
-            if (elements.externalSelected.checked && !externalActive) await openExternalDisplay();
-            if (elements.ndiSelected.checked && !ndiActive) await startNdiOutput();
-            if (elements.linkSelected.checked && !rooms.get('text')?.ready) {
+            if (externalSelected.checked && (!window.eclyricsIsTextOutputExternal?.() || monitorChanged)) await openExternalDisplay();
+            if (ndiSelected.checked && !ndiActive) await startNdiOutput();
+            if (createLink) {
                 window.eclyricsPrepareTextBroadcast?.();
                 if (!latestText) throw new Error('Add lyrics to the preview before creating a Broadcast link.');
                 await createTextShare();
                 if (!rooms.get('text')?.ready) throw new Error('Could not create the Broadcast link. Try again.');
+                window.eclyricsPrepareTextBroadcast?.();
+                elements.copy?.focus();
+            } else {
+                closeDialog();
             }
-            closeDialog();
         } catch (error) {
             setStatus(typeof error === 'string' ? error : error?.message || 'Could not start the selected outputs. Try again.', true);
         } finally {
-            elements.apply.disabled = false;
+            startingOutputs = false;
             updateControls();
         }
     }
@@ -210,19 +240,19 @@
         ndiActive = false;
         ndiSessionId = null;
         setNdiStatus(detail.message || 'NDI feed stopped because the Text prompt closed.', Boolean(detail.message));
-        updateNdiControls();
+        updateControls();
     });
 
     function updateControls() {
         if (!elements.open || !elements.dialog) return;
         const textRoom = rooms.get('text');
         const activeText = Boolean(textRoom?.ready);
-        elements.open.disabled = !user || window.eclyricsCanBroadcastText?.() === false;
+        window.eclyricsRefreshTextBroadcast?.();
         elements.copy.hidden = !activeText;
         elements.revoke.hidden = !activeText;
         elements.link.hidden = !activeText;
         elements.link.value = activeText ? createShareUrl(pages.text) : '';
-        elements.apply.disabled = !user;
+        elements.apply.disabled = startingOutputs || (elements.linkSelected.checked && !activeText && !user);
         updateNdiControls();
         refreshOutputSelections();
     }
@@ -373,6 +403,7 @@
             window.clearInterval(chooserStateTimer);
             chooserStateTimer = 0;
         }
+        elements.open.setAttribute('aria-expanded', 'false');
         elements.open.focus();
     }
 
@@ -407,6 +438,8 @@
     function openDialog() {
         if (!elements.open || !elements.dialog) return;
         elements.dialog.hidden = false;
+        elements.open.setAttribute('aria-expanded', 'true');
+        elements.close?.focus();
         refreshOutputSelections();
         if (!chooserStateTimer) chooserStateTimer = window.setInterval(refreshOutputSelections, 500);
         void loadOutputMonitors();
@@ -439,6 +472,7 @@
     });
     elements.revoke?.addEventListener('click', () => revoke());
     elements.apply?.addEventListener('click', () => void applySelectedOutputs());
+    elements.monitor?.addEventListener('change', () => { monitorChanged = true; });
     elements.ndiStop?.addEventListener('click', () => void stopNdiOutput());
     [elements.externalSelected, elements.ndiSelected, elements.linkSelected].forEach(element => {
         element?.addEventListener('change', updateControls);

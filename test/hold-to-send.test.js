@@ -19,20 +19,20 @@ test('Text Lyrics has no hold-to-send pointer path, indicator, or help copy', ()
     assert.match(html, /id="send-prompter-btn"[\s\S]*?preview-send-btn-label">Broadcast/);
 });
 
-test('Text keyboard send entry opens the unified Broadcast chooser', () => {
+test('Text keyboard send entry takes the selected lyric live', () => {
     const editor = read('public/js/features/editor/index.js');
     const prompter = read('public/js/features/prompter/prompter.js');
     const sharing = read('public/js/features/prompt-sharing/session.js');
     const sendFunction = editor.match(/function sendActiveBlockToPrompter\(\)\s*\{[\s\S]*?\n\}/)?.[0] || '';
 
-    assert.match(sendFunction, /window\.eclyricsOpenTextBroadcast\?\.\(\)/,
-        'the Text keyboard send action routes to the Broadcast chooser');
+    assert.match(sendFunction, /window\.eclyricsBroadcastTextSelection\?\.\(\)/,
+        'the Text keyboard send action broadcasts the selection');
     assert.match(editor, /case 'send':\s*sendActiveBlockToPrompter\(\);/,
         'the Text controller handles the keyboard send message');
     assert.match(prompter, /case 'send':[\s\S]*?notifyOpenerWorkspaceShortcut\('send'\)/,
         'the Text prompter sends its keyboard action back to the controller');
     assert.match(sharing, /elements\.open\.addEventListener\('click',\s*openDialog\)/,
-        'the visible Text Broadcast button opens the same chooser');
+        'the settings button opens the chooser');
 });
 
 test('hold-to-scroll remains available in Text Lyrics', () => {

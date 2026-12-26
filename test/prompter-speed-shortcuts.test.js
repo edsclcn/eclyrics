@@ -276,8 +276,8 @@ test('shortcut help describes presets, Numpad remains a nudge, and changed entry
 
     const token = '20261114-number-speed-presets';
     const latencyToken = '20261211-live-latency';
-    const imageFragmentToken = '20261210-broadcast-ndi-resolution';
-    assert.match(read('public/index.html'), new RegExp(`js/core/app-bootstrap\\.js\\?v=${latencyToken}`));
+    const imageFragmentToken = '20261226-broadcast-controls';
+    assert.match(read('public/index.html'), new RegExp(`js/core/app-bootstrap\\.js\\?v=${imageFragmentToken}`));
     assert.match(read('public/prompter.html'), new RegExp(`js/features/prompter/prompter-shortcuts\\.js\\?v=${token}`));
     assert.match(read('public/prompter.html'), new RegExp(`js/features/prompter/prompter\\.js\\?v=${latencyToken}`));
     assert.match(read('public/image-prompter.html'), new RegExp(`js/features/prompter/prompter-shortcuts\\.js\\?v=${token}`));
@@ -286,7 +286,7 @@ test('shortcut help describes presets, Numpad remains a nudge, and changed entry
     for (const entry of [
         `js/features/prompter/prompter-shortcuts.js?v=${token}`,
         `js/features/editor/workspace-tour.js?v=${token}`,
-        `js/features/image-lyrics/index.js?v=${latencyToken}`,
+        `js/features/image-lyrics/index.js?v=${imageFragmentToken}`,
         `file: 'image-lyrics.html', panelId: 'panel-image', cacheVersion: '${imageFragmentToken}'`,
     ]) assert.ok(bootstrap.includes(entry), `bootstrap contains ${entry}`);
 });

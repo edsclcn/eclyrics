@@ -19,13 +19,13 @@ test('Image Lyrics has no hold-to-send pointer path, indicator, or help copy', (
     assert.match(html, /id="image-lyrics-send"[^>]*>[\s\S]*?preview-send-btn-label">Broadcast/);
 });
 
-test('Image Lyrics Backquote shortcut opens the unified Broadcast chooser', () => {
+test('Image Lyrics Backquote shortcut broadcasts the selected image', () => {
     const editor = read('public/js/features/image-lyrics/index.js');
     const handler = editor.match(/document\.addEventListener\('keydown',[\s\S]*?\n\}, true\);/)?.[0] || '';
 
     assert.match(handler, /event\.code === 'Backquote'\) action = 'send'/);
-    assert.match(handler, /if \(action === 'send'\) openImageShareDialog\(\);/,
-        'Backquote opens the chooser instead of opening an output window directly');
+    assert.match(handler, /if \(action === 'send'\) void broadcastImageSelection\(\);/,
+        'Backquote invokes the primary Broadcast action');
     assert.doesNotMatch(handler, /if \(action === 'send'\) open\(\)/);
 });
 

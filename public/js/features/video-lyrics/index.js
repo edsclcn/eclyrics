@@ -3,6 +3,68 @@
     if (!panel) return;
     const get = suffix => document.getElementById(`video-lyrics-${suffix}`);
     const model = window.eclyricsVideoModel.create();
+    let selectedVideoCue = null;
+    let selectedSyncCue = null;
+
+    function getBroadcastSelection(state = model.getState()) {
+        if (state.sync.enabled) {
+            const target = selectedSyncCue || (state.sync.followingText ? state.sync.latestPosition : state.sync.videoPosition);
+            const song = state.sync.songs.find(entry => entry.lineupKey === target?.lineupKey)
+                || state.sync.songs.find(entry => entry.lineupKey === state.sync.activeLineupKey)
+                || state.sync.songs[0];
+            const block = song?.blocks.find(entry => entry.blockIndex === target?.blockIndex && entry.lines.length)
+                || song?.blocks.find(entry => entry.lines.length);
+            const line = block?.lines.find(entry => entry.sourceLineIndex === target?.sourceLineIndex) || block?.lines[0];
+            if (!line) return null;
+            return { lineupKey: song.lineupKey, blockIndex: block.blockIndex, sourceLineIndex: line.sourceLineIndex };
+        }
+        const entry = state.lineup.find(item => item.id === state.preparedId);
+        if (!entry?.cues.length) return null;
+        const index = selectedVideoCue?.entryId === entry.id && entry.cues[selectedVideoCue.index]
+            ? selectedVideoCue.index : Math.max(0, state.preparedIndex);
+        return { entryId: entry.id, index };
+    }
+
+    function isBroadcastSelectionLive() {
+        const state = model.getState(), target = getBroadcastSelection(state), live = state.live;
+        if (!target || !live || state.outputBlanked) return false;
+        return state.sync.enabled
+            ? target.lineupKey === live.lineupKey && target.blockIndex === live.blockIndex && target.sourceLineIndex === live.index
+            : target.entryId === live.entryId && target.index === live.index;
+    }
+
+    function takeBroadcastSelectionLive() {
+        const state = model.getState(), target = getBroadcastSelection(state);
+        if (!target) return false;
+        const alreadyLive = isBroadcastSelectionLive();
+        if (state.outputBlanked) model.blankOutput();
+        if (alreadyLive) return true;
+        if (state.sync.enabled) {
+            const accepted = state.sync.followingText
+                ? navigateToTextSourceLine(target, target.sourceLineIndex)
+                : model.cueTextLine(target.lineupKey, target.blockIndex, target.sourceLineIndex);
+            if (accepted) {
+                selectedSyncCue = null;
+                render(model.getState());
+                window.eclyricsVideoLyrics?.refreshBroadcastButton?.();
+            }
+            return accepted;
+        }
+        selectedVideoCue = null;
+        return model.cue(target.index);
+    }
+
+    function selectSyncCue(entry, line) {
+        selectedSyncCue = { lineupKey: entry.lineupKey, blockIndex: entry.blockIndex, sourceLineIndex: line.sourceLineIndex };
+        render(model.getState());
+        window.eclyricsVideoLyrics?.refreshBroadcastButton?.();
+    }
+
+    function selectVideoCue(entryId, index) {
+        selectedVideoCue = { entryId, index };
+        render(model.getState());
+        window.eclyricsVideoLyrics?.refreshBroadcastButton?.();
+    }
     const syncToggles = [...document.querySelectorAll('[data-lyrics-sync-toggle]')];
     const videoPreviewCard = panel.querySelector('.video-lyrics-preview-card');
     const videoAppearance = panel.querySelector('.video-lyrics-appearance');
@@ -146,14 +208,19 @@
             lineupKey: entry?.lineupKey,
             blockIndex: entry?.blockIndex,
             sourceLineIndex,
+            allowControllerCue: true,
         });
         if (!accepted) {
-            showSyncFeedback('Could not navigate: the Text prompter is unavailable or its lineup changed. Open or resend Text Lyrics, then try again.');
+            const message = 'This Text lyric changed or is unavailable. Select a lyric in Text Lyrics and try again.';
+            showSyncFeedback(message);
+            status(message, true);
         }
         return Boolean(accepted);
     }
     function advanceVideoLyrics(delta) {
         if (model.getState().sync.enabled && model.getState().sync.followingText) return false;
+        selectedVideoCue = null;
+        selectedSyncCue = null;
         return model.advance(delta);
     }
     let prompterPositionChannel = null;
@@ -191,6 +258,9 @@
     } catch {
         prompterPositionChannel = null;
     }
+    document.addEventListener('eclyrics-text-controller-position', event => {
+        if (event.detail?.lineupKey === getExpectedPrompterLineupKey()) model.updateTextPosition(event.detail);
+    });
     document.addEventListener('eclyrics-text-lineup-updated', event => {
         setTextLineupProjection(event.detail || null);
     });
@@ -200,6 +270,7 @@
     });
     syncToggles.forEach(toggle => toggle.addEventListener('change', () => {
         const syncEnabled = toggle.checked;
+        selectedSyncCue = null;
         if (!syncEnabled) {
             clearTimeout(syncFeedbackTimer);
             syncFeedbackTimer = 0;
@@ -328,7 +399,9 @@
         const videoLineupItem = videoPosition
             ? textLineup.find(entry => entry.lineupKey === videoPosition.lineupKey && entry.blockIndex === videoPosition.blockIndex)
             : null;
-        const selectedLineupItem = (followsText ? boundLineupItem : videoLineupItem)
+        const pendingLineupItem = selectedSyncCue && textLineup.find(entry => entry.lineupKey === selectedSyncCue.lineupKey
+            && entry.blockIndex === selectedSyncCue.blockIndex);
+        const selectedLineupItem = pendingLineupItem || (followsText ? boundLineupItem : videoLineupItem)
             || (activeTextBlock && textLineup.find(entry => entry.lineupKey === activeSong.lineupKey && entry.blockIndex === activeTextBlock.blockIndex))
             || null;
         const selectedLineupKey = selectedLineupItem?.key || null;
@@ -359,11 +432,13 @@
             : null;
         const livePositionForView = followsText ? liveTextPosition : liveProjectedPosition;
         const displayCues = syncing ? (selectedTextBlock?.lines || []) : (prepared?.cues || []);
+        const selectedCue = getBroadcastSelection(state);
         const activeCueIndex = syncing
-            ? followsText
+            ? pendingLineupItem ? displayCues.findIndex(cue => cue.sourceLineIndex === selectedSyncCue.sourceLineIndex)
+            : followsText
                 ? liveTextPosition ? displayCues.findIndex(cue => cue.sourceLineIndex === liveTextPosition.index) : -1
                 : displayCues.findIndex(cue => cue.sourceLineIndex === videoPosition?.sourceLineIndex)
-            : state.preparedIndex;
+            : selectedCue?.index ?? -1;
         const videoCueIndex = syncing ? displayCues.findIndex(cue => cue.sourceLineIndex === videoPosition?.sourceLineIndex) : -1;
         syncToggles.forEach(toggle => { toggle.checked = state.sync.enabled; });
         updateSyncPreviewLayout(state.sync.enabled);
@@ -389,10 +464,9 @@
             const label = `${entry.tabTitle} · ${entry.title}`;
             const select = syncing
                 ? button('', `${followsText ? 'Go to' : 'Cue'} ${label}, first lyric line in ${followsText ? 'Text Lyrics' : 'Video Lyrics'}`, () => {
-                    if (followsText) navigateToTextSourceLine(entry, entry.lines[0].sourceLineIndex);
-                    else model.cueTextLine(entry.lineupKey, entry.blockIndex, entry.lines[0].sourceLineIndex);
+                    selectSyncCue(entry, entry.lines[0]);
                 }, 'video-lyrics-lineup-select')
-                : button(entry.title, `Prepare ${entry.title}`, () => model.prepare(entry.id), 'video-lyrics-lineup-select');
+                : button(entry.title, `Prepare ${entry.title}`, () => { selectedVideoCue = null; model.prepare(entry.id); }, 'video-lyrics-lineup-select');
             if (syncing) {
                 select.title = `${label} · ${followsText ? 'Following Text Lyrics' : 'Video controls'}`;
                 select.classList.add('video-lyrics-lineup-select--projected');
@@ -442,7 +516,7 @@
                 : textProjection.length
                     ? 'Add lyrics to a Text Lyrics block to populate this lineup.'
                     : 'Add a tab in Text Lyrics to populate this lineup.')
-            : (prepared ? `${prepared.cues.length} cues · Click a line or use ↑ / ↓ to cue` : 'Search the library to build a lineup.');
+            : (prepared ? `${prepared.cues.length} cues · Select a line to broadcast · ↑ / ↓ advance live` : 'Search the library to build a lineup.');
         const emptyHeading = get('cue-empty').querySelector('h3');
         const emptyMessage = get('cue-empty').querySelector('p');
         if (syncing) {
@@ -474,19 +548,17 @@
                     && livePositionForView?.lineupKey === selectedLineupItem?.lineupKey
                     && livePositionForView?.blockIndex === selectedTextBlock?.blockIndex
                 : state.live?.entryId === prepared?.id && state.live.index === index;
-            const isVideoPosition = syncing && !followsText
-                && videoPosition?.lineupKey === selectedLineupItem?.lineupKey
-                && videoPosition.blockIndex === selectedTextBlock?.blockIndex
-                && videoPosition.sourceLineIndex === cue.sourceLineIndex;
+            const isVideoPosition = syncing && selectedCue?.lineupKey === selectedLineupItem?.lineupKey
+                && selectedCue?.blockIndex === selectedTextBlock?.blockIndex
+                && selectedCue?.sourceLineIndex === cue.sourceLineIndex;
             const sourceLineNumber = cue.sourceLineIndex + 1;
             const cueButton = syncing
-                ? button('', `${followsText ? 'Go to' : 'Cue'} ${selectedLineupItem.tabTitle} · ${selectedTextBlock.title}, line ${sourceLineNumber} in ${followsText ? 'Text Lyrics' : 'Video Lyrics'}: ${displayText}`, () => {
-                    if (followsText) navigateToTextSourceLine(selectedLineupItem, cue.sourceLineIndex);
-                    else model.cueTextLine(selectedLineupItem.lineupKey, selectedLineupItem.blockIndex, cue.sourceLineIndex);
+                ? button('', `Select ${selectedLineupItem.tabTitle} · ${selectedTextBlock.title}, line ${sourceLineNumber} in ${followsText ? 'Text Lyrics' : 'Video Lyrics'}: ${displayText}`, () => {
+                    selectSyncCue(selectedLineupItem, cue);
                 }, 'video-lyrics-cue')
-                : button('', `${cue.isTitle ? 'Cue song title' : `Cue line ${index + 1}`}: ${displayText}`, () => model.cue(index), 'video-lyrics-cue');
+                : button('', `${cue.isTitle ? 'Cue song title' : `Cue line ${index + 1}`}: ${displayText}`, () => selectVideoCue(prepared.id, index), 'video-lyrics-cue');
             if (syncing) cueButton.dataset.videoFocus = `sync-cue-${selectedLineupItem.key}-${cue.sourceLineIndex}`;
-            cueButton.classList.toggle('is-live', isLive); cueButton.classList.toggle('is-prepared', syncing ? isVideoPosition && !isLive : !isLive && index === state.preparedIndex);
+            cueButton.classList.toggle('is-live', isLive); cueButton.classList.toggle('is-prepared', syncing ? isVideoPosition && !isLive : !isLive && index === selectedCue?.index);
             cueButton.classList.toggle('is-title', !syncing && !!cue.isTitle);
             cueButton.classList.toggle('is-section', !syncing && index > 0 && prepared.cues[index - 1].section !== cue.section);
             cueButton.setAttribute('aria-current', String(isLive));
@@ -502,9 +574,9 @@
                     && livePositionForView?.blockIndex === selectedTextBlock?.blockIndex
                     && livePositionForView?.index === cue?.sourceLineIndex
                 : state.live?.entryId === prepared?.id && state.live.index === index;
-            const isVideoPosition = syncing && !followsText && videoPosition?.lineupKey === selectedLineupItem?.lineupKey
-                && videoPosition.blockIndex === selectedTextBlock?.blockIndex && videoPosition.sourceLineIndex === cue?.sourceLineIndex;
-            element.classList.toggle('is-live', live); element.classList.toggle('is-prepared', syncing ? isVideoPosition && !live : !live && index === state.preparedIndex);
+            const isVideoPosition = syncing && selectedCue?.lineupKey === selectedLineupItem?.lineupKey
+                && selectedCue?.blockIndex === selectedTextBlock?.blockIndex && selectedCue?.sourceLineIndex === cue?.sourceLineIndex;
+            element.classList.toggle('is-live', live); element.classList.toggle('is-prepared', syncing ? isVideoPosition && !live : !live && index === selectedCue?.index);
             element.setAttribute('aria-current', String(live));
         });
         const cueKey = `${preparedKey}:${activeCueIndex}`;
@@ -695,5 +767,5 @@
     model.setTextFollowing(document.getElementById('panel-text')?.classList.contains('is-active'));
     model.subscribe(render); render(model.getState());
     window.addEventListener('pagehide', () => prompterPositionChannel?.close(), { once: true });
-    window.eclyricsVideoLyrics = { ...model, advance: advanceVideoLyrics, status, backgroundStatus, panel, showSyncFeedback };
+    window.eclyricsVideoLyrics = { ...model, advance: advanceVideoLyrics, status, backgroundStatus, panel, showSyncFeedback, getBroadcastSelection, isBroadcastSelectionLive, takeBroadcastSelectionLive };
 })();

@@ -282,14 +282,10 @@ test('Text Lyrics remains the default workspace; Sync gives lyric blocks the lef
         'Text controls center vertically beside the preview');
     assert.match(styles, /\.workspace\.is-video-sync-workspace\s*>\s*\.workspace-preview \.preview-prompter-dock\s*>\s*:last-child\s*\{[^}]*margin-block-end:\s*auto/s,
         'Text controls center vertically without accumulating empty space at the bottom');
-    const sendActionRule = styles.match(/\.workspace\.is-video-sync-workspace\s*>\s*\.workspace-preview \.preview-send-btn\s*\{([^}]*)\}/)?.[1] || '';
-    const sendLabelRule = styles.match(/\.workspace\.is-video-sync-workspace\s*>\s*\.workspace-preview \.preview-send-btn-label\s*\{([^}]*)\}/)?.[1] || '';
-    assert.match(sendActionRule, /flex:\s*0 0 100%/);
-    assert.match(sendActionRule, /width:\s*100%/);
-    assert.match(sendActionRule, /min-width:\s*0/);
-    assert.match(sendActionRule, /height:\s*2\.55rem/);
-    assert.match(sendLabelRule, /display:\s*inline/,
-        'Sync keeps the full Send to Prompter label visible despite narrow-dock icon-only rules');
+    assert.match(styles, /\.workspace\.is-video-sync-workspace > \.workspace-preview \.broadcast-split\s*\{[^}]*flex:\s*0 0 100%/);
+    assert.match(styles, /\.broadcast-split > button:first-child\s*\{[^}]*min-width:\s*0[^}]*min-block-size:\s*2\.75rem/);
+    assert.match(styles, /\.broadcast-split \.preview-send-btn-label\s*\{[^}]*display:\s*inline/,
+        'Sync keeps the Broadcast action label visible in the split control');
     const sendButtonMarkup = text.match(/<button[^>]*id="send-prompter-btn"[^>]*>([\s\S]*?)<\/button>/)?.[0] || '';
     assert.match(sendButtonMarkup, /preview-send-btn-label">Broadcast/);
     assert.match(styles, /\.preview-send-btn:disabled\s*\{[^}]*opacity:\s*0\.55[^}]*cursor:\s*not-allowed/s,

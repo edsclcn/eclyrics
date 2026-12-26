@@ -36,14 +36,14 @@ test('Text Lyrics is the only Sync control and stays the primary workspace', () 
 test('the Text to Video sync and preview refinement cache tokens match their entry points', () => {
     const textFormattingToken = '20261017-lyric-sync';
     const videoBlankAdaptationToken = '20261114-video-blank-adaptation';
-    const textPreviewCssToken = '20261210-broadcast-outputs';
-    const textPromptShareToken = '20261211-live-latency';
+    const textPreviewCssToken = '20261226-broadcast-controls';
+    const textPromptShareToken = '20261226-broadcast-controls';
     const viewerToken = '20261211-live-latency';
     const lanPromptShareToken = '20261208-lna-connection-watchdog';
-    const promptSessionToken = '20261211-live-latency';
-    const videoOutputShareToken = '20261211-live-latency';
-    const videoShareToken = '20261210-broadcast-ndi-resolution';
-    const desktopCacheToken = '20261211-live-latency';
+    const promptSessionToken = '20261226-broadcast-controls';
+    const videoOutputShareToken = '20261226-broadcast-controls';
+    const videoShareToken = '20261226-broadcast-controls';
+    const desktopCacheToken = '20261226-broadcast-controls';
     const desktopLibraryToken = '20261210-desktop-auth-gate';
     const videoBackgroundToken = '20261208-tauri-remote-video-assets';
     const videoPositionToken = '20261211-live-latency';
@@ -57,7 +57,7 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
     const videoSharePrompter = read('public/share-video-prompter.html');
 
     assert.match(shell, new RegExp(`assets/css/index\\.css\\?v=${textPreviewCssToken}`));
-    assert.match(shell, /js\/core\/tauri-bridge\.js\?v=20261210-ndi-runtime-link/);
+    assert.match(shell, /js\/core\/tauri-bridge\.js\?v=20261226-broadcast-controls/);
     assert.match(shell, new RegExp(`assets/css/video-lyrics\\.css\\?v=${videoBlankAdaptationToken}`));
     assert.match(shell, new RegExp(`assets/css/video-prompter\\.css\\?v=${compactVideoRowToken}`));
     assert.match(shell, new RegExp(`js/core/app-bootstrap\\.js\\?v=${desktopCacheToken}`));
@@ -76,7 +76,7 @@ test('the Text to Video sync and preview refinement cache tokens match their ent
         && videoSharePrompter.includes(`js/features/prompt-sharing/video-viewer.js?v=${viewerToken}`),
     'the Video viewer loads watchdog diagnostics and viewer code with matching cache tokens');
     assert.ok(bootstrap.includes(`js/features/editor/textformatting.js?v=${textFormattingToken}`), 'Text formatting uses its restored lyric token');
-    assert.ok(bootstrap.includes(`js/features/video-lyrics/index.js?v=${videoBlankAdaptationToken}`), 'Video UI uses the Blank and Adaptation token');
+    assert.ok(bootstrap.includes(`js/features/video-lyrics/index.js?v=${videoShareToken}`), 'Video UI uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/backgrounds.js?v=${videoBackgroundToken}`), 'Video background URL changes use the desktop media cache token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/model.js?v=${videoBlankAdaptationToken}`), 'Video model uses the Blank and Adaptation token');
     assert.ok(bootstrap.includes(`js/features/video-lyrics/stage.js?v=${videoPositionToken}`), 'Video output stage uses the position and speed token');
